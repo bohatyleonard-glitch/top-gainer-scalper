@@ -4700,16 +4700,152 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
 
 
+# --- VYLEPSENY KONZERVATIVNY 5M AI PORADCA + AUDIT VYSLEDKOV ---
+ADVISORY_AUDIT_FILE = (
+    os.path.join(os.path.dirname(STATE_FILE), "advisory_5m_audit.json")
+    if os.path.dirname(STATE_FILE)
+    else "advisory_5m_audit.json"
+)
+ADVISORY_AUDIT_HISTORY: list[dict] = []
+LAST_LOGGED_PICK_KEY: str = ""
+LAST_LOGGED_PICK_TS: float = 0.0
 
-# --- 5M TOP GAINERS (USDC) PORADCA / VYBER TOP 1 KANDIDATA ---
 TOP_5M_GAINERS_ADVISORY: dict = {
     "status": "WAIT",
-    "headline": "Cakam na vyhodnotenie 5m USDC Top Gainerov...",
-    "reason": "Inicializacia 5m skenera.",
+    "headline": "5M AI PORADCA: Cakam na cisty 5m setup...",
+    "reason": "Inicializacia konzervativneho 5m skenera.",
     "updated_at": "--",
     "top_pick": None,
     "candidates": [],
+    "audit_stats": {
+        "evaluated": 0,
+        "pending": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate_pct": 0.0,
+        "avg_net_pnl_pct": 0.0,
+    },
+    "recent_audits": [],
 }
+
+
+def _load_advisory_audit():
+    global ADVISORY_AUDIT_HISTORY
+    try:
+        if os.path.exists(ADVISORY_AUDIT_FILE):
+            with open(ADVISORY_AUDIT_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                ADVISORY_AUDIT_HISTORY[:] = data[-300:]
+    except Exception:
+        pass
+
+
+def _save_advisory_audit():
+    try:
+        _ensure_parent_dir(ADVISORY_AUDIT_FILE)
+        tmp = f"{ADVISORY_AUDIT_FILE}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ADVISORY_AUDIT_HISTORY[-300:], f, ensure_ascii=False, indent=2)
+        os.replace(tmp, ADVISORY_AUDIT_FILE)
+    except Exception:
+        pass
+
+
+_load_advisory_audit()
+
+
+def _compute_advisory_audit_stats() -> dict:
+    done = [x for x in ADVISORY_AUDIT_HISTORY if x.get("status") == "EVALUATED"]
+    pending = [x for x in ADVISORY_AUDIT_HISTORY if x.get("status") == "PENDING"]
+    wins = sum(1 for x in done if safe_float(x.get("net_pnl_pct"), 0.0) > 0)
+    losses = len(done) - wins
+    wr = round((wins / len(done)) * 100.0, 1) if done else 0.0
+    avg_pnl = (
+        round(sum(safe_float(x.get("net_pnl_pct"), 0.0) for x in done) / len(done), 2)
+        if done
+        else 0.0
+    )
+    return {
+        "evaluated": len(done),
+        "pending": len(pending),
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": wr,
+        "avg_net_pnl_pct": avg_pnl,
+    }
+
+
+def _record_5m_pick_for_audit(pick: dict):
+    global LAST_LOGGED_PICK_KEY, LAST_LOGGED_PICK_TS
+    if not pick or safe_float(pick.get("last_price"), 0.0) <= 0:
+        return
+    now_ts = time.time()
+    pick_key = f"{pick.get('okxInstId')}:{round(safe_float(pick.get('score_5m')), 0)}"
+    if pick_key == LAST_LOGGED_PICK_KEY and (now_ts - LAST_LOGGED_PICK_TS) < 300.0:
+        return
+    LAST_LOGGED_PICK_KEY = pick_key
+    LAST_LOGGED_PICK_TS = now_ts
+
+    ADVISORY_AUDIT_HISTORY.append({
+        "id": f"pick_{int(now_ts)}_{pick.get('coin')}",
+        "created_ts": now_ts,
+        "created_time": get_sk_time_str(),
+        "eval_after_sec": 900,
+        "status": "PENDING",
+        "coin": pick.get("coin"),
+        "instId": pick.get("instId"),
+        "okxInstId": pick.get("okxInstId"),
+        "entry_price": safe_float(pick.get("last_price"), 0.0),
+        "chg_24h_pct": safe_float(pick.get("chg_24h_pct"), 0.0),
+        "score_5m": safe_float(pick.get("score_5m"), 0.0),
+        "ai_prob_pct": pick.get("ai_prob_pct"),
+        "reason": pick.get("reason", ""),
+        "exit_price": None,
+        "gross_pnl_pct": None,
+        "net_pnl_pct": None,
+        "is_win": None,
+    })
+    if len(ADVISORY_AUDIT_HISTORY) > 300:
+        del ADVISORY_AUDIT_HISTORY[:-300]
+    _save_advisory_audit()
+
+
+def _settle_pending_5m_audits_sync():
+    now_ts = time.time()
+    changed = False
+    fee_side = max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))
+    roundtrip_fee_pct = (fee_side * 2.0) if SETTINGS.get("simulate_fees", True) else 0.0
+
+    for item in ADVISORY_AUDIT_HISTORY:
+        if item.get("status") != "PENDING":
+            continue
+        created_ts = safe_float(item.get("created_ts"), now_ts)
+        wait_sec = safe_float(item.get("eval_after_sec"), 900.0)
+        if (now_ts - created_ts) < wait_sec:
+            continue
+
+        entry_p = safe_float(item.get("entry_price"), 0.0)
+        okx_inst = str(item.get("okxInstId") or "").strip()
+        if entry_p <= 0 or not okx_inst:
+            continue
+
+        t_res = okx_public_request_sync(f"/api/v5/market/ticker?instId={okx_inst}")
+        if t_res.get("code") == "0" and t_res.get("data"):
+            curr_p = safe_float(t_res["data"][0].get("last"), 0.0)
+            if curr_p > 0:
+                gross_pct = ((curr_p - entry_p) / entry_p) * 100.0
+                net_pct = gross_pct - roundtrip_fee_pct
+                item["status"] = "EVALUATED"
+                item["evaluated_time"] = get_sk_time_str()
+                item["exit_price"] = curr_p
+                item["gross_pnl_pct"] = round(gross_pct, 2)
+                item["net_pnl_pct"] = round(net_pct, 2)
+                item["is_win"] = net_pct > 0
+                changed = True
+
+    if changed:
+        _save_advisory_audit()
 
 
 def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict:
@@ -4721,40 +4857,24 @@ def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict
     vol_24h_m = safe_float(item.get("vol_24h_m"), 0.0)
     range_24h = str(item.get("range_24h") or "--")
 
-    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_inst}&bar=5m&limit=80")
-    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
+    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_inst}&bar=5m&limit=90")
+    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
         return {
-            "coin": coin,
-            "instId": inst_id,
-            "okxInstId": okx_inst,
-            "rank_24h": rank_24h,
-            "last_price": last_p,
-            "chg_24h_pct": round(chg_24h, 2),
-            "vol_24h_m": round(vol_24h_m, 2),
-            "range_24h": range_24h,
-            "score_5m": 0.0,
-            "verdict": "DATA_ERR",
-            "reason": "Nedostatok 5m sviecok na OKX",
-            "ai_prob_pct": None,
+            "coin": coin, "instId": inst_id, "okxInstId": okx_inst, "rank_24h": rank_24h,
+            "last_price": last_p, "chg_24h_pct": round(chg_24h, 2), "vol_24h_m": round(vol_24h_m, 2),
+            "range_24h": range_24h, "score_5m": 0.0, "verdict": "WAIT",
+            "reason": "Nedostatok 5m dat", "ai_prob_pct": None,
         }
 
     candles = list(reversed(res["data"]))
-    closed = candles[:-1] if len(candles) > 26 else candles
+    closed = candles[:-1] if len(candles) > 30 else candles
     pack = _build_series_and_signals(list(reversed(closed)), str(SETTINGS.get("mode_choice", "FIB")).upper())
     if not pack:
         return {
-            "coin": coin,
-            "instId": inst_id,
-            "okxInstId": okx_inst,
-            "rank_24h": rank_24h,
-            "last_price": last_p,
-            "chg_24h_pct": round(chg_24h, 2),
-            "vol_24h_m": round(vol_24h_m, 2),
-            "range_24h": range_24h,
-            "score_5m": 0.0,
-            "verdict": "DATA_ERR",
-            "reason": "Neuplna 5m seria",
-            "ai_prob_pct": None,
+            "coin": coin, "instId": inst_id, "okxInstId": okx_inst, "rank_24h": rank_24h,
+            "last_price": last_p, "chg_24h_pct": round(chg_24h, 2), "vol_24h_m": round(vol_24h_m, 2),
+            "range_24h": range_24h, "score_5m": 0.0, "verdict": "WAIT",
+            "reason": "Neuplna 5m seria", "ai_prob_pct": None,
         }
 
     n = pack["n"]
@@ -4769,12 +4889,16 @@ def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict
     ema9 = pack["close_ema_9"]
     pred = pack["predicted_next"]
     ema50 = pack["close_ema_50"]
+    ema21_series = calc_ema_series(ha_closes, 21)
 
     cl_now = ha_closes[idx]
     if last_p <= 0:
         last_p = cl_now
     ema9_now = ema9[idx] if (ema9 and ema9[idx] and ema9[idx] > 0) else cl_now
+    ema21_now = ema21_series[idx] if (ema21_series and ema21_series[idx] and ema21_series[idx] > 0) else ema9_now
+
     dist_ema9_pct = ((cl_now - ema9_now) / ema9_now * 100.0) if ema9_now > 0 else 0.0
+    dist_ema21_pct = ((cl_now - ema21_now) / ema21_now * 100.0) if ema21_now > 0 else 0.0
 
     last_raw = closed[-1]
     raw_o = safe_float(last_raw[1], ha_opens[idx])
@@ -4790,80 +4914,87 @@ def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict
     rel_vol = (volumes[idx] / avg_vol) if avg_vol > 0 else 1.0
 
     osc_bull = (osc[idx] > 0.0) and (osc[idx] > sig[idx]) and (pred[idx] > osc[idx])
-    osc_pos = osc[idx] > 0.0
     ha_green = ha_closes[idx] > ha_opens[idx]
     above_ema9 = cl_now > ema9_now
+    above_ema21 = cl_now > ema21_now
 
-    # Kontrola prehriatia po silnom 24h raste
-    overheated = (
-        dist_ema9_pct > 1.35
-        or candle_chg_pct > 1.80
-        or (upper_wick_ratio > 0.62 and dist_ema9_pct > 0.60)
-    )
+    trap_reasons: list[str] = []
+    if dist_ema9_pct > 0.95:
+        trap_reasons.append(f"prilis vysoko nad EMA9 (+{dist_ema9_pct:.2f}%)")
+    if dist_ema21_pct > 1.80:
+        trap_reasons.append(f"natiahnute nad EMA21 (+{dist_ema21_pct:.2f}%)")
+    if candle_chg_pct > 1.25:
+        trap_reasons.append(f"skok 5m sviecky +{candle_chg_pct:.2f}%")
+    if upper_wick_ratio > 0.50:
+        trap_reasons.append(f"dlhy horny knot ({upper_wick_ratio*100:.0f}%)")
+    if chg_24h >= 35.0 and dist_ema9_pct > 0.45:
+        trap_reasons.append(f"uz velky 24h rast (+{chg_24h:.1f}%)")
+    if rel_vol < 0.75:
+        trap_reasons.append(f"slaby 5m objem ({rel_vol:.2f}x)")
 
     feats = extract_ai_features(
         idx, ha_closes, ha_opens, ha_highs, ha_lows, volumes, osc, sig, ema9, pred, ema50
     )
     ai_p = predict_ai_probability(feats)
 
-    score = 35.0
-    reasons: list[str] = []
+    score = 25.0
+    positives: list[str] = []
 
     if osc_bull:
-        score += 22.0
-        reasons.append("silny 5m objem. impulz")
-    elif osc_pos:
-        score += 11.0
-        reasons.append("pozitivny 5m impulz")
-    else:
-        score -= 10.0
-
-    if above_ema9:
+        score += 24.0
+        positives.append("5m impulz + predikcia")
+    elif osc[idx] > 0.0 and osc[idx] > sig[idx]:
         score += 12.0
-        reasons.append("nad EMA9")
-    else:
-        score -= 8.0
+        positives.append("pozitivny 5m oscilator")
+
+    if above_ema9 and above_ema21:
+        score += 16.0
+        positives.append("nad EMA9 aj EMA21")
+    elif above_ema9:
+        score += 7.0
+        positives.append("nad EMA9")
 
     if ha_green:
-        score += 8.0
-        reasons.append("zelena HA")
-
-    if 0.05 <= dist_ema9_pct <= 0.85:
         score += 10.0
-        reasons.append(f"zdravy odstup EMA9 (+{dist_ema9_pct:.2f}%)")
-    elif dist_ema9_pct > 1.35:
-        score -= 22.0
-        reasons.append(f"prehriate nad EMA9 (+{dist_ema9_pct:.2f}%)")
+        positives.append("zelena HA")
 
-    if 0.85 <= rel_vol <= 3.5:
-        score += 8.0
-        reasons.append(f"objem {rel_vol:.1f}x")
-    elif rel_vol < 0.55:
-        score -= 8.0
-        reasons.append("slaby 5m objem")
+    if -0.10 <= dist_ema9_pct <= 0.75:
+        score += 12.0
+        positives.append(f"zdravy odstup EMA9 ({dist_ema9_pct:+.2f}%)")
 
-    if upper_wick_ratio > 0.62:
-        score -= 12.0
-        reasons.append(f"dlhy horny knot ({upper_wick_ratio*100:.0f}%)")
-
-    if chg_24h >= 28.0 and dist_ema9_pct > 0.80:
-        score -= 12.0
-        reasons.append("stary 24h rast + riziko vrcholu")
+    if 0.85 <= rel_vol <= 3.2:
+        score += 9.0
+        positives.append(f"objem {rel_vol:.1f}x")
 
     if ai_p is not None:
-        score += (ai_p - 0.5) * 20.0
+        score += (ai_p - 0.5) * 16.0
 
+    score -= len(trap_reasons) * 14.0
     score = round(max(0.0, min(99.0, score)), 1)
 
-    if overheated or score < 55.0:
-        verdict = "WAIT"
-        if overheated:
-            reason_txt = f"Prehriaty 5m pohyb ({', '.join(reasons[:2])})"
-        else:
-            reason_txt = f"Slabsi 5m setup ({', '.join(reasons[:2]) if reasons else 'caka na potvrdenie'})"
-    else:
+    ai_ok = (ai_p is None) or (ai_p >= 0.45)
+    is_clean_pick = (
+        len(trap_reasons) == 0
+        and osc_bull
+        and above_ema9
+        and ha_green
+        and ai_ok
+        and score >= 70.0
+    )
+
+    if is_clean_pick:
         verdict = "PICK"
-        reason_txt = ", ".join(reasons[:3]) if reasons else "Stabilny 5m pohyb"
+        reason_txt = ", ".join(positives[:3])
+    else:
+        verdict = "WAIT"
+        if trap_reasons:
+            reason_txt = f"Pasca/riziko: {trap_reasons[0]}"
+        elif not osc_bull:
+            reason_txt = "Caka na cisty 5m impulz a rastovu predikciu"
+        elif not ha_green:
+            reason_txt = "Posledna 5m HA sviecka nie je zelena"
+        else:
+            reason_txt = f"Skore {score:.0f}/70 (nedostatocna istota)"
 
     return {
         "coin": coin,
@@ -4883,130 +5014,63 @@ def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict
 
 def compute_5m_top_gainer_advisory_sync() -> dict:
     global TOP_5M_GAINERS_ADVISORY
+    _settle_pending_5m_audits_sync()
     pairs_list, _ = _fetch_okx_usdc_gainers_raw_sync()
     top_slice = pairs_list[:10]
     evaluated: list[dict] = []
     for idx, item in enumerate(top_slice, start=1):
         evaluated.append(_evaluate_single_5m_gainer_candidate_sync(item, idx))
 
-    valid = [c for c in evaluated if c.get("verdict") != "DATA_ERR"]
-    valid.sort(key=lambda x: (safe_float(x.get("score_5m"), 0.0), safe_float(x.get("chg_24h_pct"), 0.0)), reverse=True)
+    picks = [c for c in evaluated if c.get("verdict") == "PICK"]
+    picks.sort(
+        key=lambda x: (safe_float(x.get("score_5m"), 0.0), safe_float(x.get("vol_24h_m"), 0.0)),
+        reverse=True,
+    )
 
-    best = valid[0] if valid else None
-    if best and best.get("verdict") == "PICK" and safe_float(best.get("score_5m"), 0.0) >= 60.0:
+    evaluated_sorted = sorted(evaluated, key=lambda x: safe_float(x.get("score_5m"), 0.0), reverse=True)
+    best_overall = evaluated_sorted[0] if evaluated_sorted else None
+    audit_stats = _compute_advisory_audit_stats()
+
+    if picks:
+        best = picks[0]
+        _record_5m_pick_for_audit(best)
+        audit_stats = _compute_advisory_audit_stats()
+        wr_txt = (
+            f" · Audit 15m: {audit_stats['win_rate_pct']:.0f}% ({audit_stats['wins']}W/{audit_stats['losses']}L)"
+            if audit_stats["evaluated"] > 0
+            else ""
+        )
         advisory = {
             "status": "PICK",
-            "headline": f"TOP 1 (5M): {best['instId']} · Skore {best['score_5m']:.0f}/100",
-            "reason": best.get("reason", "Najlepsi 5m setup z USDC Top Gainerov"),
+            "headline": f"KONZERVATIVNY TOP 1 (5M): {best['instId']} · Skore {best['score_5m']:.0f}/100{wr_txt}",
+            "reason": best.get("reason", "Cisty 5m setup bez prehriatia"),
             "updated_at": get_sk_time_str(),
             "top_pick": best,
             "candidates": evaluated,
+            "audit_stats": audit_stats,
+            "recent_audits": ADVISORY_AUDIT_HISTORY[-8:][::-1],
         }
     else:
-        best_coin = best["instId"] if best else "USDC Top Gainerov"
-        best_r = best["reason"] if best else "vsetky pohyby su neiste alebo prehriate"
+        best_coin = best_overall["instId"] if best_overall else "USDC Top Gainers"
+        best_r = best_overall["reason"] if best_overall else "ziaden cisty 5m setup"
+        wr_txt = (
+            f" · Audit 15m: {audit_stats['win_rate_pct']:.0f}% ({audit_stats['wins']}W/{audit_stats['losses']}L)"
+            if audit_stats["evaluated"] > 0
+            else ""
+        )
         advisory = {
             "status": "WAIT",
-            "headline": "Radsej pockat — ziadny cisty 5m setup na USDC Top Gainers",
-            "reason": f"Najvyssi kandidát {best_coin}: {best_r}",
+            "headline": f"WAIT (Ochrana proti vrcholom){wr_txt}",
+            "reason": f"Najblizsi {best_coin}: {best_r}",
             "updated_at": get_sk_time_str(),
-            "top_pick": best,
+            "top_pick": None,
             "candidates": evaluated,
+            "audit_stats": audit_stats,
+            "recent_audits": ADVISORY_AUDIT_HISTORY[-8:][::-1],
         }
 
     TOP_5M_GAINERS_ADVISORY = advisory
     return advisory
-
-
-def _fetch_okx_usdc_gainers_raw_sync() -> tuple[list[dict], bool]:
-    res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
-    pairs_out = []
-    is_live = False
-    snap_by_coin = {item["coin"].upper(): item for item in [
-        {"coin": "NES", "name": "Nesa", "volBase": "89.90K NES", "signal": "BUY"},
-        {"coin": "ACE", "name": "ACE", "volBase": "454.07K ACE", "signal": "BUY"},
-        {"coin": "SKY", "name": "Sky", "volBase": "989.43K SKY", "signal": "BUY"},
-        {"coin": "SPACE", "name": "Spacecoin", "volBase": "2.54M SPACE", "signal": "BUY"},
-        {"coin": "NIGHT", "name": "Midnight", "volBase": "4.74M NIGHT", "signal": "BUY"},
-        {"coin": "SENT", "name": "Sentient", "volBase": "1.69M SENT", "signal": "SCAN"},
-        {"coin": "xANT", "name": "Anthropic", "volBase": "5.41K xANT", "signal": "SCAN"},
-        {"coin": "YB", "name": "Yield Basis", "volBase": "22.24K YB", "signal": "SCAN"},
-        {"coin": "xSNDK", "name": "SanDisk", "volBase": "444.92 xSNDK", "signal": "SCAN"},
-        {"coin": "CFG", "name": "Centrifuge", "volBase": "83.40K CFG", "signal": "SCAN"},
-        {"coin": "WIN", "name": "WINkLink", "volBase": "4.36M WIN", "signal": "SCAN"},
-        {"coin": "AUCTION", "name": "AUCTION", "volBase": "457.05 AUCTION", "signal": "SCAN"},
-        {"coin": "BABY", "name": "Babylon", "volBase": "108.29K BABY", "signal": "SCAN"},
-        {"coin": "LQTY", "name": "Liquity", "volBase": "1.43K LQTY", "signal": "SCAN"},
-        {"coin": "xTSLA", "name": "Tesla", "volBase": "128.36 xTSLA", "signal": "SCAN"},
-    ]}
-    if res.get("code") == "0" and res.get("data"):
-        is_live = True
-        rows = []
-        for t in res["data"]:
-            inst = str(t.get("instId", "")).strip()
-            if not inst.endswith("-USDC"):
-                continue
-            base_raw = inst[:-5]
-            last_p = safe_float(t.get("last"), 0.0)
-            open24 = safe_float(t.get("open24h"), 0.0)
-            high24 = safe_float(t.get("high24h"), 0.0)
-            low24 = safe_float(t.get("low24h"), 0.0)
-            vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
-            if last_p <= 0 or open24 <= 0 or vol_ccy < 25000.0:
-                continue
-            chg_pct = ((last_p - open24) / open24) * 100.0
-            if chg_pct <= 0:
-                continue
-            rows.append((chg_pct, vol_ccy, inst, base_raw, last_p, high24, low24))
-
-        rows.sort(key=lambda x: x[0], reverse=True)
-        for idx, (chg_pct, vol_ccy, inst, base_raw, last_p, high24, low24) in enumerate(rows[:15]):
-            meta = snap_by_coin.get(base_raw.upper())
-            disp_coin = meta["coin"] if meta else base_raw
-            fmt_p = lambda v: f"{v:.8f}" if (0 < v < 0.001) else (f"{v:.6f}" if v < 0.05 else (f"{v:.4f}" if v < 2 else f"{v:.2f}"))
-            rng_txt = f"{fmt_p(low24)} - {fmt_p(high24)}" if (high24 > 0 and low24 > 0) else "--"
-            pairs_out.append({
-                "coin": disp_coin,
-                "instId": inst,
-                "last_price": last_p,
-                "chg_24h_pct": round(chg_pct, 2),
-                "range_24h": rng_txt,
-                "vol_24h_m": round(vol_ccy / 1e6, 2),
-                "vol_base": meta["volBase"] if meta else f"{vol_ccy/1e3:.1f}K {disp_coin}",
-                "signal": "BUY" if idx < 5 else "SCAN",
-            })
-
-    if not pairs_out:
-        is_live = False
-        fallback_items = [
-            ("NES", "NES-USDC", 0.2839, 19.24, "0.2256 - 0.2925", 84.73, "89.90K NES", "BUY"),
-            ("ACE", "ACE-USDC", 0.05298, 13.54, "0.04442 - 0.05655", 6.25, "454.07K ACE", "BUY"),
-            ("SKY", "SKY-USDC", 0.05161, 11.86, "0.04499 - 0.05458", 1210.0, "989.43K SKY", "BUY"),
-            ("SPACE", "SPACE-USDC", 0.004543, 11.79, "0.004064 - 0.004677", 29.55, "2.54M SPACE", "BUY"),
-            ("NIGHT", "NIGHT-USDC", 0.053966, 10.16, "0.047892 - 0.055380", 902.45, "4.74M NIGHT", "BUY"),
-            ("SENT", "SENT-USDC", 0.02486, 9.13, "0.02203 - 0.02511", 178.70, "1.69M SENT", "SCAN"),
-            ("xANT", "XANT-USDC", 91.36, 6.78, "84.33 - 93.13", 48.39, "5.41K xANT", "SCAN"),
-            ("YB", "YB-USDC", 0.06104, 6.36, "0.05739 - 0.06348", 18.48, "22.24K YB", "SCAN"),
-            ("xSNDK", "XSNDK-USDC", 85.52, 5.26, "77.33 - 86.26", 20.98, "444.92 xSNDK", "SCAN"),
-            ("CFG", "CFG-USDC", 0.05963, 3.90, "0.05528 - 0.07290", 9.60, "83.40K CFG", "SCAN"),
-            ("WIN", "WIN-USDC", 0.00005520, 3.86, "0.00005264 - 0.00005571", 51.21, "4.36M WIN", "SCAN"),
-            ("AUCTION", "AUCTION-USDC", 2.614, 3.16, "2.534 - 2.736", 19.05, "457.05 AUCTION", "SCAN"),
-            ("BABY", "BABY-USDC", 0.009644, 3.02, "0.009361 - 0.009781", 49.94, "108.29K BABY", "SCAN"),
-            ("LQTY", "LQTY-USDC", 0.1324, 2.87, "0.1287 - 0.1324", 13.15, "1.43K LQTY", "SCAN"),
-            ("xTSLA", "XTSLA-USDC", 399.14, 2.38, "383.57 - 401.46", 50.89, "128.36 xTSLA", "SCAN"),
-        ]
-        for coin, inst, last_p, chg_pct, rng_txt, vol_m, vol_b, sig in fallback_items:
-            pairs_out.append({
-                "coin": coin,
-                "instId": inst,
-                "last_price": last_p,
-                "chg_24h_pct": chg_pct,
-                "range_24h": rng_txt,
-                "vol_24h_m": vol_m,
-                "vol_base": vol_b,
-                "signal": sig,
-            })
-    return pairs_out, is_live
 
 
 @app.get("/api/5m-top-pick")
