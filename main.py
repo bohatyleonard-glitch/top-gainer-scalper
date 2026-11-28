@@ -1032,7 +1032,7 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
         save_shadow_trades()
 
 
-async def run_shadow_pine_simulator_for_symbol(symbol: str, bar_tf: str, exact_fib_close_rule: bool = False):
+async def run_shadow_pine_simulator_for_symbol(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
     await asyncio.to_thread(run_shadow_pine_simulator_for_symbol_sync, symbol, bar_tf, exact_fib_close_rule)
 
 
@@ -2467,7 +2467,7 @@ async def autonomous_scanner_loop():
                 if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
                     continue
 
-                await run_shadow_pine_simulator_for_symbol(symbol, bar_tf=tf_str, exact_fib_close_rule=False)
+                await run_shadow_pine_simulator_for_symbol(symbol, bar_tf=tf_str, exact_fib_close_rule=True)
                 sig = await evaluate_pine_strategy(symbol, bar_tf=tf_str, bull_ok_override=(bull_ok, bull_reason))
 
                 if sig.get("sell", False) or sig.get("pine_sell_signal", False):
@@ -3839,32 +3839,60 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
 
         <section class="visual-desk-grid">
-            <div class="quantum-panel visual-card">
+            <div class="quantum-panel visual-card" id="center-ai-learning-card">
                 <div class="visual-header">
                     <div class="visual-title">
-                        <span>Heikin-Ashi + EMA9 + FIB Matrix</span>
-                        <span class="live-pill">LIVE STREAM</span>
-                        <span class="violet-pill" id="chart-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
+                        <span>Autonómne AI Učenie &amp; Imaginárny Pine Simulátor</span>
+                        <span class="live-pill">SHADOW LIVE</span>
+                        <span class="violet-pill" id="ai-card-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
                     </div>
-                    <div class="ribbon-group" id="chart-coin-buttons">
-                        <button class="btn btn-mini btn-active-pill chart-coin-btn" data-coin="NES" onclick="selectChartCoin('NES')">NES</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="ACE" onclick="selectChartCoin('ACE')">ACE</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="SKY" onclick="selectChartCoin('SKY')">SKY</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="SPACE" onclick="selectChartCoin('SPACE')">SPACE</button>
+                    <div class="ribbon-group">
+                        <button class="btn btn-mini btn-on" onclick="manualTrainAi()">DOTRENOVAŤ AI</button>
                     </div>
                 </div>
-                <div class="chart-canvas-wrap">
-                    <canvas id="haFibCanvas" class="desk-canvas"></canvas>
-                    <div class="chart-crosshair-readout" id="chart-hover-info">Kurzor: pohybom nad grafom zobrazis cenu</div>
+
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:2px;">
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Imaginárne obchody</div>
+                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-total">0</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-open">Otvorené: 0</div>
+                    </div>
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Shadow W / L &amp; Win Rate</div>
+                        <div class="stat-value text-cyan" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-wr">0.0%</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-wl">0W / 0L</div>
+                    </div>
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Priemerný Shadow výsledok</div>
+                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-avg">+0.00%</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-pnl">Spolu: +0.00 $</div>
+                    </div>
                 </div>
-                <div class="chart-legend">
+
+                <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-family:var(--font-mono);font-size:0.66rem;">
+                        <span>Aktuálna AI pravdepodobnosť: <b class="text-cyan" id="ai-card-prob">--</b></span>
+                        <span>Režim poradcu: <b class="text-yellow" id="ai-card-mode">ZBIERA VZORY</b></span>
+                        <span>AI Pamäť (ul./tr.): <b id="ai-card-memory">0 / 0 vz.</b></span>
+                    </div>
+                    <div style="font-family:var(--font-mono);font-size:0.64rem;color:var(--text-secondary);">
+                        Hlavné faktory signálu: <b class="text-cyan" id="ai-card-factors">--</b>
+                    </div>
+                    <div class="progress-track">
+                        <div id="ai-card-readiness-bar" class="progress-fill"></div>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:0.6rem;color:var(--text-muted);">
+                        <span id="ai-card-readiness-txt">Pripustnosť AI: 0.0% / cieľ 80.0%</span>
+                        <span id="ai-card-last-trade">Posledný shadow: --</span>
+                    </div>
+                </div>
+
+                <div class="chart-legend" style="margin-top:auto;">
                     <div class="legend-items">
-                        <span><i class="legend-dot" style="background:#10b981;"></i>HA Bull</span>
-                        <span><i class="legend-dot" style="background:#f43f5e;"></i>HA Bear</span>
-                        <span><i class="legend-dot" style="background:#22d3ee;"></i>EMA9</span>
-                        <span><i class="legend-dot" style="background:#f59e0b;"></i>Fib <span id="chart-fib-label">{{ SETTINGS.fib_choice }}</span></span>
+                        <span><i class="legend-dot" style="background:#22d3ee;"></i>DOKAZAL_SOM_TO_SYNC</span>
+                        <span><i class="legend-dot" style="background:#10b981;"></i>Bez brzdiacich filtrov</span>
                     </div>
-                    <span id="chart-live-readout" class="text-cyan">NES/USDC · --</span>
+                    <span id="ai-card-file-lbl" class="text-cyan">shadow_pine_trades.json</span>
                 </div>
             </div>
 
@@ -5010,6 +5038,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (readBar) readBar.style.width = Math.min(100, Math.max(0, readPct)) + "%";
 
                 renderShadowTradesTable(d.shadow_simulator);
+                updateCenterAiLearningCard(d);
 
                 const botBtn = document.getElementById("bot-btn");
                 if (botBtn) {
@@ -5150,6 +5179,74 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             } catch (_) {}
         }
 
+        function updateCenterAiLearningCard(d) {
+            const sh = d.shadow_simulator || {};
+            const ai = d.ai_state || {};
+            const read = d.ai_readiness || {};
+            const total = Number(sh.total_trades || 0);
+            const openCnt = Number(sh.open_count || 0);
+            const wins = Number(sh.wins || 0);
+            const losses = Number(sh.losses || 0);
+            const wr = Number(sh.win_rate || 0);
+            const netPnl = Number(sh.net_pnl || 0);
+            const recent = Array.isArray(sh.recent_trades) ? sh.recent_trades : [];
+            const avgPct = total > 0
+                ? (recent.reduce((acc, item) => acc + Number(item.pnl_pct || 0), 0) / Math.min(total, Math.max(1, recent.length)))
+                : 0.0;
+
+            const tfPill = document.getElementById("ai-card-tf-pill");
+            if (tfPill) tfPill.textContent = d.tf || currentTf;
+
+            const totEl = document.getElementById("ai-card-shadow-total");
+            if (totEl) totEl.textContent = String(total);
+            const openEl = document.getElementById("ai-card-shadow-open");
+            if (openEl) openEl.textContent = "Otvorené: " + openCnt;
+
+            const wrEl = document.getElementById("ai-card-shadow-wr");
+            if (wrEl) wrEl.textContent = wr.toFixed(1) + "%";
+            const wlEl = document.getElementById("ai-card-shadow-wl");
+            if (wlEl) wlEl.textContent = wins + "W / " + losses + "L";
+
+            const avgEl = document.getElementById("ai-card-shadow-avg");
+            if (avgEl) {
+                avgEl.textContent = (avgPct >= 0 ? "+" : "") + avgPct.toFixed(2) + "%";
+                avgEl.className = "stat-value " + (avgPct >= 0 ? "text-green" : "text-red");
+            }
+            const pnlEl = document.getElementById("ai-card-shadow-pnl");
+            if (pnlEl) pnlEl.textContent = "Spolu: " + (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
+
+            const probEl = document.getElementById("ai-card-prob");
+            if (probEl) {
+                probEl.textContent = (ai.last_prob !== null && ai.last_prob !== undefined)
+                    ? ((Number(ai.last_prob) * 100).toFixed(1) + "%")
+                    : "--";
+            }
+            const modeEl = document.getElementById("ai-card-mode");
+            if (modeEl) modeEl.textContent = read.advisor_mode || "ZBIERA VZORY";
+
+            const memEl = document.getElementById("ai-card-memory");
+            if (memEl) memEl.textContent = Number(ai.live_learned_count || 0) + " / " + Number(ai.samples_count || 0) + " vz.";
+
+            const facEl = document.getElementById("ai-card-factors");
+            if (facEl) facEl.textContent = ai.last_factors || "--";
+
+            const rPct = Number(read.readiness_pct || 0);
+            const rBar = document.getElementById("ai-card-readiness-bar");
+            if (rBar) rBar.style.width = Math.min(100, Math.max(0, rPct)) + "%";
+            const rTxt = document.getElementById("ai-card-readiness-txt");
+            if (rTxt) rTxt.textContent = "Pripravenosť AI: " + rPct.toFixed(1) + "% / cieľ " + Number(read.target_pct || 80).toFixed(0) + "%";
+
+            const lastTrEl = document.getElementById("ai-card-last-trade");
+            if (lastTrEl) {
+                if (recent.length > 0) {
+                    const lt = recent[0];
+                    lastTrEl.textContent = "Posledný: " + (lt.symbol || "") + " (" + (Number(lt.pnl_pct || 0) >= 0 ? "+" : "") + Number(lt.pnl_pct || 0).toFixed(2) + "%)";
+                } else {
+                    lastTrEl.textContent = "Posledný shadow: --";
+                }
+            }
+        }
+
         const canvasEl = document.getElementById("haFibCanvas");
         if (canvasEl) {
             canvasEl.addEventListener("mousemove", (ev) => {
@@ -5169,16 +5266,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 hoverCandleIdx = null;
                 renderHaFibChart();
             });
+            window.addEventListener("resize", () => renderHaFibChart());
+            loadChartCandlesForCoin(selectedChartCoin);
+            setInterval(() => loadChartCandlesForCoin(selectedChartCoin), 15000);
         }
 
-        window.addEventListener("resize", () => renderHaFibChart());
-
-        loadChartCandlesForCoin(selectedChartCoin);
         refreshOkxTop24Volume(false);
         refreshStatus();
 
         setInterval(refreshStatus, 4000);
-        setInterval(() => loadChartCandlesForCoin(selectedChartCoin), 15000);
         setInterval(() => refreshOkxTop24Volume(false), 25000);
     </script>
 </body>
@@ -5205,6 +5301,29 @@ async def api_shadow_trades():
     stats["open_trades"] = SHADOW_OPEN_TRADES
     stats["recent_trades"] = SHADOW_CLOSED_TRADES[:60]
     return JSONResponse(stats)
+
+
+@app.get("/api/ai-simulator-status")
+async def api_ai_simulator_status():
+    stats = calculate_shadow_stats()
+    ai_clean = {k: v for k, v in AI_STATE.items() if not k.startswith("_")}
+    recent = SHADOW_CLOSED_TRADES[:60]
+    avg_pct = (
+        sum(safe_float(t.get("pnl_pct"), 0.0) for t in recent) / len(recent)
+        if recent
+        else 0.0
+    )
+    return JSONResponse({
+        "tf": CURRENT_TIMEFRAME,
+        "shadow": {
+            **stats,
+            "avg_pnl_pct": round(avg_pct, 2),
+            "open_trades": SHADOW_OPEN_TRADES,
+            "recent_trades": recent,
+        },
+        "ai_state": ai_clean,
+        "ai_readiness": compute_ai_readiness_info(),
+    })
 
 
 @app.get("/api/status")
