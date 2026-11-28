@@ -20,18 +20,15 @@ import uvicorn
 # --- OKX KLUCE & BEZPECNOST ---
 
 OKX_API_KEY = os.getenv("OKX_API_KEY", "54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb").strip()
-OKX_SECRET = os.getenv("OKX_SECRET", "FBD5C8332D88E3ED5662470CA9C3E813").strip()
+OKX_SECRET = os.getenv("OKX_SECRET", "9129010352:AAHZI_mZ1Sn2xoaROPnRo7UhSUMohdNsE0Q
+").strip()
 OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "Novyzeland111/").strip()
-
-_DEFAULT_TG_TOKEN = "9129010352:AAHZI_mZ1Sn2xoaROPnRo7UhSUMohdNsE0Q"
-_DEFAULT_TG_CHAT_ID = "9130979784"
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "moje_tajne_heslo_123").strip()
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
 
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", _DEFAULT_TG_TOKEN).strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", _DEFAULT_TG_CHAT_ID).strip()
-WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
-
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9158932827:AAHvZT_gQrVH6dk54BRx8_mxTFtkBud0tUI").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "9130979784").strip()
 
 # Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA (oddelene od OKX_BASE_URL)
 _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
@@ -42,8 +39,6 @@ OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()  # "1" pre OKX Demo Trad
 
 STATE_FILE = os.getenv("BOT_STATE_FILE", "/var/data/apex_ai_bot_state.json")
 LOG_RETENTION_SEC = 2 * 3600
-LOG_24H_RETENTION_SEC = 24 * 3600
-BALANCE_CACHE_TTL_SEC = 4.0
 
 
 def _resolve_ai_memory_path() -> str:
@@ -60,7 +55,6 @@ def _resolve_ai_memory_path() -> str:
 
 AI_MEMORY_FILE = _resolve_ai_memory_path()
 ALLOWED_TIMEFRAMES = ["5m", "8m", "15m", "30m", "45m"]
-ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
 
 EXCLUDED_SYMBOLS = {
     "BTC-USDC", "ETH-USDC",
@@ -68,17 +62,14 @@ EXCLUDED_SYMBOLS = {
     "ZEC-USDC", "ENA-USDC", "LIT-USDC", "CT-USDC",
     "XMSTR-USDC", "XSOXL-USDC", "XANT-USDC",
     "HYPE-USDC", "TAO-USDC", "XRP-USDC",
-    "XNVDA-USDC", "RENDER-USDC", "XVID-USDC",
 }
 DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
 DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
-AI_FEATURE_COUNT = 9
-
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Inicializujem bota (FIB + zakaz cervenej HA sviecky + len BYCI trh na TF)..."
+CURRENT_STAGE = "STAV: Inicializujem bota..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 LAST_SIDEWAYS_ALERT_TS = 0.0
@@ -86,8 +77,6 @@ SIDEWAYS_ALERT_COOLDOWN_SEC = 1800
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
-_BALANCE_CACHE: dict[str, tuple[float, float, str]] = {}
-LAST_LOG_PRUNE_STR = "--"
 
 TOP_LIQUID_SYMBOLS = [
     "SOL-USDC", "SUI-USDC", "XRP-USDC", "TAO-USDC",
@@ -104,19 +93,17 @@ CLOSED_TRADES_HISTORY: list[dict] = []
 AI_LEARNED_TRADES: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
-SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
+# Predvolene parametre zosuladene so strategiou (68% win rate) + ochrana proti vrcholu
 SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
     "compounding_enabled": False,
-    "use_btc_filter": False,
+    "use_btc_filter": True,
     "reentry_cooldown_sec": 120,
-    "mode_choice": "FIB",
-    "require_green_ha_buy": True,
-    "require_bull_tf_buy": True,
+    "mode_choice": "ALL_GREEN",
     "strict_buy_filter": False,
     "fast_len": 5,
     "slow_len": 20,
@@ -125,31 +112,31 @@ SETTINGS = {
     "pivot_len": 2,
     "fib_choice": "0.786",
     "fixed_sl_pct": 1.5,
-    "use_fixed_tp": False,
+    "use_fixed_tp": True,
     "fixed_tp_pct": 1.2,
     "use_trailing": True,
     "trail_pct": 1.5,
     "use_breakeven": True,
-    "be_trigger_pct": 0.35,
+    "be_trigger_pct": 1.2,
     "use_trailing_tp": True,
-    "ttp_trigger_pct": 0.8,
-    "ttp_callback_pct": 0.2,
+    "ttp_trigger_pct": 1.2,
+    "ttp_callback_pct": 0.4,
     "use_ha_exit": True,
-    "ha_exit_consecutive": 2,
-    "sell_on_osc_reversal": False,
-    "block_sideways_buy": True,
+    "ha_exit_consecutive": 1,
+    "sell_on_osc_reversal": True,
+    "block_sideways_buy": False,
     "min_rel_volume": 0.0,
-    "use_anti_chase": False,
+    "use_anti_chase": True,
     "max_candle_pump_pct": 0.9,
     "max_ema9_dist_pct": 0.7,
     "max_upper_wick_ratio": 0.45,
     "max_entry_slip_pct": 0.35,
-    "use_ai_filter": False,
+    "use_ai_filter": True,
     "ai_min_prob": 0.38,
 }
 
 AI_STATE = {
-    "weights": [0.0] * AI_FEATURE_COUNT,
+    "weights": [0.0] * 6,
     "bias": 0.0,
     "samples_count": 0,
     "live_learned_count": 0,
@@ -159,11 +146,12 @@ AI_STATE = {
     "trained_at": "--",
     "last_symbol": "--",
     "last_prob": None,
-    "last_factors": "--",
     "blocked_count": 0,
     "passed_count": 0,
     "_last_train_ts": 0.0,
 }
+
+# --- POMOCNE FUNKCIE, LOGOVANIE, TELEGRAM & OKX API ---
 
 def safe_float(val, default: float = 0.0) -> float:
     try:
@@ -178,61 +166,21 @@ def get_sk_time_str() -> str:
     sk_tz = timezone(timedelta(hours=1))
     return datetime.now(sk_tz).strftime("%H:%M:%S")
 
-def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
-    upper = msg.upper()
-    sym = "SYS"
-    for token in TOP_LIQUID_SYMBOLS + ["BTC-USDC", "ETH-USDC"]:
-        base = token.split("-")[0]
-        if token in upper or f" {base} " in f" {upper} " or f" {base}-" in f" {upper} ":
-            sym = token
-            break
-    if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
-        cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "SIGNAL 'BUY'", "SIGNAL 'SELL'"]):
-        cat = "TRADE"
-    elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA"]):
-        cat = "FILTER"
-    else:
-        cat = "INFO"
-    return cat, sym
-
 def _prune_old_logs(now_ts: float | None = None):
-    global LAST_LOG_PRUNE_STR
-    ref_ts = time.time() if now_ts is None else now_ts
-    cutoff_2h = ref_ts - LOG_RETENTION_SEC
-    cutoff_24h = ref_ts - LOG_24H_RETENTION_SEC
-    before_len = len(SYSTEM_LOG_ENTRIES)
+    cutoff = (time.time() if now_ts is None else now_ts) - LOG_RETENTION_SEC
     SYSTEM_LOG_ENTRIES[:] = [
         entry for entry in SYSTEM_LOG_ENTRIES
-        if safe_float(entry.get("ts"), 0.0) >= cutoff_2h
+        if safe_float(entry.get("ts"), 0.0) >= cutoff
     ]
-    SYSTEM_LOG_24H_ENTRIES[:] = [
-        entry for entry in SYSTEM_LOG_24H_ENTRIES
-        if safe_float(entry.get("ts"), 0.0) >= cutoff_24h
-    ]
-    if len(SYSTEM_LOG_ENTRIES) != before_len:
-        LAST_LOG_PRUNE_STR = get_sk_time_str()
     SYSTEM_LOGS[:] = [entry["line"] for entry in SYSTEM_LOG_ENTRIES[:200]]
 
 def log_event(msg: str, persist: bool = False):
     now_ts = time.time()
     ts = get_sk_time_str()
     line = f"[{ts}] {msg}"
-    cat, sym = _detect_log_category_and_symbol(msg)
-    entry_obj = {
-        "ts": now_ts,
-        "time": ts,
-        "category": cat,
-        "symbol": sym,
-        "message": msg,
-        "line": line,
-    }
-    SYSTEM_LOG_ENTRIES.insert(0, entry_obj)
+    SYSTEM_LOG_ENTRIES.insert(0, {"ts": now_ts, "line": line})
     if len(SYSTEM_LOG_ENTRIES) > 500:
         del SYSTEM_LOG_ENTRIES[500:]
-    SYSTEM_LOG_24H_ENTRIES.insert(0, entry_obj)
-    if len(SYSTEM_LOG_24H_ENTRIES) > 1500:
-        del SYSTEM_LOG_24H_ENTRIES[1500:]
     _prune_old_logs(now_ts)
     print(line, flush=True)
     if persist:
@@ -266,7 +214,7 @@ def send_telegram_msg(text: str, reply_markup: dict | None = None):
     except Exception:
         pass
 
-def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
+def _http_get_json(url: str, headers: dict | None = None) -> dict:
     try:
         req_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -287,18 +235,16 @@ def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
     except Exception as e:
         return {"code": "-1", "msg": str(e), "data": []}
 
-def okx_public_request_sync(path_and_query: str) -> dict:
+def okx_public_request(path_and_query: str) -> dict:
+    """Cita verejne trhove data (grafy/sviecky, tickery, instrumenty) z Live OKX."""
     for base in [OKX_PUBLIC_URL, "https://www.okx.com", "https://aws.okx.com"]:
         base_clean = base.strip().rstrip("/")
         if not base_clean:
             continue
-        res = _http_get_json_sync(f"{base_clean}{path_and_query}")
+        res = _http_get_json(f"{base_clean}{path_and_query}")
         if res.get("code") == "0":
             return res
-    return _http_get_json_sync(f"{OKX_PUBLIC_URL}{path_and_query}")
-
-async def okx_public_request(path_and_query: str) -> dict:
-    return await asyncio.to_thread(okx_public_request_sync, path_and_query)
+    return _http_get_json(f"{OKX_PUBLIC_URL}{path_and_query}")
 
 def _build_okx_auth_headers(method: str, request_path: str, body: str = "") -> dict:
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -322,7 +268,8 @@ def _build_okx_auth_headers(method: str, request_path: str, body: str = "") -> d
         headers["x-simulated-trading"] = "1"
     return headers
 
-def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
+def okx_request(method: str, request_path: str, body: str = "") -> dict:
+    """Posiela sukromne poziadavky (zostatok, nakup, predaj) na OKX Demo endpoint."""
     if not OKX_API_KEY or not OKX_SECRET or not OKX_PASSPHRASE:
         return {"code": "-1", "msg": "Chybaju OKX API kluce", "data": []}
     try:
@@ -352,19 +299,10 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     except Exception as e:
         return {"code": "-1", "msg": str(e), "data": []}
 
-async def okx_request(method: str, request_path: str, body: str = "") -> dict:
-    return await asyncio.to_thread(okx_request_sync, method, request_path, body)
-
-def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -> float:
+def fetch_account_capital(ccy: str = "USDC") -> float:
     global LAST_BALANCE_ERROR_LOG_TS, ACTIVE_BALANCE_CCY
-    preferred = str(ccy).upper()
-    now_ts = time.time()
-    cached = _BALANCE_CACHE.get(preferred)
-    if not force_refresh and cached is not None and (now_ts - cached[0]) < BALANCE_CACHE_TTL_SEC:
-        ACTIVE_BALANCE_CCY = cached[2]
-        return cached[1]
     try:
-        res = okx_request_sync("GET", "/api/v5/account/balance")
+        res = okx_request("GET", "/api/v5/account/balance")
         if res.get("code") == "0":
             balances_by_ccy: dict[str, float] = {}
             for acc in res.get("data", []):
@@ -379,38 +317,33 @@ def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -
                     if best_val > balances_by_ccy.get(item_ccy, 0.0):
                         balances_by_ccy[item_ccy] = best_val
 
+            preferred = str(ccy).upper()
             if balances_by_ccy.get(preferred, 0.0) > 0:
                 ACTIVE_BALANCE_CCY = preferred
-                val = balances_by_ccy[preferred]
-                _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
-                return val
+                return balances_by_ccy[preferred]
 
             for fallback_ccy in ["USDC", "USDT"]:
                 if balances_by_ccy.get(fallback_ccy, 0.0) > 0:
                     ACTIVE_BALANCE_CCY = fallback_ccy
-                    val = balances_by_ccy[fallback_ccy]
-                    _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
-                    return val
+                    return balances_by_ccy[fallback_ccy]
 
             ACTIVE_BALANCE_CCY = preferred
-            _BALANCE_CACHE[preferred] = (now_ts, 0.0, ACTIVE_BALANCE_CCY)
             return 0.0
 
+        now_ts = time.time()
         if now_ts - LAST_BALANCE_ERROR_LOG_TS >= 60:
             LAST_BALANCE_ERROR_LOG_TS = now_ts
             log_event(f"OKX zostatok chyba (code={res.get('code')}): {res.get('msg')}")
     except Exception as err:
+        now_ts = time.time()
         if now_ts - LAST_BALANCE_ERROR_LOG_TS >= 60:
             LAST_BALANCE_ERROR_LOG_TS = now_ts
             log_event(f"Chyba pri nacitani zostatku: {err}")
-    return cached[1] if cached is not None else 0.0
+    return 0.0
 
-async def fetch_account_capital(ccy: str = "USDC", force_refresh: bool = False) -> float:
-    return await asyncio.to_thread(fetch_account_capital_sync, ccy, force_refresh)
-
-def get_instrument_rules_sync(inst_id: str) -> tuple[float, float]:
+def get_instrument_rules(inst_id: str) -> tuple[float, float]:
     try:
-        res = okx_public_request_sync(f"/api/v5/public/instruments?instType=SPOT&instId={inst_id}")
+        res = okx_public_request(f"/api/v5/public/instruments?instType=SPOT&instId={inst_id}")
         if res.get("code") == "0" and res.get("data"):
             d = res["data"][0]
             lot_sz = safe_float(d.get("lotSz"), 0.01)
@@ -419,9 +352,6 @@ def get_instrument_rules_sync(inst_id: str) -> tuple[float, float]:
     except Exception:
         pass
     return 0.01, 0.01
-
-async def get_instrument_rules(inst_id: str) -> tuple[float, float]:
-    return await asyncio.to_thread(get_instrument_rules_sync, inst_id)
 
 def format_amount(raw_amount: float, lot_sz: float, min_sz: float) -> str | None:
     if raw_amount < min_sz or lot_sz <= 0:
@@ -463,7 +393,7 @@ def record_closed_trade(symbol: str, pnl_pct: float, pnl_usdc: float, reason: st
             "pnl_usdc": trade_rec["pnl_usdc"],
             "reason": reason,
             "style": trade_style,
-            "entry_features": [round(safe_float(x), 5) for x in entry_features],
+            "entry_features": [round(safe_float(x), 5) for x in entry_features[:6]],
         })
         if len(AI_LEARNED_TRADES) > 200:
             del AI_LEARNED_TRADES[200:]
@@ -487,14 +417,6 @@ def _ensure_parent_dir(file_path: str):
     parent = os.path.dirname(file_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-
-def _pad_or_trim_features(feats: list[float] | None, target_len: int = AI_FEATURE_COUNT) -> list[float] | None:
-    if not feats or len(feats) < 6:
-        return None
-    cleaned = [safe_float(x, 0.0) for x in feats[:target_len]]
-    while len(cleaned) < target_len:
-        cleaned.append(0.0)
-    return cleaned
 
 def save_ai_memory():
     try:
@@ -527,10 +449,6 @@ def load_ai_memory():
             for k, v in data["ai_state"].items():
                 if not str(k).startswith("_"):
                     AI_STATE[k] = v
-        w_list = list(AI_STATE.get("weights", []))
-        while len(w_list) < AI_FEATURE_COUNT:
-            w_list.append(0.0)
-        AI_STATE["weights"] = [round(safe_float(x), 5) for x in w_list[:AI_FEATURE_COUNT]]
         if isinstance(data.get("learned_trades"), list):
             AI_LEARNED_TRADES = [
                 t for t in data["learned_trades"][:200]
@@ -563,7 +481,6 @@ def save_persistent_data():
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
-            "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:400],
         }
         tmp_path = f"{STATE_FILE}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -574,7 +491,7 @@ def save_persistent_data():
         pass
 
 def load_persistent_data():
-    global CLOSED_TRADES_HISTORY, SYSTEM_LOGS, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, AI_LEARNED_TRADES, ACTIVE_TRADES
+    global CLOSED_TRADES_HISTORY, SYSTEM_LOGS, SYSTEM_LOG_ENTRIES, AI_LEARNED_TRADES, ACTIVE_TRADES
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
@@ -610,49 +527,96 @@ def load_persistent_data():
                 loaded_entries = []
                 for item in data["log_entries"][:200]:
                     if isinstance(item, dict) and item.get("line"):
-                        line_str = str(item["line"])
-                        msg_str = str(item.get("message") or line_str)
-                        cat_v, sym_v = _detect_log_category_and_symbol(msg_str)
                         loaded_entries.append({
                             "ts": safe_float(item.get("ts"), now_ts),
-                            "time": str(item.get("time") or get_sk_time_str()),
-                            "category": str(item.get("category") or cat_v),
-                            "symbol": str(item.get("symbol") or sym_v),
-                            "message": msg_str,
-                            "line": line_str,
+                            "line": str(item["line"]),
                         })
                 SYSTEM_LOG_ENTRIES[:] = loaded_entries
             elif isinstance(data.get("logs"), list):
                 SYSTEM_LOG_ENTRIES[:] = [
-                    {
-                        "ts": now_ts,
-                        "time": get_sk_time_str(),
-                        "category": "INFO",
-                        "symbol": "SYS",
-                        "message": str(line),
-                        "line": str(line),
-                    }
+                    {"ts": now_ts, "line": str(line)}
                     for line in data["logs"][:200]
                 ]
-            if isinstance(data.get("log_entries_24h"), list):
-                SYSTEM_LOG_24H_ENTRIES[:] = [
-                    {
-                        "ts": safe_float(item.get("ts"), now_ts),
-                        "time": str(item.get("time") or get_sk_time_str()),
-                        "category": str(item.get("category") or "INFO"),
-                        "symbol": str(item.get("symbol") or "SYS"),
-                        "message": str(item.get("message") or item.get("line") or ""),
-                        "line": str(item.get("line") or ""),
-                    }
-                    for item in data["log_entries_24h"][:500]
-                    if isinstance(item, dict) and item.get("line")
-                ]
-            else:
-                SYSTEM_LOG_24H_ENTRIES[:] = list(SYSTEM_LOG_ENTRIES)
             _prune_old_logs(now_ts)
         except Exception:
             pass
     load_ai_memory()
+
+def get_market_regime_and_sideways(bar_tf: str = "15m") -> tuple[str, bool]:
+    try:
+        res = okx_public_request(f"/api/v5/market/candles?instId=BTC-USDC&bar={bar_tf}&limit=50")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
+            return "BULL", False
+        candles = list(reversed(res["data"]))[:-1]
+        closes = [safe_float(c[4]) for c in candles if safe_float(c[4]) > 0]
+        highs = [safe_float(c[2]) for c in candles if safe_float(c[2]) > 0]
+        lows = [safe_float(c[3]) for c in candles if safe_float(c[3]) > 0]
+        if len(closes) < 20:
+            return "BULL", False
+
+        ema_fast = calc_ema_series(closes, 9)
+        ema_slow = calc_ema_series(closes, 21)
+        crosses = 0
+        for i in range(1, len(closes)):
+            prev_diff = ema_fast[i - 1] - ema_slow[i - 1]
+            curr_diff = ema_fast[i] - ema_slow[i]
+            if (prev_diff <= 0 < curr_diff) or (prev_diff >= 0 > curr_diff):
+                crosses += 1
+
+        recent_win = closes[-15:]
+        rng_pct = ((max(highs[-15:]) - min(lows[-15:])) / recent_win[0] * 100.0) if recent_win[0] > 0 else 0.0
+        is_sideways = (crosses >= 4) and (rng_pct < 2.2)
+        if is_sideways:
+            return "SIDEWAYS", True
+        regime = "BULL" if ema_fast[-1] >= ema_slow[-1] else "BEAR"
+        return regime, False
+    except Exception:
+        return "BULL", False
+
+def check_btc_health() -> bool:
+    if not SETTINGS.get("use_btc_filter", True):
+        return True
+    try:
+        res = okx_public_request("/api/v5/market/candles?instId=BTC-USDC&bar=15m&limit=30")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 20:
+            return True
+        closes = [safe_float(c[4]) for c in reversed(res["data"]) if safe_float(c[4]) > 0]
+        if len(closes) < 15:
+            return True
+        ema20 = calc_ema_series(closes, 20)[-1]
+        return closes[-1] >= ema20 * 0.992
+    except Exception:
+        return True
+
+def update_top_liquid_symbols():
+    global TOP_LIQUID_SYMBOLS
+    try:
+        res = okx_public_request("/api/v5/market/tickers?instType=SPOT")
+        if res.get("code") != "0" or not res.get("data"):
+            log_event(f"Nepodarilo sa nacitat tickery pre 20 symbolov: {res.get('msg')}")
+            return
+        candidates = []
+        available_usdc = set()
+        for t in res["data"]:
+            inst = t.get("instId", "")
+            if inst.endswith("-USDC") and inst not in EXCLUDED_SYMBOLS:
+                available_usdc.add(inst)
+                vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
+                if vol_ccy >= 500000.0:
+                    candidates.append((vol_ccy, inst))
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        top = [inst for _, inst in candidates[:20]]
+        if "RENDER-USDC" in available_usdc and "RENDER-USDC" not in top:
+            if len(top) >= 20:
+                top[-1] = "RENDER-USDC"
+            else:
+                top.append("RENDER-USDC")
+        if len(top) >= 5:
+            TOP_LIQUID_SYMBOLS = top
+    except Exception as e:
+        log_event(f"Chyba pri aktualizacii top symbolov: {e}")
+
+# --- PINE SCRIPT MATEMATIKA ---
 
 def calc_ema_series(values, length):
     if not values:
@@ -698,100 +662,7 @@ def calc_wma_series(values, length):
         out[i] = sum(window[j] * weights[j] for j in range(length)) / w_sum
     return out
 
-def get_market_regime_and_sideways_sync(bar_tf: str = "15m") -> tuple[str, bool]:
-    try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId=BTC-USDC&bar={bar_tf}&limit=50")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
-            return "BULL", False
-        candles = list(reversed(res["data"]))[:-1]
-        closes = [safe_float(c[4]) for c in candles if safe_float(c[4]) > 0]
-        highs = [safe_float(c[2]) for c in candles if safe_float(c[2]) > 0]
-        lows = [safe_float(c[3]) for c in candles if safe_float(c[3]) > 0]
-        if len(closes) < 20:
-            return "BULL", False
-
-        ema_fast = calc_ema_series(closes, 9)
-        ema_slow = calc_ema_series(closes, 21)
-        crosses = 0
-        for i in range(1, len(closes)):
-            prev_diff = ema_fast[i - 1] - ema_slow[i - 1]
-            curr_diff = ema_fast[i] - ema_slow[i]
-            if (prev_diff <= 0 < curr_diff) or (prev_diff >= 0 > curr_diff):
-                crosses += 1
-
-        recent_win = closes[-15:]
-        rng_pct = ((max(highs[-15:]) - min(lows[-15:])) / recent_win[0] * 100.0) if recent_win[0] > 0 else 0.0
-        is_sideways = (crosses >= 4) and (rng_pct < 2.2)
-        if is_sideways:
-            return "SIDEWAYS", True
-        regime = "BULL" if ema_fast[-1] >= ema_slow[-1] else "BEAR"
-        return regime, False
-    except Exception:
-        return "BULL", False
-
-async def get_market_regime_and_sideways(bar_tf: str = "15m") -> tuple[str, bool]:
-    return await asyncio.to_thread(get_market_regime_and_sideways_sync, bar_tf)
-
-def is_bull_market_on_tf_sync(bar_tf: str | None = None) -> tuple[bool, str]:
-    tf_clean = (bar_tf or CURRENT_TIMEFRAME).lower().strip()
-    regime, sideways = get_market_regime_and_sideways_sync(tf_clean)
-    if sideways or str(regime).upper() == "SIDEWAYS":
-        return False, f"Bocny trh (SIDEWAYS) na TF {tf_clean.upper()}"
-    if str(regime).upper() != "BULL":
-        return False, f"Medvedi trh ({regime}) na TF {tf_clean.upper()}"
-    return True, "BULL"
-
-async def is_bull_market_on_tf(bar_tf: str | None = None) -> tuple[bool, str]:
-    return await asyncio.to_thread(is_bull_market_on_tf_sync, bar_tf)
-
-def check_btc_health_sync() -> bool:
-    if not SETTINGS.get("use_btc_filter", False):
-        return True
-    try:
-        res = okx_public_request_sync("/api/v5/market/candles?instId=BTC-USDC&bar=15m&limit=30")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 20:
-            return True
-        closes = [safe_float(c[4]) for c in reversed(res["data"]) if safe_float(c[4]) > 0]
-        if len(closes) < 15:
-            return True
-        ema20 = calc_ema_series(closes, 20)[-1]
-        return closes[-1] >= ema20 * 0.992
-    except Exception:
-        return True
-
-async def check_btc_health() -> bool:
-    return await asyncio.to_thread(check_btc_health_sync)
-
-def update_top_liquid_symbols_sync():
-    global TOP_LIQUID_SYMBOLS
-    try:
-        res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
-        if res.get("code") != "0" or not res.get("data"):
-            log_event(f"Nepodarilo sa nacitat tickery pre 20 symbolov: {res.get('msg')}")
-            return
-        candidates = []
-        available_usdc = set()
-        for t in res["data"]:
-            inst = t.get("instId", "")
-            if inst.endswith("-USDC") and inst not in EXCLUDED_SYMBOLS:
-                available_usdc.add(inst)
-                vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
-                if vol_ccy >= 500000.0:
-                    candidates.append((vol_ccy, inst))
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        top = [inst for _, inst in candidates[:20]]
-        if "RENDER-USDC" in available_usdc and "RENDER-USDC" not in top:
-            if len(top) >= 20:
-                top[-1] = "RENDER-USDC"
-            else:
-                top.append("RENDER-USDC")
-        if len(top) >= 5:
-            TOP_LIQUID_SYMBOLS = top
-    except Exception as e:
-        log_event(f"Chyba pri aktualizacii top symbolov: {e}")
-
-async def update_top_liquid_symbols():
-    await asyncio.to_thread(update_top_liquid_symbols_sync)
+# --- AI MODEL PRE HODNOTENIE KVALITY BUY SIGNALOV ---
 
 def _sigmoid(x: float) -> float:
     if x >= 0:
@@ -800,16 +671,9 @@ def _sigmoid(x: float) -> float:
     z = math.exp(min(-x, 60.0))
     return z / (1.0 + z)
 
-def _regime_numeric_value() -> float:
-    if IS_SIDEWAYS_MARKET or str(MARKET_REGIME).upper() == "SIDEWAYS":
-        return 0.0
-    if str(MARKET_REGIME).upper() == "BEAR":
-        return -0.75
-    return 0.75
-
-def extract_ai_features(idx: int, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next, close_ema_50=None):
+def extract_ai_features(idx: int, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next):
     cl = ha_closes[idx]
-    ema9 = close_ema_9[idx] if (close_ema_9 and close_ema_9[idx] and close_ema_9[idx] > 0) else cl
+    ema9 = close_ema_9[idx] if close_ema_9[idx] and close_ema_9[idx] > 0 else cl
     dist_ema9_pct = max(-5.0, min(5.0, ((cl - ema9) / ema9) * 100.0)) / 2.5
 
     vol_win = volumes[max(0, idx - 14): idx + 1]
@@ -826,294 +690,188 @@ def extract_ai_features(idx: int, ha_closes, ha_opens, ha_highs, ha_lows, volume
     rng = max(1e-9, ha_highs[idx] - ha_lows[idx])
     body_ratio = max(-1.0, min(1.0, (ha_closes[idx] - ha_opens[idx]) / rng))
 
-    if close_ema_50 and idx < len(close_ema_50) and close_ema_50[idx] and close_ema_50[idx] > 0:
-        ema50 = close_ema_50[idx]
-        dist_ema50_norm = max(-1.0, min(1.0, (((cl - ema50) / ema50) * 100.0) / 4.0))
-    else:
-        dist_ema50_norm = 0.0
+    return [dist_ema9_pct, rel_vol, osc_ratio, sig_diff, pred_diff, body_ratio]
 
-    atr_win_start = max(0, idx - 13)
-    atr_vals = [
-        max(0.0, ha_highs[k] - ha_lows[k]) / ha_closes[k] * 100.0
-        for k in range(atr_win_start, idx + 1)
-        if ha_closes[k] > 0
-    ]
-    atr_pct = (sum(atr_vals) / len(atr_vals)) if atr_vals else 0.8
-    atr_norm = max(-1.0, min(1.0, (atr_pct - 0.8) / 1.2))
-
-    regime_norm = _regime_numeric_value()
-
-    return [
-        dist_ema9_pct,
-        rel_vol,
-        osc_ratio,
-        sig_diff,
-        pred_diff,
-        body_ratio,
-        dist_ema50_norm,
-        atr_norm,
-        regime_norm,
-    ]
-
-def describe_ai_factors(feats: list[float] | None) -> str:
-    if not feats or len(feats) < 6:
-        return "--"
-    labels = [
-        ("EMA9", feats[0]),
-        ("Objem", feats[1]),
-        ("Osc", feats[2]),
-        ("Sig", feats[3]),
-        ("Pred", feats[4]),
-        ("Sviecka", feats[5]),
-    ]
-    if len(feats) >= 9:
-        labels.extend([
-            ("EMA50", feats[6]),
-            ("ATR", feats[7]),
-            ("Trh", feats[8]),
-        ])
-    ranked = sorted(labels, key=lambda item: abs(item[1]), reverse=True)[:3]
-    parts = [f"{name}{'+' if val >= 0 else '-'}" for name, val in ranked]
-    return ", ".join(parts)
-
-def _build_series_and_signals(candles_raw, mode_choice: str):
-    candles = list(reversed(candles_raw))
-    closed = candles[:-1]
-    n = len(closed)
-    if n < 30:
-        return None
-
-    ha_closes, ha_opens, ha_highs, ha_lows, volumes = [], [], [], [], []
-    for i, c in enumerate(closed):
-        o, h, l, cl, v = safe_float(c[1]), safe_float(c[2]), safe_float(c[3]), safe_float(c[4]), safe_float(c[5])
-        ha_cl = (o + h + l + cl) / 4.0
-        ha_op = (o + cl) / 2.0 if i == 0 else (ha_opens[-1] + ha_closes[-1]) / 2.0
-        ha_hi = max(h, ha_op, ha_cl)
-        ha_lo = min(l, ha_op, ha_cl)
-        ha_closes.append(ha_cl)
-        ha_opens.append(ha_op)
-        ha_highs.append(ha_hi)
-        ha_lows.append(ha_lo)
-        volumes.append(v)
-
-    fast_len = max(1, int(SETTINGS.get("fast_len", 5)))
-    slow_len = max(1, int(SETTINGS.get("slow_len", 20)))
-    signal_len = max(1, int(SETTINGS.get("signal_len", 9)))
-    pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
-
-    vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
-    fast_ma = calc_ema_series(vol_dirs, fast_len)
-    slow_ma = calc_ema_series(vol_dirs, slow_len)
-    oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
-    signal_line = calc_ema_series(oscillator, signal_len)
-    close_ema_9 = calc_ema_series(ha_closes, 9)
-    close_ema_50 = calc_ema_series(ha_closes, 50)
-    lr0 = calc_linreg_series(oscillator, pred_look, 0)
-    lr1 = calc_linreg_series(oscillator, pred_look, 1)
-    raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
-    smooth_slope = calc_wma_series(raw_slope, 3)
-    predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
-
-    return {
-        "n": n,
-        "ha_closes": ha_closes,
-        "ha_opens": ha_opens,
-        "ha_highs": ha_highs,
-        "ha_lows": ha_lows,
-        "volumes": volumes,
-        "oscillator": oscillator,
-        "signal_line": signal_line,
-        "close_ema_9": close_ema_9,
-        "close_ema_50": close_ema_50,
-        "predicted_next": predicted_next,
-        "mode_choice": mode_choice,
-    }
-
-def get_current_ai_features_for_symbol_sync(symbol: str, bar_tf: str = "15m") -> list[float] | None:
+def get_current_ai_features_for_symbol(symbol: str, bar_tf: str = "15m") -> list[float] | None:
     try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=90")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
+        res = okx_public_request(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=80")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
             return None
-        mode_choice = str(SETTINGS.get("mode_choice", "FIB")).upper()
-        pack = _build_series_and_signals(res["data"], mode_choice)
-        if not pack:
+        candles = list(reversed(res["data"]))
+        closed = candles[:-1]
+        n = len(closed)
+        if n < 20:
             return None
-        idx = pack["n"] - 1
-        return extract_ai_features(
-            idx,
-            pack["ha_closes"],
-            pack["ha_opens"],
-            pack["ha_highs"],
-            pack["ha_lows"],
-            pack["volumes"],
-            pack["oscillator"],
-            pack["signal_line"],
-            pack["close_ema_9"],
-            pack["predicted_next"],
-            pack["close_ema_50"],
-        )
+
+        ha_closes, ha_opens, ha_highs, ha_lows, volumes = [], [], [], [], []
+        for i, c in enumerate(closed):
+            o, h, l, cl, v = safe_float(c[1]), safe_float(c[2]), safe_float(c[3]), safe_float(c[4]), safe_float(c[5])
+            ha_cl = (o + h + l + cl) / 4.0
+            ha_op = (o + cl) / 2.0 if i == 0 else (ha_opens[-1] + ha_closes[-1]) / 2.0
+            ha_hi = max(h, ha_op, ha_cl)
+            ha_lo = min(l, ha_op, ha_cl)
+            ha_closes.append(ha_cl)
+            ha_opens.append(ha_op)
+            ha_highs.append(ha_hi)
+            ha_lows.append(ha_lo)
+            volumes.append(v)
+
+        fast_len = max(1, int(SETTINGS.get("fast_len", 5)))
+        slow_len = max(1, int(SETTINGS.get("slow_len", 20)))
+        signal_len = max(1, int(SETTINGS.get("signal_len", 9)))
+        pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
+
+        vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
+        fast_ma = calc_ema_series(vol_dirs, fast_len)
+        slow_ma = calc_ema_series(vol_dirs, slow_len)
+        oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
+        signal_line = calc_ema_series(oscillator, signal_len)
+        close_ema_9 = calc_ema_series(ha_closes, 9)
+        lr0 = calc_linreg_series(oscillator, pred_look, 0)
+        lr1 = calc_linreg_series(oscillator, pred_look, 1)
+        raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
+        smooth_slope = calc_wma_series(raw_slope, 3)
+        predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
+
+        return extract_ai_features(n - 1, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next)
     except Exception:
         return None
 
-async def get_current_ai_features_for_symbol(symbol: str, bar_tf: str = "15m") -> list[float] | None:
-    return await asyncio.to_thread(get_current_ai_features_for_symbol_sync, symbol, bar_tf)
-
-def _collect_symbol_training_samples_sync(symbol: str, bar_tf: str, target_gain_pct: float, stop_loss_pct: float, mode_choice: str) -> list[tuple[list[float], int, float]]:
-    res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=250")
-    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 60:
-        return []
-    pack = _build_series_and_signals(res["data"], mode_choice)
-    if not pack:
-        return []
-
-    n = pack["n"]
-    ha_closes = pack["ha_closes"]
-    ha_opens = pack["ha_opens"]
-    ha_highs = pack["ha_highs"]
-    ha_lows = pack["ha_lows"]
-    volumes = pack["volumes"]
-    oscillator = pack["oscillator"]
-    signal_line = pack["signal_line"]
-    close_ema_9 = pack["close_ema_9"]
-    close_ema_50 = pack["close_ema_50"]
-    predicted_next = pack["predicted_next"]
-
-    horizon = 12
-    samples = []
-    for i in range(25, n - horizon):
-        osc_i = oscillator[i]
-        sig_i = signal_line[i]
-        cl_i = ha_closes[i]
-        ema9_i = close_ema_9[i]
-
-        cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i) and (predicted_next[i] > osc_i)
-        cond_vol_cross = (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-        ema9_above = cl_i > ema9_i
-        if mode_choice == "BREAKOUT":
-            is_sig = cond_vol_cross or (cond_vol_bull and ema9_above)
-        elif mode_choice == "FIB":
-            is_sig = cond_vol_bull and ema9_above
-        else:
-            is_sig = cond_vol_bull and (cond_vol_cross or ema9_above)
-
-        if not is_sig or cl_i <= 0:
-            continue
-
-        label = 0
-        move_magnitude_pct = 0.4
-        for j in range(i + 1, i + 1 + horizon):
-            chg_pct = ((ha_closes[j] - cl_i) / cl_i) * 100.0
-            if chg_pct >= target_gain_pct:
-                label = 1
-                move_magnitude_pct = max(0.3, abs(chg_pct))
-                break
-            if chg_pct <= -stop_loss_pct:
-                label = 0
-                move_magnitude_pct = max(0.4, abs(chg_pct))
-                break
-
-        weight = max(0.5, min(1.8, move_magnitude_pct / max(0.4, target_gain_pct)))
-        feats = extract_ai_features(
-            i,
-            ha_closes,
-            ha_opens,
-            ha_highs,
-            ha_lows,
-            volumes,
-            oscillator,
-            signal_line,
-            close_ema_9,
-            predicted_next,
-            close_ema_50,
-        )
-        samples.append((feats, label, weight))
-    return samples
-
-def train_ai_model_from_candles_sync(symbol: str, bar_tf: str = "15m", force: bool = False) -> dict:
+def train_ai_model_from_candles(symbol: str, bar_tf: str = "15m", force: bool = False) -> dict:
     global AI_STATE
     now_ts = time.time()
     if not force and (now_ts - AI_STATE.get("_last_train_ts", 0.0)) < 1800 and AI_STATE.get("samples_count", 0) >= 15:
         return {"ok": True, "samples": AI_STATE["samples_count"], "win_rate": AI_STATE["win_rate_train"]}
 
     try:
-        mode_choice = str(SETTINGS.get("mode_choice", "FIB")).upper()
-        if SETTINGS.get("use_fixed_tp", False):
-            target_gain_pct = max(0.35, float(SETTINGS.get("fixed_tp_pct", 1.2)))
-        else:
-            target_gain_pct = max(0.35, float(SETTINGS.get("ttp_trigger_pct", 0.8)))
-        stop_loss_pct = max(0.25, float(SETTINGS.get("fixed_sl_pct", 1.5)))
+        res = okx_public_request(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 60:
+            return {"ok": False, "msg": "Nedostatok historickych sviecok z OKX."}
 
-        train_symbols = []
-        for cand in [symbol] + list(TOP_LIQUID_SYMBOLS[:5]):
-            if cand and cand not in EXCLUDED_SYMBOLS and cand not in train_symbols:
-                train_symbols.append(cand)
-            if len(train_symbols) >= 5:
-                break
+        candles = list(reversed(res["data"]))
+        closed = candles[:-1]
+        n = len(closed)
+        if n < 50:
+            return {"ok": False, "msg": "Prilis malo uzavretych sviecok."}
 
-        dataset: list[tuple[list[float], int, float]] = []
-        used_symbols: list[str] = []
-        for sym in train_symbols:
-            sym_samples = _collect_symbol_training_samples_sync(sym, bar_tf, target_gain_pct, stop_loss_pct, mode_choice)
-            if sym_samples:
-                dataset.extend(sym_samples)
-                used_symbols.append(sym.split("-")[0])
+        ha_closes, ha_opens, ha_highs, ha_lows, volumes = [], [], [], [], []
+        for i, c in enumerate(closed):
+            o, h, l, cl, v = safe_float(c[1]), safe_float(c[2]), safe_float(c[3]), safe_float(c[4]), safe_float(c[5])
+            ha_cl = (o + h + l + cl) / 4.0
+            ha_op = (o + cl) / 2.0 if i == 0 else (ha_opens[-1] + ha_closes[-1]) / 2.0
+            ha_hi = max(h, ha_op, ha_cl)
+            ha_lo = min(l, ha_op, ha_cl)
+            ha_closes.append(ha_cl)
+            ha_opens.append(ha_op)
+            ha_highs.append(ha_hi)
+            ha_lows.append(ha_lo)
+            volumes.append(v)
+
+        fast_len = max(1, int(SETTINGS.get("fast_len", 5)))
+        slow_len = max(1, int(SETTINGS.get("slow_len", 20)))
+        signal_len = max(1, int(SETTINGS.get("signal_len", 9)))
+        pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
+        mode_choice = str(SETTINGS.get("mode_choice", "ALL_GREEN")).upper()
+
+        vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
+        fast_ma = calc_ema_series(vol_dirs, fast_len)
+        slow_ma = calc_ema_series(vol_dirs, slow_len)
+        oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
+        signal_line = calc_ema_series(oscillator, signal_len)
+        close_ema_9 = calc_ema_series(ha_closes, 9)
+        lr0 = calc_linreg_series(oscillator, pred_look, 0)
+        lr1 = calc_linreg_series(oscillator, pred_look, 1)
+        raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
+        smooth_slope = calc_wma_series(raw_slope, 3)
+        predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
+
+        target_gain_pct = max(0.35, float(SETTINGS.get("ttp_trigger_pct", 1.2)) * 0.75)
+        stop_loss_pct = float(SETTINGS.get("fixed_sl_pct", 1.5))
+        horizon = 12
+
+        dataset = []
+        for i in range(25, n - horizon):
+            osc_i = oscillator[i]
+            sig_i = signal_line[i]
+            cl_i = ha_closes[i]
+            ema9_i = close_ema_9[i]
+
+            cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i)
+            cond_vol_cross = (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
+            ema9_cross = (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
+            if mode_choice == "BREAKOUT":
+                is_sig = cond_vol_cross or (cond_vol_bull and ema9_cross)
+            else:
+                is_sig = cond_vol_bull and (cond_vol_cross or ema9_cross)
+
+            if not is_sig or cl_i <= 0:
+                continue
+
+            label = 0
+            for j in range(i + 1, i + 1 + horizon):
+                chg_pct = ((ha_closes[j] - cl_i) / cl_i) * 100.0
+                if chg_pct >= target_gain_pct:
+                    label = 1
+                    break
+                if chg_pct <= -stop_loss_pct:
+                    label = 0
+                    break
+
+            feats = extract_ai_features(i, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next)
+            dataset.append((feats, label))
 
         if len(dataset) < 10:
             return {"ok": False, "msg": f"Najdenych len {len(dataset)} historickych signalov."}
 
-        weights = [0.0] * AI_FEATURE_COUNT
+        weights = [0.0] * 6
         bias = 0.0
-        lr = 0.045
-        reg = 0.08
+        lr = 0.12
+        reg = 0.05
 
-        for _ in range(45):
-            for feats, y, w_sample in dataset:
-                z = bias + sum(weights[k] * feats[k] for k in range(AI_FEATURE_COUNT))
-                pred_p = _sigmoid(z * 0.65)
-                err = (pred_p - y) * w_sample
-                for k in range(AI_FEATURE_COUNT):
+        for _ in range(80):
+            for feats, y in dataset:
+                z = bias + sum(weights[k] * feats[k] for k in range(6))
+                pred_p = _sigmoid(z)
+                err = pred_p - y
+                for k in range(6):
                     weights[k] -= lr * (err * feats[k] + reg * weights[k])
                 bias -= lr * err
 
         correct = 0
         wins_cnt = 0
-        for feats, y, _ in dataset:
+        for feats, y in dataset:
             if y == 1:
                 wins_cnt += 1
-            z = bias + sum(weights[k] * feats[k] for k in range(AI_FEATURE_COUNT))
-            pred_cls = 1 if _sigmoid(z * 0.65) >= 0.5 else 0
+            z = bias + sum(weights[k] * feats[k] for k in range(6))
+            pred_cls = 1 if _sigmoid(z) >= 0.5 else 0
             if pred_cls == y:
                 correct += 1
 
         acc_pct = round((correct / len(dataset)) * 100.0, 1)
-        AI_STATE["weights"] = [round(max(-2.5, min(2.5, w)), 5) for w in weights]
-        AI_STATE["bias"] = round(max(-1.5, min(1.5, bias)), 5)
+        AI_STATE["weights"] = [round(w, 5) for w in weights]
+        AI_STATE["bias"] = round(bias, 5)
         AI_STATE["samples_count"] = len(dataset)
         AI_STATE["win_rate_train"] = round((wins_cnt / len(dataset)) * 100.0, 1)
         AI_STATE["accuracy_train"] = acc_pct
         AI_STATE["trained_at"] = get_sk_time_str()
-        sym_label = ",".join(used_symbols[:3]) if used_symbols else symbol
-        AI_STATE["last_symbol"] = f"{sym_label} ({bar_tf.upper()})"
+        AI_STATE["last_symbol"] = f"{symbol} ({bar_tf.upper()})"
         AI_STATE["_last_train_ts"] = now_ts
 
         source_trades = AI_LEARNED_TRADES if AI_LEARNED_TRADES else [
             t for t in CLOSED_TRADES_HISTORY if t.get("entry_features") and len(t.get("entry_features")) >= 6
         ]
         for t in reversed(source_trades[:50]):
-            t_feats = _pad_or_trim_features(t.get("entry_features"), AI_FEATURE_COUNT)
-            if t_feats:
-                pnl_val = safe_float(t.get("pnl_usdc"))
-                pnl_pct_val = abs(safe_float(t.get("pnl_pct"), 0.5))
-                y_real = 1.0 if pnl_val > 0 else 0.0
-                trade_w = max(0.35, min(1.8, pnl_pct_val / 0.6))
-                for _ in range(2):
-                    z = AI_STATE["bias"] + sum(AI_STATE["weights"][k] * t_feats[k] for k in range(AI_FEATURE_COUNT))
-                    err = (_sigmoid(z * 0.65) - y_real) * trade_w
-                    for k in range(AI_FEATURE_COUNT):
-                        AI_STATE["weights"][k] -= 0.04 * (err * t_feats[k] + 0.08 * AI_STATE["weights"][k])
-                    AI_STATE["bias"] -= 0.04 * err
-                AI_STATE["weights"] = [round(max(-2.5, min(2.5, w)), 5) for w in AI_STATE["weights"]]
-                AI_STATE["bias"] = round(max(-1.5, min(1.5, AI_STATE["bias"])), 5)
+            t_feats = t.get("entry_features")
+            if t_feats and len(t_feats) >= 6:
+                y_real = 1.0 if safe_float(t.get("pnl_usdc")) > 0 else 0.0
+                for _ in range(8):
+                    z = AI_STATE["bias"] + sum(AI_STATE["weights"][k] * t_feats[k] for k in range(6))
+                    err = _sigmoid(z) - y_real
+                    for k in range(6):
+                        AI_STATE["weights"][k] -= 0.12 * (err * t_feats[k] + 0.03 * AI_STATE["weights"][k])
+                    AI_STATE["bias"] -= 0.12 * err
+                AI_STATE["weights"] = [round(w, 5) for w in AI_STATE["weights"]]
+                AI_STATE["bias"] = round(AI_STATE["bias"], 5)
 
         if source_trades:
             AI_STATE["live_learned_count"] = max(int(AI_STATE.get("live_learned_count", 0)), len(source_trades))
@@ -1128,8 +886,8 @@ def train_ai_model_from_candles_sync(symbol: str, bar_tf: str = "15m", force: bo
         live_wins = int(AI_STATE.get("live_wins_count", 0))
         live_losses = max(0, live_cnt - live_wins)
         log_event(
-            f"AI model natrenovany na [{', '.join(used_symbols)}] [{bar_tf.upper()}]: {len(dataset)} vzoriek (TP {target_gain_pct:.1f}% / SL {stop_loss_pct:.1f}%) | "
-            f"Ulozene obchody: {live_cnt} ({live_wins}W/{live_losses}L) | Presnost: {acc_pct}%."
+            f"AI model natrenovany na {symbol} [{bar_tf.upper()}]: {len(dataset)} vzoriek | "
+            f"Nastudovane a ulozene obchody: {live_cnt} ({live_wins}W/{live_losses}L) | Presnost: {acc_pct}%."
         )
         return {
             "ok": True,
@@ -1143,76 +901,74 @@ def train_ai_model_from_candles_sync(symbol: str, bar_tf: str = "15m", force: bo
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
-async def train_ai_model_from_candles(symbol: str, bar_tf: str = "15m", force: bool = False) -> dict:
-    return await asyncio.to_thread(train_ai_model_from_candles_sync, symbol, bar_tf, force)
-
-def predict_ai_probability(feats: list[float] | None) -> float | None:
+def predict_ai_probability(feats: list[float]) -> float | None:
     if AI_STATE.get("samples_count", 0) < 10:
         return None
-    aligned_feats = _pad_or_trim_features(feats, AI_FEATURE_COUNT)
-    if not aligned_feats:
-        return None
-    w = list(AI_STATE.get("weights", [0.0] * AI_FEATURE_COUNT))
-    while len(w) < AI_FEATURE_COUNT:
-        w.append(0.0)
+    w = AI_STATE.get("weights", [0.0] * 6)
     b = float(AI_STATE.get("bias", 0.0))
-    z = b + sum(safe_float(w[k]) * aligned_feats[k] for k in range(AI_FEATURE_COUNT))
-    raw_prob = _sigmoid(z * 0.65)
-    clamped = max(0.08, min(0.88, raw_prob))
-    return round(clamped, 3)
+    z = b + sum(w[k] * feats[k] for k in range(min(len(w), len(feats))))
+    z = max(-2.2, min(2.2, z))
+    raw_prob = _sigmoid(z)
 
-def learn_from_closed_trade(features: list[float] | None, pnl_usdc: float, trade_style: str = "SCALPING", pnl_pct: float | None = None):
+    live_cnt = int(AI_STATE.get("live_learned_count", 0))
+    acc_train = safe_float(AI_STATE.get("accuracy_train"), 0.0)
+    if live_cnt == 0 and 0.0 < acc_train < 50.0:
+        confidence = max(0.35, acc_train / 100.0)
+        calibrated = 0.5 + (raw_prob - 0.5) * confidence
+        return round(calibrated, 3)
+
+    return round(raw_prob, 3)
+
+def learn_from_closed_trade(features: list[float] | None, pnl_usdc: float, trade_style: str = "SCALPING"):
     global AI_STATE
-    aligned_feats = _pad_or_trim_features(features, AI_FEATURE_COUNT)
-    if not aligned_feats:
+    if not features or len(features) < 6:
         return
     y = 1.0 if pnl_usdc > 0 else 0.0
-    mag_pct = abs(safe_float(pnl_pct, 0.5)) if pnl_pct is not None else 0.5
-    sample_weight = max(0.35, min(1.8, mag_pct / 0.6))
-
-    weights = list(AI_STATE.get("weights", [0.0] * AI_FEATURE_COUNT))
-    while len(weights) < AI_FEATURE_COUNT:
+    weights = list(AI_STATE.get("weights", [0.0] * 6))
+    while len(weights) < 6:
         weights.append(0.0)
     bias = float(AI_STATE.get("bias", 0.0))
-    lr = 0.045
-    reg = 0.08
+    lr = 0.15
+    reg = 0.03
 
-    for _ in range(2):
-        z = bias + sum(safe_float(weights[k]) * aligned_feats[k] for k in range(AI_FEATURE_COUNT))
-        pred_p = _sigmoid(z * 0.65)
-        err = (pred_p - y) * sample_weight
-        for k in range(AI_FEATURE_COUNT):
-            weights[k] = max(-2.5, min(2.5, safe_float(weights[k]) - lr * (err * aligned_feats[k] + reg * safe_float(weights[k]))))
-        bias = max(-1.5, min(1.5, bias - lr * err))
+    for _ in range(12):
+        z = bias + sum(weights[k] * features[k] for k in range(6))
+        pred_p = _sigmoid(z)
+        err = pred_p - y
+        for k in range(6):
+            weights[k] -= lr * (err * features[k] + reg * weights[k])
+        bias -= lr * err
 
     live_cnt = int(AI_STATE.get("live_learned_count", 0)) + 1
     live_wins = int(AI_STATE.get("live_wins_count", 0)) + (1 if pnl_usdc > 0 else 0)
-    AI_STATE["weights"] = [round(x, 5) for x in weights]
+    AI_STATE["weights"] = [round(w, 5) for w in weights]
     AI_STATE["bias"] = round(bias, 5)
     AI_STATE["live_learned_count"] = live_cnt
     AI_STATE["live_wins_count"] = live_wins
     AI_STATE["trained_at"] = get_sk_time_str()
     save_ai_model()
     log_event(
-        f"AI sa doucilo [{trade_style}] ({'ZISK' if pnl_usdc > 0 else 'STRATA'} {pnl_usdc:+.2f} $, vaha {sample_weight:.2f}x) | Ulozenych obchodov: {live_cnt} ({live_wins}W)",
+        f"AI sa doucilo [{trade_style}] ({'ZISK' if pnl_usdc > 0 else 'STRATA'} {pnl_usdc:+.2f} $) | Ulozenych obchodov: {live_cnt} ({live_wins}W)",
         persist=True,
     )
 
-def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_override: tuple[bool, str] | None = None, exit_only_for_active: bool = False):
+# --- VYHODNOCOVANIE STRATEGIE (68% WIN RATE LOGIKA + ANTI-TOP NA UZAVRETEJ SVIEČKE) ---
+
+def evaluate_pine_strategy(symbol: str, bar_tf: str = "15m"):
     global MARKET_SCANNER_CACHE, ACTIVE_TRADES, AI_STATE
     coin_key = symbol.split("-")[0]
 
     try:
         url = f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120"
-        res = okx_public_request_sync(url)
+        res = okx_public_request(url)
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol, "price": 0.0, "oscillator": 0.0,
                 "momentum": "SLABE", "impulse": "CAKA", "trade_status": "---",
                 "be_status": "VYPNUTY", "ttp_status": "VYPNUTY", "ts_status": "VYPNUTY",
-                "ai_score": "--", "ai_factors": "--", "exec_signal": "CAKAJ", "signal": "CHYBA DAT", "is_green": False
+                "ai_score": "--", "exec_signal": "CAKAJ", "signal": "CHYBA DAT", "is_green": False
             }
-            return {"buy": False, "raw_buy": False, "sell": False, "sell_reason": "", "ai_prob": None, "ai_factors": "--", "block_reason": "", "features": None, "last_closed_price": 0.0, "ha_is_green": False}
+            return {"buy": False, "raw_buy": False, "sell": False, "sell_reason": "", "ai_prob": None, "block_reason": "", "features": None, "last_closed_price": 0.0}
 
         candles = list(reversed(res["data"]))
         closed_candles = candles[:-1]
@@ -1237,21 +993,19 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
         pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
         pivot_len = max(1, min(10, int(SETTINGS.get("pivot_len", 2))))
         fib_choice = str(SETTINGS.get("fib_choice", "0.786"))
-        mode_choice = str(SETTINGS.get("mode_choice", "FIB")).upper()
-        require_green_ha_buy = bool(SETTINGS.get("require_green_ha_buy", True))
-        require_bull_tf_buy = bool(SETTINGS.get("require_bull_tf_buy", True))
+        mode_choice = str(SETTINGS.get("mode_choice", "ALL_GREEN")).upper()
         strict_buy_filter = bool(SETTINGS.get("strict_buy_filter", False))
 
         use_trailing = bool(SETTINGS.get("use_trailing", True))
         trail_pct = float(SETTINGS.get("trail_pct", 1.5))
         use_breakeven = bool(SETTINGS.get("use_breakeven", True))
-        be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 0.35))
+        be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 1.2))
         use_trailing_tp = bool(SETTINGS.get("use_trailing_tp", True))
-        ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 0.8))
-        ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.2))
+        ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 1.2))
+        ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.4))
         use_ha_exit = bool(SETTINGS.get("use_ha_exit", True))
-        ha_exit_consecutive = max(1, min(3, int(SETTINGS.get("ha_exit_consecutive", 2))))
-        sell_on_osc_reversal = bool(SETTINGS.get("sell_on_osc_reversal", False))
+        ha_exit_consecutive = max(1, min(3, int(SETTINGS.get("ha_exit_consecutive", 1))))
+        sell_on_osc_reversal = bool(SETTINGS.get("sell_on_osc_reversal", True))
 
         vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
         fast_ma = calc_ema_series(vol_dirs, fast_len)
@@ -1259,7 +1013,6 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
         oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
         signal_line = calc_ema_series(oscillator, signal_len)
         close_ema_9 = calc_ema_series(ha_closes, 9)
-        close_ema_50 = calc_ema_series(ha_closes, 50)
 
         lr0 = calc_linreg_series(oscillator, pred_look, 0)
         lr1 = calc_linreg_series(oscillator, pred_look, 1)
@@ -1285,8 +1038,6 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
         last_bar_sell_reason = ""
         last_cond_volume_bullish = False
         last_buy_trigger = False
-        last_ha_is_green = False
-        last_red_ha_blocked = False
 
         for i in range(n):
             if i >= 2 * pivot_len:
@@ -1317,33 +1068,27 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             sig_i = signal_line[i]
             cl_i = ha_closes[i]
             ema9_i = close_ema_9[i]
-            ha_is_green = ha_closes[i] > ha_opens[i]
 
-            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (predicted_next[i] > osc_i)
+            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i)
             cond_volume_crossover = (i > 0) and (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-            fib_touch = (fib_target is not None) and (cl_i > fib_target)
+            fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
+            ema9_cross = (i > 0) and (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
 
-            breakout_trigger = cond_volume_crossover or (cond_volume_bullish and (cl_i > ema9_i))
+            breakout_trigger = cond_volume_crossover or (cond_volume_bullish and ema9_cross)
             fib_trigger_cond = cond_volume_bullish and fib_touch
-            all_green_condition = cond_volume_bullish and (cond_volume_crossover or (cl_i > ema9_i))
+            all_green_condition = cond_volume_bullish and (cond_volume_crossover or ema9_cross)
 
             if mode_choice == "BREAKOUT":
-                base_trigger = breakout_trigger
+                buy_trigger = breakout_trigger
             elif mode_choice == "FIB":
-                base_trigger = fib_trigger_cond
+                buy_trigger = fib_trigger_cond
             else:
-                base_trigger = all_green_condition
+                buy_trigger = all_green_condition
 
-            red_ha_blocked_now = False
-            if require_green_ha_buy and base_trigger and (not ha_is_green):
-                base_trigger = False
-                red_ha_blocked_now = True
-
-            if strict_buy_filter and base_trigger:
+            if strict_buy_filter and buy_trigger:
+                ha_green_body = ha_closes[i] > ha_opens[i]
                 above_prev_high = (i == 0) or (cl_i > ha_highs[i - 1])
-                base_trigger = base_trigger and ha_is_green and (cl_i > ema9_i) and above_prev_high
-
-            buy_trigger = base_trigger
+                buy_trigger = buy_trigger and ha_green_body and (cl_i > ema9_i) and above_prev_high
 
             raw_buy = buy_trigger and (not obchod_otvoreny)
             if raw_buy:
@@ -1418,15 +1163,11 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
                 last_bar_sell_reason = sell_reason
                 last_cond_volume_bullish = cond_volume_bullish
                 last_buy_trigger = buy_trigger
-                last_ha_is_green = ha_is_green
-                last_red_ha_blocked = red_ha_blocked_now
 
         curr_close = ha_closes[-1]
         curr_osc = oscillator[-1]
         is_in_trade = coin_key in ACTIVE_TRADES
 
-        live_exit_now = False
-        live_exit_reason = ""
         if is_in_trade:
             ha_is_red_now = ha_closes[-1] < ha_opens[-1]
             ha_live_exit = False
@@ -1448,55 +1189,26 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             )
 
             if ha_live_exit:
-                live_exit_now = True
-                live_exit_reason = f"Pine SELL (HA Exit {ha_exit_consecutive}x)"
+                last_bar_sell = True
+                last_bar_sell_reason = f"Pine SELL (HA Exit {ha_exit_consecutive}x)"
             elif osc_live_exit:
-                live_exit_now = True
-                live_exit_reason = "Pine SELL (Obrat oscilatora)"
+                last_bar_sell = True
+                last_bar_sell_reason = "Pine SELL (Obrat oscilatora)"
 
-        feats = extract_ai_features(
-            n - 1,
-            ha_closes,
-            ha_opens,
-            ha_highs,
-            ha_lows,
-            volumes,
-            oscillator,
-            signal_line,
-            close_ema_9,
-            predicted_next,
-            close_ema_50,
-        )
-        ai_factors_txt = describe_ai_factors(feats)
+        feats = extract_ai_features(n - 1, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next)
         ai_prob = predict_ai_probability(feats)
+        if ai_prob is not None:
+            AI_STATE["last_prob"] = ai_prob
 
         final_buy = last_bar_buy
         block_reason = ""
-        non_bull_blocked = False
 
-        if not is_in_trade:
-            if require_bull_tf_buy:
-                if bull_ok_override is not None:
-                    bull_ok, bull_msg = bull_ok_override
-                else:
-                    bull_ok = (not IS_SIDEWAYS_MARKET) and (str(MARKET_REGIME).upper() == "BULL")
-                    bull_msg = f"Trh nie je BYCI ({MARKET_REGIME}) na TF {bar_tf.upper()}"
-                if not bull_ok:
-                    if final_buy:
-                        non_bull_blocked = True
-                    final_buy = False
-                    block_reason = bull_msg
-
-            if require_green_ha_buy and not last_ha_is_green:
-                final_buy = False
-                if last_red_ha_blocked:
-                    block_reason = "Zakaz nakupu: HA sviecka nie je zelena"
-
-            if final_buy and bool(SETTINGS.get("block_sideways_buy", False)) and IS_SIDEWAYS_MARKET:
+        if last_bar_buy and not is_in_trade:
+            if bool(SETTINGS.get("block_sideways_buy", False)) and IS_SIDEWAYS_MARKET:
                 final_buy = False
                 block_reason = "Bocny trh (SIDEWAYS)"
 
-            if final_buy and bool(SETTINGS.get("use_anti_chase", False)):
+            if final_buy and bool(SETTINGS.get("use_anti_chase", True)):
                 last_raw = closed_candles[-1]
                 raw_o = safe_float(last_raw[1])
                 raw_h = safe_float(last_raw[2])
@@ -1534,40 +1246,25 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
                     final_buy = False
                     block_reason = f"Nizky objem ({rel_v:.2f}x < {min_rel_vol:.2f}x)"
 
-            if final_buy and bool(SETTINGS.get("use_ai_filter", False)):
+            if final_buy and bool(SETTINGS.get("use_ai_filter", True)):
                 if AI_STATE.get("samples_count", 0) < 10:
-                    train_ai_model_from_candles_sync(symbol, bar_tf=bar_tf, force=False)
-                    feats = extract_ai_features(
-                        n - 1,
-                        ha_closes,
-                        ha_opens,
-                        ha_highs,
-                        ha_lows,
-                        volumes,
-                        oscillator,
-                        signal_line,
-                        close_ema_9,
-                        predicted_next,
-                        close_ema_50,
-                    )
-                    ai_factors_txt = describe_ai_factors(feats)
+                    train_ai_model_from_candles(symbol, bar_tf=bar_tf, force=False)
+                    feats = extract_ai_features(n - 1, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next)
                     ai_prob = predict_ai_probability(feats)
+                    if ai_prob is not None:
+                        AI_STATE["last_prob"] = ai_prob
 
                 min_prob = float(SETTINGS.get("ai_min_prob", 0.38))
                 if ai_prob is not None and ai_prob < min_prob:
                     final_buy = False
-                    block_reason = f"AI skore {ai_prob*100:.1f}% < {min_prob*100:.1f}% [{ai_factors_txt}]"
+                    block_reason = f"AI skore {ai_prob*100:.1f}% < {min_prob*100:.1f}%"
                     AI_STATE["blocked_count"] = AI_STATE.get("blocked_count", 0) + 1
                 else:
                     AI_STATE["passed_count"] = AI_STATE.get("passed_count", 0) + 1
 
-        if ai_prob is not None and (final_buy or bool(SETTINGS.get("use_ai_filter", False))):
-            AI_STATE["last_prob"] = ai_prob
-            AI_STATE["last_factors"] = ai_factors_txt
-
         momentum_str = "SILNE" if last_cond_volume_bullish else "SLABE"
         impuls_active = last_buy_trigger or is_in_trade
-        impulse_str = "AKTIVNY (V TRHU)" if impuls_active else ("CERVENA HA" if (not last_ha_is_green and require_green_ha_buy) else "CAKA")
+        impulse_str = "AKTIVNY (V TRHU)" if impuls_active else "CAKA"
 
         if is_in_trade:
             t_ref = ACTIVE_TRADES[coin_key]
@@ -1582,17 +1279,13 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             ttp_status_txt = "VYPNUTY"
             ts_status_txt = f"-{SETTINGS['fixed_sl_pct']}%"
 
-        ai_score_txt = f"{ai_prob*100:.1f}%" if ai_prob is not None else ("UCI SA" if SETTINGS.get("use_ai_filter", False) else "OFF")
+        ai_score_txt = f"{ai_prob*100:.1f}%" if ai_prob is not None else ("UCI SA" if SETTINGS.get("use_ai_filter", True) else "OFF")
 
         if final_buy and not is_in_trade:
-            exec_signal_str = f"NAKUPIT ({mode_choice})"
-        elif non_bull_blocked and not is_in_trade:
-            exec_signal_str = f"BLOK: NIE JE BYCI ({MARKET_REGIME})"
-        elif last_red_ha_blocked and not is_in_trade:
-            exec_signal_str = "BLOK: CERVENA HA"
+            exec_signal_str = "NAKUPIT (AI BUY)"
         elif last_bar_buy and not final_buy and not is_in_trade:
-            exec_signal_str = f"BLOK ({block_reason})"
-        elif live_exit_now and is_in_trade:
+            exec_signal_str = f"ANTI-TOP / AI BLOK ({block_reason})"
+        elif last_bar_sell and is_in_trade:
             exec_signal_str = "PREDAT (SELL)"
         elif is_in_trade:
             exec_signal_str = "DRZAT"
@@ -1610,61 +1303,46 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             "ttp_status": ttp_status_txt,
             "ts_status": ts_status_txt,
             "ai_score": ai_score_txt,
-            "ai_factors": ai_factors_txt,
             "exec_signal": exec_signal_str,
-            "signal": "BUY" if final_buy else ("CERVENA HA" if last_red_ha_blocked else ("BLOK" if last_bar_buy else ("SELL" if live_exit_now else ("BULLISH" if last_cond_volume_bullish else "CAKA")))),
-            "is_green": final_buy and last_ha_is_green
+            "signal": "BUY" if final_buy else ("AI BLOK" if last_bar_buy else ("SELL" if last_bar_sell else ("BULLISH" if last_cond_volume_bullish else "CAKA"))),
+            "is_green": final_buy
         }
 
         last_closed_raw_price = safe_float(closed_candles[-1][4], curr_close)
-        return {
-            "buy": False if exit_only_for_active else final_buy,
-            "raw_buy": False if exit_only_for_active else last_bar_buy,
-            "sell": live_exit_now,
-            "sell_reason": live_exit_reason,
-            "ai_prob": ai_prob,
-            "ai_factors": ai_factors_txt,
-            "block_reason": block_reason,
-            "features": feats,
-            "last_closed_price": last_closed_raw_price,
-            "ha_is_green": last_ha_is_green,
-        }
+        return {"buy": final_buy, "raw_buy": last_bar_buy, "sell": last_bar_sell, "sell_reason": last_bar_sell_reason, "ai_prob": ai_prob, "block_reason": block_reason, "features": feats, "last_closed_price": last_closed_raw_price}
     except Exception as e:
         log_event(f"Vynimka pri vyhodnocovani {symbol}: {e}")
         MARKET_SCANNER_CACHE[coin_key] = {
             "symbol": symbol, "price": 0.0, "oscillator": 0.0,
             "momentum": "SLABE", "impulse": "CAKA", "trade_status": "---",
             "be_status": "VYPNUTY", "ttp_status": "VYPNUTY", "ts_status": "VYPNUTY",
-            "ai_score": "--", "ai_factors": "--", "exec_signal": "CAKAJ", "signal": "VYNIMKA", "is_green": False
+            "ai_score": "--", "exec_signal": "CAKAJ", "signal": "VYNIMKA", "is_green": False
         }
-        return {"buy": False, "raw_buy": False, "sell": False, "sell_reason": "", "ai_prob": None, "ai_factors": "--", "block_reason": "", "features": None, "last_closed_price": 0.0, "ha_is_green": False}
+        return {"buy": False, "sell": False, "sell_reason": "", "ai_prob": None, "block_reason": "", "features": None}
 
-async def evaluate_pine_strategy(symbol: str, bar_tf: str = "15m", bull_ok_override: tuple[bool, str] | None = None, exit_only_for_active: bool = False):
-    return await asyncio.to_thread(evaluate_pine_strategy_sync, symbol, bar_tf, bull_ok_override, exit_only_for_active)
+# --- AUTONOMNA SKENOVACIA SLUCKA ---
 
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME, LAST_SIDEWAYS_ALERT_TS
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener (FIB + zakaz cervenej HA sviecky + len BYCI trh na TF) spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov!")
+    log_event(f"Autonomny skener (68% strategia + Anti-Top + AI) spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov!")
     while True:
         try:
             _prune_old_logs()
             tf_str = CURRENT_TIMEFRAME.lower()
             max_allowed = SETTINGS.get("max_parallel", 1)
 
-            regime_now, sideways_now = await get_market_regime_and_sideways(tf_str)
+            regime_now, sideways_now = get_market_regime_and_sideways(tf_str)
             MARKET_REGIME = regime_now
             IS_SIDEWAYS_MARKET = sideways_now
-            bull_ok, bull_reason = await is_bull_market_on_tf(tf_str)
-
-            now_ts = time.time()
+            now_ts = datetime.now().timestamp()
             if sideways_now and (now_ts - LAST_SIDEWAYS_ALERT_TS >= SIDEWAYS_ALERT_COOLDOWN_SEC):
                 LAST_SIDEWAYS_ALERT_TS = now_ts
-                log_event(f"POZOR: BOCNY TRH zisteny na TF {CURRENT_TIMEFRAME} (uzke rozpatie + caste krizenie EMA) - nove nakupy su blokovane.")
+                log_event(f"POZOR: BOCNY TRH zisteny na TF {CURRENT_TIMEFRAME} (uzke rozpatie + caste krizenie EMA).")
                 send_telegram_msg(
                     "<b>POZOR: BOCNY TRH</b>\n"
                     f"<b>TF:</b> {CURRENT_TIMEFRAME}\n"
-                    "Trh sa pohybuje v uzkom pasme - nove nakupy su povolene len v BYCOM trende (BULL)."
+                    "Trh sa pohybuje v uzkom pasme s castymi obratmi - zvysene riziko falosnych signalov."
                 )
 
             for coin_name in list(ACTIVE_TRADES.keys()):
@@ -1672,61 +1350,53 @@ async def autonomous_scanner_loop():
                     continue
                 trade = ACTIVE_TRADES[coin_name]
                 symbol = trade["market_pair"]
-                sig = await evaluate_pine_strategy(symbol, bar_tf=tf_str, bull_ok_override=(bull_ok, bull_reason), exit_only_for_active=True)
+                sig = evaluate_pine_strategy(symbol, bar_tf=tf_str)
                 if sig["sell"]:
                     log_event(f"STRATEGIA 'SELL' SIGNAL PRE {symbol} ({sig['sell_reason']}) -> OKAMZITY PREDAJ!")
                     await close_trade_position(coin_name, sig["sell_reason"])
                 await asyncio.sleep(0.25)
 
-            can_buy_now = (
-                IS_BOT_ACTIVE
-                and len(ACTIVE_TRADES) < max_allowed
-                and (not bool(SETTINGS.get("require_bull_tf_buy", True)) or bull_ok)
-                and await check_btc_health()
-            )
+            if IS_BOT_ACTIVE and len(ACTIVE_TRADES) < max_allowed:
+                if check_btc_health():
+                    for symbol in list(TOP_LIQUID_SYMBOLS):
+                        if not IS_BOT_ACTIVE or len(ACTIVE_TRADES) >= SETTINGS.get("max_parallel", 1):
+                            break
 
-            if IS_BOT_ACTIVE and len(ACTIVE_TRADES) < max_allowed and bool(SETTINGS.get("require_bull_tf_buy", True)) and not bull_ok:
-                log_block_throttled("TRH", f"Nakupy pozastavene: {bull_reason} (vyzaduje sa BULL).", cooldown_sec=60.0)
+                        if symbol in EXCLUDED_SYMBOLS:
+                            continue
 
-            for symbol in list(TOP_LIQUID_SYMBOLS):
-                if symbol in EXCLUDED_SYMBOLS:
-                    continue
+                        coin_name = symbol.split("-")[0]
+                        now_ts = datetime.now().timestamp()
+                        if time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
+                            continue
 
-                coin_name = symbol.split("-")[0]
-                now_ts = time.time()
-                if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
-                    continue
+                        if coin_name in ACTIVE_TRADES:
+                            continue
 
-                sig = await evaluate_pine_strategy(symbol, bar_tf=tf_str, bull_ok_override=(bull_ok, bull_reason))
+                        sig = evaluate_pine_strategy(symbol, bar_tf=tf_str)
 
-                if not can_buy_now or len(ACTIVE_TRADES) >= SETTINGS.get("max_parallel", 1) or coin_name in ACTIVE_TRADES:
-                    await asyncio.sleep(0.15)
-                    continue
+                        if WAIT_FOR_SIGNAL_RESET.get(coin_name, False):
+                            if not sig.get("raw_buy", False):
+                                WAIT_FOR_SIGNAL_RESET[coin_name] = False
+                            else:
+                                continue
 
-                if WAIT_FOR_SIGNAL_RESET.get(coin_name, False):
-                    if not sig.get("raw_buy", False):
-                        WAIT_FOR_SIGNAL_RESET[coin_name] = False
-                    else:
-                        continue
+                        if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < SETTINGS["reentry_cooldown_sec"]):
+                            continue
 
-                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < SETTINGS["reentry_cooldown_sec"]):
-                    continue
+                        if sig["buy"]:
+                            prob_txt = f" (AI: {sig['ai_prob']*100:.1f}%)" if sig.get("ai_prob") is not None else ""
+                            log_event(f"STRATEGIA + AI 'BUY' SIGNAL PRE {symbol}{prob_txt}!")
+                            await execute_autonomous_buy(
+                                symbol,
+                                ai_prob=sig.get("ai_prob"),
+                                entry_features=sig.get("features"),
+                                signal_close_price=sig.get("last_closed_price", 0.0),
+                            )
+                        elif sig.get("block_reason"):
+                            log_block_throttled(symbol, sig["block_reason"], cooldown_sec=60.0)
 
-                if sig["buy"]:
-                    prob_txt = f" (AI: {sig['ai_prob']*100:.1f}% [{sig.get('ai_factors', '--')}])" if sig.get("ai_prob") is not None else ""
-                    log_event(f"STRATEGIA 'BUY' SIGNAL PRE {symbol} [BYCI TRH BULL + FIB + ZELENA HA]{prob_txt}!")
-                    await execute_autonomous_buy(
-                        symbol,
-                        ai_prob=sig.get("ai_prob"),
-                        ai_factors=sig.get("ai_factors", "--"),
-                        entry_features=sig.get("features"),
-                        signal_close_price=sig.get("last_closed_price", 0.0),
-                        ha_is_green=sig.get("ha_is_green", False),
-                    )
-                elif sig.get("block_reason"):
-                    log_block_throttled(symbol, sig["block_reason"], cooldown_sec=60.0)
-
-                await asyncio.sleep(0.3)
+                        await asyncio.sleep(0.3)
         except Exception as e:
             log_event(f"Chyba v autonomnom skeneri: {e}")
         await asyncio.sleep(10)
@@ -1734,37 +1404,25 @@ async def autonomous_scanner_loop():
 async def top_symbols_updater_loop():
     while True:
         try:
-            await update_top_liquid_symbols()
+            update_top_liquid_symbols()
         except Exception as e:
             log_event(f"Chyba v slucke top symbolov: {e}")
         await asyncio.sleep(3600)
 
-async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, ai_factors: str = "--", entry_features: list[float] | None = None, signal_close_price: float = 0.0, ha_is_green: bool = False):
+async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, entry_features: list[float] | None = None, signal_close_price: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME
     async with trade_lock:
         coin_name = okx_symbol.split("-")[0]
-        now_ts = time.time()
+        now_ts = datetime.now().timestamp()
         max_allowed = SETTINGS.get("max_parallel", 1)
 
         if coin_name in ACTIVE_TRADES or len(ACTIVE_TRADES) >= max_allowed:
             return
 
-        if bool(SETTINGS.get("require_bull_tf_buy", True)):
-            bull_ok, bull_reason = await is_bull_market_on_tf(CURRENT_TIMEFRAME.lower())
-            if not bull_ok:
-                log_event(f"Nakup {okx_symbol} zablokovany: {bull_reason} (povoleny len BYCI trh BULL).")
-                return
-
-        if bool(SETTINGS.get("require_green_ha_buy", True)) and not ha_is_green:
-            chk = await evaluate_pine_strategy(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
-            if not chk.get("ha_is_green", False):
-                log_event(f"Nakup {okx_symbol} zablokovany: posledna uzavreta HA sviecka nie je zelena.")
-                return
-
         LAST_TRADE_TIME[coin_name] = now_ts
         stable_ccy = "USDC"
 
-        free_capital = await fetch_account_capital(stable_ccy)
+        free_capital = fetch_account_capital(stable_ccy)
         budget_cap = SETTINGS.get("max_budget_cap", 1000.0)
         allocated_capital_base = free_capital / max_allowed
 
@@ -1777,22 +1435,22 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
             log_event(f"Nedostatok prostriedkov na ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
 
-        ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
+        ticker_res = okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
         if ticker_res.get("code") != "0" or not ticker_res.get("data"):
             log_event(f"Nepodarilo sa ziskat cenu pre {okx_symbol}")
             return
 
         current_price = safe_float(ticker_res["data"][0]["last"])
         max_slip_pct = float(SETTINGS.get("max_entry_slip_pct", 0.35))
-        if bool(SETTINGS.get("use_anti_chase", False)) and signal_close_price > 0 and current_price > 0:
+        if signal_close_price > 0 and current_price > 0:
             slip_above_close_pct = ((current_price - signal_close_price) / signal_close_price) * 100.0
             if slip_above_close_pct > max_slip_pct:
                 WAIT_FOR_SIGNAL_RESET[coin_name] = True
-                log_event(f"Nakup {okx_symbol} preskoceny: aktualna cena uz utiekla +{slip_above_close_pct:.2f}% nad uzavretie sviecky.")
+                log_event(f"Nakup {okx_symbol} preskoceny: aktualna cena uz utiekla +{slip_above_close_pct:.2f}% nad uzavretie sviecky (nekupujem vrchol).")
                 return
         raw_amount = safe_budget / current_price
 
-        lot_sz, min_sz = await get_instrument_rules(okx_symbol)
+        lot_sz, min_sz = get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
 
         if not formatted_sz:
@@ -1804,7 +1462,7 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
             "ordType": "market", "sz": formatted_sz
         })
 
-        order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+        order_res = okx_request("POST", "/api/v5/trade/order", order_body)
         if order_res.get("code") != "0":
             err_msg = order_res.get("msg", "Neznama chyba OKX")
             DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
@@ -1812,9 +1470,7 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
             return
 
         if entry_features is None:
-            entry_features = await get_current_ai_features_for_symbol(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
-        if entry_features is not None and (not ai_factors or ai_factors == "--"):
-            ai_factors = describe_ai_factors(entry_features)
+            entry_features = get_current_ai_features_for_symbol(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
         if ai_prob is None and entry_features is not None:
             ai_prob = predict_ai_probability(entry_features)
 
@@ -1822,7 +1478,7 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
         actual_spent_usdc = coin_amount * current_price
         fixed_sl_pct = SETTINGS.get("fixed_sl_pct", 1.5)
         fixed_sl_price = current_price * (1.0 - (fixed_sl_pct / 100.0))
-        use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", False))
+        use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
         fixed_tp_pct = float(SETTINGS.get("fixed_tp_pct", 1.2))
         fixed_tp_price = current_price * (1.0 + (fixed_tp_pct / 100.0))
 
@@ -1849,15 +1505,14 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
             "live_pnl_usdc": 0.0,
             "tf": CURRENT_TIMEFRAME,
             "ai_prob": ai_prob,
-            "ai_factors": ai_factors,
             "entry_features": entry_features,
             "source": "AUTO",
         }
         save_persistent_data()
 
         tp_info = f" | Fixny TP: +{fixed_tp_pct}% ({fixed_tp_price:.4f})" if use_fixed_tp else ""
-        ai_info = f" | AI: {ai_prob*100:.1f}% [{ai_factors}]" if ai_prob is not None else ""
-        log_event(f"NAKUP (BULL + {SETTINGS.get('mode_choice')} + ZELENA HA) [{CURRENT_TIMEFRAME}]: {okx_symbol} za {current_price:.4f} {ACTIVE_BALANCE_CCY} | Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY} | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f}){tp_info}{ai_info}", persist=True)
+        ai_info = f" | AI: {ai_prob*100:.1f}%" if ai_prob is not None else ""
+        log_event(f"NAKUP (Strategia + AI BUY) [{CURRENT_TIMEFRAME}]: {okx_symbol} za {current_price:.4f} {ACTIVE_BALANCE_CCY} | Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY} | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f}){tp_info}{ai_info}", persist=True)
 
         inline_keyboard = {
             "inline_keyboard": [
@@ -1868,20 +1523,20 @@ async def execute_autonomous_buy(okx_symbol: str, ai_prob: float | None = None, 
             ]
         }
         send_telegram_msg(
-            f"<b>BULL + FIB + ZELENA HA NAKUP [TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>STRATEGIA + AI BUY NAKUP [TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}\n"
-            + (f"<b>AI skore:</b> {ai_prob*100:.1f}% [{ai_factors}]\n" if ai_prob is not None else "")
+            + (f"<b>AI skore:</b> {ai_prob*100:.1f}%\n" if ai_prob is not None else "")
             + f"<b>Fixny Stop-Loss:</b> -{fixed_sl_pct}% ({fixed_sl_price:.4f})\n"
             + (f"<b>Fixny Take Profit:</b> +{fixed_tp_pct}% ({fixed_tp_price:.4f})\n" if use_fixed_tp else "")
-            + "<b>Vystup:</b> HA Exit / Trailing TP / Trailing Stop / Fixny SL",
+            + "<b>Vystup:</b> Okamzity SELL signal alebo Fixny SL" + (" / TTP" if use_fixed_tp else ""),
             reply_markup=inline_keyboard
         )
 
-async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
+def fetch_coin_available_balance(coin_ccy: str) -> float | None:
     try:
-        res = await okx_request("GET", f"/api/v5/account/balance?ccy={coin_ccy.upper()}")
+        res = okx_request("GET", f"/api/v5/account/balance?ccy={coin_ccy.upper()}")
         if res.get("code") == "0":
             for acc in res.get("data", []):
                 for item in acc.get("details", []):
@@ -1905,19 +1560,19 @@ async def close_trade_position(coin: str, reason: str):
         symbol = trade["market_pair"]
         sell_ok = False
         try:
-            ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
+            ticker_res = okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
             curr_p = safe_float(ticker_res["data"][0]["last"]) if ticker_res.get("code") == "0" and ticker_res.get("data") else trade.get("current_price", trade["entry_price"])
 
             lot_sz = trade.get("lot_sz", 0.01)
             min_sz = trade.get("min_sz", 0.01)
             sell_amount = safe_float(trade["amount"], 0.0)
 
-            real_avail = await fetch_coin_available_balance(coin)
+            real_avail = fetch_coin_available_balance(coin)
             if real_avail is not None:
                 if real_avail < min_sz:
                     log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem zo zoznamu.", persist=True)
                     del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                    LAST_TRADE_TIME[coin] = datetime.now().timestamp()
                     save_persistent_data()
                     return
                 sell_amount = min(sell_amount, real_avail)
@@ -1930,7 +1585,7 @@ async def close_trade_position(coin: str, reason: str):
                 "instId": symbol, "tdMode": "cash", "side": "sell",
                 "ordType": "market", "sz": fmt_sz
             })
-            sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+            sell_res = okx_request("POST", "/api/v5/trade/order", order_body)
             if sell_res.get("code") != "0":
                 fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
                 trade["sell_fail_count"] = fail_cnt
@@ -1938,7 +1593,7 @@ async def close_trade_position(coin: str, reason: str):
                 if fail_cnt >= 10:
                     log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu, aby neblokovala sloty.", persist=True)
                     del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                    LAST_TRADE_TIME[coin] = datetime.now().timestamp()
                     save_persistent_data()
                 else:
                     log_event(f"Predaj {symbol} vratil chybu z OKX Demo ({sell_res.get('msg')}) - pokus #{fail_cnt}/10 (dalsi o 30s).", persist=True)
@@ -1951,12 +1606,12 @@ async def close_trade_position(coin: str, reason: str):
 
             feats = trade.get("entry_features")
             if not feats:
-                feats = await get_current_ai_features_for_symbol(symbol, bar_tf=str(trade.get("tf", CURRENT_TIMEFRAME)).lower())
+                feats = get_current_ai_features_for_symbol(symbol, bar_tf=str(trade.get("tf", CURRENT_TIMEFRAME)).lower())
 
             t_style = classify_trade_style(trade.get("tf", CURRENT_TIMEFRAME), trade.get("source", "AUTO"))
             record_closed_trade(symbol, pnl_pct, pnl_usdc, reason, feats, trade_style=t_style)
-            learn_from_closed_trade(feats, pnl_usdc, trade_style=t_style, pnl_pct=pnl_pct)
-            LAST_TRADE_TIME[coin] = time.time()
+            learn_from_closed_trade(feats, pnl_usdc, trade_style=t_style)
+            LAST_TRADE_TIME[coin] = datetime.now().timestamp()
             WAIT_FOR_SIGNAL_RESET[coin] = True
 
             log_event(f"Uzavreta pozicia ({reason}) pre {symbol} | PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=True)
@@ -1968,6 +1623,8 @@ async def close_trade_position(coin: str, reason: str):
                 del ACTIVE_TRADES[coin]
                 save_persistent_data()
 
+# --- MONITOR RIZIK ---
+
 async def fixed_stoploss_monitor_loop():
     global ACTIVE_TRADES, CURRENT_STAGE
     await asyncio.sleep(3)
@@ -1976,11 +1633,9 @@ async def fixed_stoploss_monitor_loop():
             if IS_BOT_ACTIVE:
                 max_p = SETTINGS.get("max_parallel", 1)
                 sl_p = SETTINGS.get("fixed_sl_pct", 1.5)
-                mode_lbl = SETTINGS.get("mode_choice", "FIB")
-                bull_lbl = " · Len BULL" if SETTINGS.get("require_bull_tf_buy", True) else ""
-                tp_txt = f" | Fixny TP: +{SETTINGS.get('fixed_tp_pct', 1.2)}%" if SETTINGS.get("use_fixed_tp", False) else ""
-                ai_txt = f" | AI >= {SETTINGS.get('ai_min_prob', 0.38)*100:.0f}%" if SETTINGS.get("use_ai_filter", False) else ""
-                CURRENT_STAGE = f"STAV: Bot aktivny ({mode_lbl} · Zelena HA{bull_lbl} · Max {max_p}x | Fixny SL: -{sl_p}%{tp_txt}{ai_txt}). Cakam na BUY/SELL..."
+                tp_txt = f" | Fixny TP: +{SETTINGS.get('fixed_tp_pct', 1.2)}%" if SETTINGS.get("use_fixed_tp", True) else ""
+                ai_txt = f" | AI >= {SETTINGS.get('ai_min_prob', 0.38)*100:.0f}%" if SETTINGS.get("use_ai_filter", True) else ""
+                CURRENT_STAGE = f"STAV: Bot aktivny (Max {max_p}x | Fixny SL: -{sl_p}%{tp_txt}{ai_txt}). Cakam na BUY/SELL..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(2)
@@ -1988,12 +1643,12 @@ async def fixed_stoploss_monitor_loop():
 
         try:
             use_be = bool(SETTINGS.get("use_breakeven", True))
-            be_trig = float(SETTINGS.get("be_trigger_pct", 0.35))
+            be_trig = float(SETTINGS.get("be_trigger_pct", 1.2))
             use_ts = bool(SETTINGS.get("use_trailing", True))
             ts_pct = float(SETTINGS.get("trail_pct", 1.5))
             use_ttp = bool(SETTINGS.get("use_trailing_tp", True))
-            ttp_trig = float(SETTINGS.get("ttp_trigger_pct", 0.8))
-            ttp_cb = float(SETTINGS.get("ttp_callback_pct", 0.2))
+            ttp_trig = float(SETTINGS.get("ttp_trigger_pct", 1.2))
+            ttp_cb = float(SETTINGS.get("ttp_callback_pct", 0.4))
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -2001,7 +1656,7 @@ async def fixed_stoploss_monitor_loop():
                 trade = ACTIVE_TRADES[coin]
                 symbol = trade["market_pair"]
 
-                ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
+                ticker_res = okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
                 if ticker_res.get("code") == "0" and ticker_res.get("data"):
                     current_price = safe_float(ticker_res["data"][0]["last"])
                 else:
@@ -2022,7 +1677,7 @@ async def fixed_stoploss_monitor_loop():
 
                     fixed_sl_price = trade["fixed_sl_price"]
                     fixed_sl_pct = trade["fixed_sl_pct"]
-                    use_fixed_tp = bool(trade.get("use_fixed_tp", False))
+                    use_fixed_tp = bool(trade.get("use_fixed_tp", True))
                     fixed_tp_price = trade.get("fixed_tp_price")
                     fixed_tp_pct = trade.get("fixed_tp_pct", SETTINGS.get("fixed_tp_pct", 1.2))
 
@@ -2079,27 +1734,23 @@ async def fixed_stoploss_monitor_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global MARKET_REGIME, IS_SIDEWAYS_MARKET
     load_persistent_data()
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
-    await update_top_liquid_symbols()
-    regime_now, sideways_now = await get_market_regime_and_sideways(CURRENT_TIMEFRAME.lower())
-    MARKET_REGIME = regime_now
-    IS_SIDEWAYS_MARKET = sideways_now
-    if SETTINGS.get("use_ai_filter", False) and AI_STATE.get("samples_count", 0) < 10:
+    update_top_liquid_symbols()
+    if SETTINGS.get("use_ai_filter", True) and AI_STATE.get("samples_count", 0) < 10:
         seed_sym = TOP_LIQUID_SYMBOLS[0] if TOP_LIQUID_SYMBOLS else "SOL-USDC"
-        await train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
+        train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
     else:
         save_ai_memory()
     log_event(
-        f"Autonomny APEX MATRIX_SCALPER_v1_BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Zakaz cervenej HA · Len BULL) spusteny | AI pamat: {AI_MEMORY_FILE}",
+        f"Autonomny APEX MATRIX_SCALPER_v1_BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · 68% strategia + Anti-Top + AI Filter + Fixny SL -{SETTINGS['fixed_sl_pct']}%) spusteny | AI pamat: {AI_MEMORY_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(fixed_stoploss_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX MATRIX_SCALPER_v1_BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Zakaz cervenej HA · Len BULL) pripraveny!")
+    send_telegram_msg(f"APEX MATRIX_SCALPER_v1_BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · 68% strategia + Anti-Top + AI Filter + Fixny SL -{SETTINGS['fixed_sl_pct']}%) pripraveny!")
     yield
     save_persistent_data()
     monitor_task.cancel()
@@ -2111,8 +1762,6 @@ app = FastAPI(lifespan=lifespan)
 def get_pine_settings_dict():
     return {
         "mode_choice": SETTINGS["mode_choice"],
-        "require_green_ha_buy": SETTINGS["require_green_ha_buy"],
-        "require_bull_tf_buy": SETTINGS.get("require_bull_tf_buy", True),
         "strict_buy_filter": SETTINGS["strict_buy_filter"],
         "fast_len": SETTINGS["fast_len"],
         "slow_len": SETTINGS["slow_len"],
@@ -2175,7 +1824,7 @@ async def toggle_bot():
 
 @app.post("/api/toggle-btc-filter")
 async def toggle_btc_filter():
-    SETTINGS["use_btc_filter"] = not SETTINGS.get("use_btc_filter", False)
+    SETTINGS["use_btc_filter"] = not SETTINGS.get("use_btc_filter", True)
     status_str = "zapnuty (aktivny)" if SETTINGS["use_btc_filter"] else "vypnuty (deaktivovany)"
     log_event(f"BTC Trend Guard filter: {status_str.upper()}", persist=True)
     send_telegram_msg(f"Zmena stavu: BTC Trend Guard filter je teraz {status_str.upper()}.")
@@ -2191,7 +1840,7 @@ async def toggle_compounding():
 
 @app.post("/api/set-budget/{amount}")
 async def set_budget(amount: int):
-    if amount in ALLOWED_BUDGET_CAPS:
+    if amount in [500, 1000, 3000, 5000, 10000]:
         SETTINGS["max_budget_cap"] = float(amount)
         log_event(f"Maximalny rozpocet (strop) zmeneny na: {amount} {ACTIVE_BALANCE_CCY}", persist=True)
         send_telegram_msg(f"Zmena rozpoctu: Maximalny strop pre obchod je teraz {amount} {ACTIVE_BALANCE_CCY}.")
@@ -2223,33 +1872,24 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
-        regime_now, sideways_now = await get_market_regime_and_sideways(tf_lower)
+        regime_now, sideways_now = get_market_regime_and_sideways(tf_lower)
         MARKET_REGIME = regime_now
         IS_SIDEWAYS_MARKET = sideways_now
-        if SETTINGS.get("use_ai_filter", False):
+        if SETTINGS.get("use_ai_filter", True):
             seed_sym = TOP_LIQUID_SYMBOLS[0] if TOP_LIQUID_SYMBOLS else "SOL-USDC"
-            await train_ai_model_from_candles(seed_sym, bar_tf=tf_lower, force=True)
-        log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME} (Rezim: {regime_now})", persist=True)
-        return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME, "market_regime": regime_now})
+            train_ai_model_from_candles(seed_sym, bar_tf=tf_lower, force=True)
+        log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
+        return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME})
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
 
 @app.post("/api/train-ai")
 async def api_train_ai():
     seed_sym = TOP_LIQUID_SYMBOLS[0] if TOP_LIQUID_SYMBOLS else "SOL-USDC"
-    res = await train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
+    res = train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
     if res.get("ok"):
         MARKET_SCANNER_CACHE.clear()
         return JSONResponse({"status": "success", "ai_state": AI_STATE, "details": res})
     return JSONResponse({"status": "error", "message": res.get("msg", "Chyba trenovania AI.")})
-
-@app.post("/api/clear-logs")
-async def api_clear_logs():
-    global LAST_LOG_PRUNE_STR
-    SYSTEM_LOG_ENTRIES.clear()
-    SYSTEM_LOGS.clear()
-    LAST_LOG_PRUNE_STR = get_sk_time_str()
-    log_event("System Execution Logs rucne precistene (24h zaznamy zachovane).", persist=True)
-    return JSONResponse({"status": "success"})
 
 @app.post("/api/update-pine-settings")
 async def update_pine_settings(request: Request):
@@ -2258,15 +1898,13 @@ async def update_pine_settings(request: Request):
         payload = await request.json()
         mode_val = str(payload.get("mode_choice", SETTINGS["mode_choice"])).upper()
         if mode_val not in ["ALL_GREEN", "BREAKOUT", "FIB"]:
-            mode_val = "FIB"
+            mode_val = "ALL_GREEN"
 
         fib_val = str(payload.get("fib_choice", SETTINGS["fib_choice"]))
         if fib_val not in ["0.50", "0.618", "0.786"]:
             fib_val = "0.786"
 
         SETTINGS["mode_choice"] = mode_val
-        SETTINGS["require_green_ha_buy"] = bool(payload.get("require_green_ha_buy", SETTINGS["require_green_ha_buy"]))
-        SETTINGS["require_bull_tf_buy"] = bool(payload.get("require_bull_tf_buy", SETTINGS.get("require_bull_tf_buy", True)))
         SETTINGS["strict_buy_filter"] = bool(payload.get("strict_buy_filter", SETTINGS["strict_buy_filter"]))
         SETTINGS["fast_len"] = max(1, min(200, int(payload.get("fast_len", SETTINGS["fast_len"]))))
         SETTINGS["slow_len"] = max(1, min(300, int(payload.get("slow_len", SETTINGS["slow_len"]))))
@@ -2308,8 +1946,9 @@ async def update_pine_settings(request: Request):
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
         log_event(
-            f"Nastavenia aktualizovane: Rezim={mode_val} (Fib={fib_val}), ZelenaHA={SETTINGS['require_green_ha_buy']}, "
-            f"LenBULL={SETTINGS['require_bull_tf_buy']}, HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL=-{SETTINGS['fixed_sl_pct']}%",
+            f"Nastavenia aktualizovane: Rezim={mode_val}, AI={SETTINGS['use_ai_filter']}(min={SETTINGS['ai_min_prob']*100:.0f}%), "
+            f"AntiTop={SETTINGS['use_anti_chase']}(pump<={SETTINGS['max_candle_pump_pct']}%, wick<={SETTINGS['max_upper_wick_ratio']*100:.0f}%), "
+            f"HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL=-{SETTINGS['fixed_sl_pct']}%",
             persist=True,
         )
         return JSONResponse({"status": "success", "pine_settings": get_pine_settings_dict()})
@@ -2334,7 +1973,7 @@ async def manual_buy(coin: str):
                 return JSONResponse({"status": "error", "message": f"Par {okx_symbol} je na zozname vylucenych parov."})
 
             stable_ccy = "USDC"
-            free_capital = await fetch_account_capital(stable_ccy)
+            free_capital = fetch_account_capital(stable_ccy)
             budget_cap = SETTINGS.get("max_budget_cap", 1000.0)
             allocated_capital_base = free_capital / max_allowed
 
@@ -2346,14 +1985,14 @@ async def manual_buy(coin: str):
             if safe_budget < 5.0:
                 return JSONResponse({"status": "error", "message": "Nedostatok prostriedkov."})
 
-            ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
+            ticker_res = okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
             if ticker_res.get("code") != "0" or not ticker_res.get("data"):
                 return JSONResponse({"status": "error", "message": f"Nepodarilo sa ziskat cenu pre {okx_symbol}"})
 
             current_price = safe_float(ticker_res["data"][0]["last"])
             raw_amount = safe_budget / current_price
 
-            lot_sz, min_sz = await get_instrument_rules(okx_symbol)
+            lot_sz, min_sz = get_instrument_rules(okx_symbol)
             formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
             if not formatted_sz:
                 return JSONResponse({"status": "error", "message": f"Mnozstvo pod minimom minSz ({min_sz})"})
@@ -2363,20 +2002,19 @@ async def manual_buy(coin: str):
                 "ordType": "market", "sz": formatted_sz
             })
 
-            order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+            order_res = okx_request("POST", "/api/v5/trade/order", order_body)
             if order_res.get("code") != "0":
                 err_msg = order_res.get("msg", "Neznama chyba OKX")
                 return JSONResponse({"status": "error", "message": f"OKX odmietlo prikaz ({err_msg})"})
 
-            entry_features = await get_current_ai_features_for_symbol(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
-            ai_factors = describe_ai_factors(entry_features) if entry_features is not None else "--"
+            entry_features = get_current_ai_features_for_symbol(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
             ai_prob = predict_ai_probability(entry_features) if entry_features is not None else None
 
             coin_amount = float(formatted_sz)
             actual_spent_usdc = coin_amount * current_price
             fixed_sl_pct = SETTINGS.get("fixed_sl_pct", 1.5)
             fixed_sl_price = current_price * (1.0 - (fixed_sl_pct / 100.0))
-            use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", False))
+            use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
             fixed_tp_pct = float(SETTINGS.get("fixed_tp_pct", 1.2))
             fixed_tp_price = current_price * (1.0 + (fixed_tp_pct / 100.0))
 
@@ -2403,13 +2041,12 @@ async def manual_buy(coin: str):
                 "live_pnl_usdc": 0.0,
                 "tf": CURRENT_TIMEFRAME,
                 "ai_prob": ai_prob,
-                "ai_factors": ai_factors,
                 "entry_features": entry_features,
                 "source": "MANUAL",
             }
             save_persistent_data()
             tp_info = f" | Fixny TP: +{fixed_tp_pct}%" if use_fixed_tp else ""
-            ai_info = f" | AI: {ai_prob*100:.1f}% [{ai_factors}]" if ai_prob is not None else ""
+            ai_info = f" | AI: {ai_prob*100:.1f}%" if ai_prob is not None else ""
             log_event(f"Manualny nakup [{CURRENT_TIMEFRAME}]: {okx_symbol} za {current_price:.4f} | Investicia: {actual_spent_usdc:.2f}$ | Fixny SL: -{fixed_sl_pct}%{tp_info}{ai_info}", persist=True)
             send_telegram_msg(f"<b>MANUALNY NAKUP [TF: {CURRENT_TIMEFRAME}]</b>\n<b>Par:</b> {okx_symbol}\n<b>Vstup:</b> {current_price:.4f}\n<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}\n<b>Fixny SL:</b> -{fixed_sl_pct}%" + (f"\n<b>Fixny TP:</b> +{fixed_tp_pct}%" if use_fixed_tp else ""))
 
@@ -2499,6 +2136,7 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
         .custom-buy-box { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border-hover); padding: 2px 6px; border-radius: 4px; background: #050608; }
         .custom-buy-input { background: transparent; border: none; color: var(--text-main); font-size: 0.7rem; width: 55px; outline: none; text-transform: uppercase; font-weight: 600; }
 
+        /* Jednoduchsia a prehladna struktura nastaveni */
         .pine-panel { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 5px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
         .quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
         @media (max-width: 1180px) { .quick-grid { grid-template-columns: repeat(2, 1fr); } }
@@ -2519,8 +2157,6 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
         @media (max-width: 1000px) { .adv-grid { grid-template-columns: 1fr; } }
         .pine-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-color); padding-top: 10px; }
         .pine-save-status { font-size: 0.68rem; color: var(--green); font-weight: 600; }
-        .filter-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-        .filter-input { background: #000000; border: 1px solid var(--border-hover); color: var(--text-main); border-radius: 4px; padding: 4px 8px; font-size: 0.68rem; outline: none; width: 120px; }
     </style>
 </head>
 <body>
@@ -2532,7 +2168,6 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                     <span id="header-pair">Top 20 USDC · OKX Demo (Live Grafy)</span>
                     <span>Zostatok: <span id="header-balance" class="balance-tag">-- USDC</span></span>
                     <span>Aktivny TF: <span id="header-tf" class="balance-tag">{{ CURRENT_TIMEFRAME }}</span></span>
-                    <span>Fib: <span id="header-fib" class="balance-tag">{{ SETTINGS.fib_choice }}</span></span>
                     <span>Fixny SL: <span id="header-sl" class="balance-tag">-{{ SETTINGS.fixed_sl_pct }}%</span></span>
                     <span>AI Model: <span id="header-ai" class="balance-tag">Nacitavam...</span></span>
                     <span>AI Pamat (ulozene): <span id="header-ai-learned" class="balance-tag">0 obchodov (0W / 0L)</span></span>
@@ -2550,12 +2185,11 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                 <button class="parallel-btn btn {% if SETTINGS.max_parallel == 3 %}btn-yellow{% endif %}" data-val="3" onclick="setParallel(3)">3x</button>
                 <button class="parallel-btn btn {% if SETTINGS.max_parallel == 4 %}btn-yellow{% endif %}" data-val="4" onclick="setParallel(4)">4x</button>
 
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 500 %}btn-yellow{% endif %}" data-val="500" onclick="setBudget(500)">500</button>
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 1000 %}btn-yellow{% endif %}" data-val="1000" onclick="setBudget(1000)">1K</button>
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 2000 %}btn-yellow{% endif %}" data-val="2000" onclick="setBudget(2000)">2K</button>
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 3000 %}btn-yellow{% endif %}" data-val="3000" onclick="setBudget(3000)">3K</button>
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 5000 %}btn-yellow{% endif %}" data-val="5000" onclick="setBudget(5000)">5K</button>
-                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 10000 %}btn-yellow{% endif %}" data-val="10000" onclick="setBudget(10000)">10K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap == 500 %}btn-yellow{% endif %}" data-val="500" onclick="setBudget(500)">500</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap == 1000 %}btn-yellow{% endif %}" data-val="1000" onclick="setBudget(1000)">1K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap == 3000 %}btn-yellow{% endif %}" data-val="3000" onclick="setBudget(3000)">3K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap == 5000 %}btn-yellow{% endif %}" data-val="5000" onclick="setBudget(5000)">5K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap == 10000 %}btn-yellow{% endif %}" data-val="10000" onclick="setBudget(10000)">10K</button>
 
                 <div class="custom-buy-box">
                     <input type="text" id="custom-coin" class="custom-buy-input" placeholder="SOL">
@@ -2580,10 +2214,7 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                 <div class="status-dot"></div>
                 <span id="current-stage">{{ CURRENT_STAGE }}</span>
             </div>
-            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <span id="last-update-tag" style="font-size:0.66rem; color:var(--text-muted); font-weight:500;">Aktualizacia: --:--:--</span>
-                <span id="market-regime-badge" class="regime-badge regime-bull">BYCI TRH</span>
-            </div>
+            <span id="market-regime-badge" class="regime-badge regime-bull">BYCI TRH</span>
         </div>
 
         <div class="stats-grid">
@@ -2607,40 +2238,28 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
         <div>
             <div class="section-title">
-                <span>Nastavenia bota (FIB + zákaz červenej HA sviečky + len BYCI trh)</span>
-                <span id="pine-active-badge" class="text-yellow">REZIM: {{ SETTINGS.mode_choice }} · FIB {{ SETTINGS.fib_choice }}</span>
+                <span>Nastavenia bota (hlavne na prvý pohľad + rozbaliteľné detaily)</span>
+                <span id="pine-active-badge" class="text-yellow">REZIM: {{ SETTINGS.mode_choice }}</span>
             </div>
             <div class="pine-panel">
                 <div class="quick-grid">
                     <div class="pine-group">
-                        <div class="pine-group-title">1. Vstup, FIB a Zelena HA</div>
+                        <div class="pine-group-title">1. Vstup a AI / Anti-Top</div>
                         <div class="pine-row">
                             <label for="pine-mode">Rezim strategie</label>
                             <select id="pine-mode" class="pine-select">
-                                <option value="FIB" {% if SETTINGS.mode_choice == 'FIB' %}selected{% endif %}>Fibonacci Touch (FIB)</option>
                                 <option value="ALL_GREEN" {% if SETTINGS.mode_choice == 'ALL_GREEN' %}selected{% endif %}>All Green</option>
                                 <option value="BREAKOUT" {% if SETTINGS.mode_choice == 'BREAKOUT' %}selected{% endif %}>Breakout</option>
-                            </select>
-                        </div>
-                        <div class="pine-row">
-                            <label for="pine-green-ha">Zakaz cervenej HA sviecky</label>
-                            <input type="checkbox" id="pine-green-ha" class="pine-checkbox" {% if SETTINGS.require_green_ha_buy %}checked{% endif %}>
-                        </div>
-                        <div class="pine-row">
-                            <label for="pine-require-bull">Len BYCI trh (BULL) na TF</label>
-                            <input type="checkbox" id="pine-require-bull" class="pine-checkbox" {% if SETTINGS.require_bull_tf_buy %}checked{% endif %}>
-                        </div>
-                        <div class="pine-row">
-                            <label for="pine-fib-choice">Nakupna Fib hladina</label>
-                            <select id="pine-fib-choice" class="pine-select">
-                                <option value="0.50" {% if SETTINGS.fib_choice == '0.50' %}selected{% endif %}>0.50</option>
-                                <option value="0.618" {% if SETTINGS.fib_choice == '0.618' %}selected{% endif %}>0.618</option>
-                                <option value="0.786" {% if SETTINGS.fib_choice == '0.786' %}selected{% endif %}>0.786</option>
+                                <option value="FIB" {% if SETTINGS.mode_choice == 'FIB' %}selected{% endif %}>Fibonacci Touch</option>
                             </select>
                         </div>
                         <div class="pine-row">
                             <label for="pine-use-ai">Autonomny AI filter</label>
                             <input type="checkbox" id="pine-use-ai" class="pine-checkbox" {% if SETTINGS.use_ai_filter %}checked{% endif %}>
+                        </div>
+                        <div class="pine-row">
+                            <label for="pine-use-anti-top">Anti-Top (ochrana vrcholu)</label>
+                            <input type="checkbox" id="pine-use-anti-top" class="pine-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}>
                         </div>
                     </div>
 
@@ -2714,10 +2333,10 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                 </div>
 
                 <details class="adv-box">
-                    <summary>+ Rozsirene nastavenia (Oscilator, Pivot, Anti-Top)</summary>
+                    <summary>+ Rozsirene nastavenia (Oscilator, Fib, Anti-Top limity)</summary>
                     <div class="adv-grid">
                         <div class="pine-group">
-                            <div class="pine-group-title">Oscilator & Pivot</div>
+                            <div class="pine-group-title">Oscilator & Fibonacci</div>
                             <div class="pine-row">
                                 <label for="pine-strict-buy">Prisnejsi filter BUY</label>
                                 <input type="checkbox" id="pine-strict-buy" class="pine-checkbox" {% if SETTINGS.strict_buy_filter %}checked{% endif %}>
@@ -2742,14 +2361,18 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                                 <label for="pine-pivot-len">Pivot dlzka (Fib)</label>
                                 <input type="number" id="pine-pivot-len" class="pine-input" min="1" max="10" step="1" value="{{ SETTINGS.pivot_len }}">
                             </div>
+                            <div class="pine-row">
+                                <label for="pine-fib-choice">Nakupna Fib hladina</label>
+                                <select id="pine-fib-choice" class="pine-select">
+                                    <option value="0.50" {% if SETTINGS.fib_choice == '0.50' %}selected{% endif %}>0.50</option>
+                                    <option value="0.618" {% if SETTINGS.fib_choice == '0.618' %}selected{% endif %}>0.618</option>
+                                    <option value="0.786" {% if SETTINGS.fib_choice == '0.786' %}selected{% endif %}>0.786</option>
+                                </select>
+                            </div>
                         </div>
 
                         <div class="pine-group">
-                            <div class="pine-group-title">Anti-Top (volitelne)</div>
-                            <div class="pine-row">
-                                <label for="pine-use-anti-top">Anti-Top filter zapnuty</label>
-                                <input type="checkbox" id="pine-use-anti-top" class="pine-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}>
-                            </div>
+                            <div class="pine-group-title">Limity Anti-Top</div>
                             <div class="pine-row">
                                 <label for="pine-max-pump">Max rast sviecky (%)</label>
                                 <input type="number" id="pine-max-pump" class="pine-input" min="0.1" max="5.0" step="0.1" value="{{ SETTINGS.max_candle_pump_pct }}">
@@ -2768,12 +2391,12 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
                 <div class="pine-footer">
                     <div style="display:flex; flex-direction:column; gap:3px;">
-                        <span id="pine-save-status" class="pine-save-status">Aktivny rezim: Korekcia (Fibonacci Touch) + Zakaz cervenej HA + Len BYCI trh (BULL).</span>
+                        <span id="pine-save-status" class="pine-save-status">Pripravene - vsetky funkcie su aktivne a pripravene.</span>
                         <span id="ai-learned-summary" style="font-size:0.68rem; color:var(--yellow); font-weight:600;">AI nastudovane a ulozene obchody: 0 (0W / 0L)</span>
                     </div>
                     <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                         <button class="btn btn-yellow" onclick="trainAiNow()">TRENOVAT AI MODEL</button>
-                        <button class="btn" onclick="resetPineDefaults()">OBNOVIT ZAKLAD (FIB)</button>
+                        <button class="btn" onclick="resetPineDefaults()">OBNOVIT ZAKLAD</button>
                         <button class="btn btn-on" onclick="savePineSettings()">ULOZIT NASTAVENIA</button>
                     </div>
                 </div>
@@ -2781,7 +2404,7 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
         </div>
 
         <div>
-            <div class="section-title">Active Positions Matrix (FIB + Zelena HA · TTP / TS / BE / Fixny SL)</div>
+            <div class="section-title">Active Positions Matrix (Okamzity SELL signal · TP aktivuje TTP · Ochrana cez TTP / TS / BE)</div>
             <div class="terminal-card">
                 <table>
                     <thead>
@@ -2797,47 +2420,14 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                         </tr>
                     </thead>
                     <tbody id="active-position-tbody">
-                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh pre rezim FIB + zelenu HA sviecku + BYCI trh...</td></tr>
+                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh pre 68% strategiu + Anti-Top + AI BUY signaly...</td></tr>
                     </tbody>
                 </table>
             </div>
         </div>
 
         <div>
-            <div class="section-title">
-                <span>Closed Trades History (Posledne uzavrete obchody)</span>
-                <span id="closed-trades-count" style="font-size:0.64rem; color:var(--text-muted);">0 obchodov</span>
-            </div>
-            <div class="terminal-card scrollable-card" style="max-height: 200px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Cas</th>
-                            <th>Par</th>
-                            <th>Rezom</th>
-                            <th>PnL (%)</th>
-                            <th>PnL ($)</th>
-                            <th>Dovodom predaja</th>
-                        </tr>
-                    </thead>
-                    <tbody id="closed-trades-tbody">
-                        <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <div>
-            <div class="section-title">
-                <span>Live Market Scanner Status (20 Top Liquid USDC Pairs · FIB: <span id="scanner-fib-level" class="text-yellow">{{ SETTINGS.fib_choice }}</span>)</span>
-                <div class="filter-bar">
-                    <button class="btn btn-yellow scanner-filter-btn" data-filter="ALL" onclick="setScannerFilter('ALL')">VSETKY</button>
-                    <button class="btn scanner-filter-btn" data-filter="BUY" onclick="setScannerFilter('BUY')">BUY</button>
-                    <button class="btn scanner-filter-btn" data-filter="BLOK" onclick="setScannerFilter('BLOK')">BLOK</button>
-                    <button class="btn scanner-filter-btn" data-filter="IN_TRADE" onclick="setScannerFilter('IN_TRADE')">V OBCHODE</button>
-                    <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat coin..." oninput="updateState()">
-                </div>
-            </div>
+            <div class="section-title">Live Market Scanner Status (20 Top Liquid USDC Pairs - 68% Strategia + AI Sync)</div>
             <div class="terminal-card scrollable-card" style="max-height: 260px;">
                 <table>
                     <thead>
@@ -2861,81 +2451,24 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
         <div>
             <div class="section-title">
-                <span>24h System Execution Logs (Auto-cistenie po 2h)</span>
-                <div class="filter-bar">
-                    <span id="log-prune-info" style="font-size:0.64rem; color:var(--text-muted);">Auto-cistenie: kazde 2h (posledne: --) · 24h register: 0</span>
-                    <button class="btn log-filter-btn btn-yellow" data-logcat="ALL" onclick="setLogFilter('ALL')">ALL</button>
-                    <button class="btn log-filter-btn" data-logcat="TRADE" onclick="setLogFilter('TRADE')">TRADE</button>
-                    <button class="btn log-filter-btn" data-logcat="FILTER" onclick="setLogFilter('FILTER')">FILTER</button>
-                    <button class="btn log-filter-btn" data-logcat="ERROR" onclick="setLogFilter('ERROR')">ERROR</button>
-                    <input type="text" id="log-search" class="filter-input" placeholder="Filter coin/text..." oninput="updateState()">
-                    <button class="btn" onclick="exportLogs24h()">EXPORT 24H</button>
-                    <button class="btn btn-off" onclick="clearLogsNow()">VYCISTIT 2H</button>
-                </div>
+                <span>System Execution Logs (Auto-cistenie po 2h)</span>
+                <span style="font-size:0.64rem; color:var(--text-muted);">Starsie ako 2h sa mazu automaticky</span>
             </div>
             <div class="logs-box" id="logs-container">
-                <div class="log-line">[System Initialized] FIB rezim + zakaz cervenej HA + len BYCI trh pripraveny.</div>
+                <div class="log-line">[System Initialized] 68% Strategia + Anti-Top + AI Filter + Fixny SL pripraveny.</div>
             </div>
         </div>
     </div>
 
     <script>
-        let currentScannerFilter = "ALL";
-        let currentLogCategory = "ALL";
-        let latestLogs24h = [];
-
-        function setScannerFilter(flt) {
-            currentScannerFilter = flt;
-            document.querySelectorAll('.scanner-filter-btn').forEach(b => {
-                b.classList.toggle('btn-yellow', b.getAttribute('data-filter') === flt);
-            });
-            updateState();
-        }
-
-        function setLogFilter(cat) {
-            currentLogCategory = cat;
-            document.querySelectorAll('.log-filter-btn').forEach(b => {
-                b.classList.toggle('btn-yellow', b.getAttribute('data-logcat') === cat);
-            });
-            updateState();
-        }
-
-        async function clearLogsNow() {
-            if (!confirm("Vycistit aktualne 2h exekucne logy? (24h register ostane zachovany na export)")) return;
-            await fetch('/api/clear-logs', {method: 'POST'});
-            updateState();
-        }
-
-        function exportLogs24h() {
-            const rows = (latestLogs24h && latestLogs24h.length > 0)
-                ? latestLogs24h.map(item => typeof item === 'string' ? item : (item.line || `[${item.time}] [${item.category}] ${item.symbol}: ${item.message}`))
-                : Array.from(document.querySelectorAll('#logs-container .log-line')).map(el => el.innerText);
-            const blob = new Blob([rows.join("\\n")], {type: "text/plain;charset=utf-8"});
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `apex_logs_24h_${new Date().toISOString().slice(0, 10)}.txt`;
-            a.click();
-            URL.revokeObjectURL(url);
-        }
-
         function syncSlUi(slVal) {
             const numVal = parseFloat(slVal);
             if (isNaN(numVal)) return;
-            const hSl = document.getElementById('header-sl');
-            if (hSl) hSl.innerText = `-${numVal}%`;
+            document.getElementById('header-sl').innerText = `-${numVal}%`;
             const pineSlInput = document.getElementById('pine-fixed-sl-pct');
             if (pineSlInput) {
                 pineSlInput.value = numVal;
             }
-        }
-
-        function syncFibUi(fibVal) {
-            if (!fibVal) return;
-            const hFib = document.getElementById('header-fib');
-            if (hFib) hFib.innerText = fibVal;
-            const sFib = document.getElementById('scanner-fib-level');
-            if (sFib) sFib.innerText = fibVal;
         }
 
         async function toggleBot() {
@@ -3031,21 +2564,18 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
         function applyPineFormValues(ps) {
             if (!ps) return;
             document.getElementById('pine-mode').value = ps.mode_choice;
-            document.getElementById('pine-green-ha').checked = ps.require_green_ha_buy !== undefined ? !!ps.require_green_ha_buy : true;
-            document.getElementById('pine-require-bull').checked = ps.require_bull_tf_buy !== undefined ? !!ps.require_bull_tf_buy : true;
             document.getElementById('pine-strict-buy').checked = !!ps.strict_buy_filter;
             document.getElementById('pine-fast-len').value = ps.fast_len;
             document.getElementById('pine-slow-len').value = ps.slow_len;
             document.getElementById('pine-signal-len').value = ps.signal_len;
             document.getElementById('pine-pred-look').value = ps.pred_look;
             document.getElementById('pine-use-ai').checked = !!ps.use_ai_filter;
-            document.getElementById('pine-use-anti-top').checked = ps.use_anti_chase !== undefined ? !!ps.use_anti_chase : false;
+            document.getElementById('pine-use-anti-top').checked = ps.use_anti_chase !== undefined ? !!ps.use_anti_chase : true;
             if (ps.max_candle_pump_pct !== undefined) document.getElementById('pine-max-pump').value = ps.max_candle_pump_pct;
             if (ps.max_ema9_dist_pct !== undefined) document.getElementById('pine-max-ema-dist').value = ps.max_ema9_dist_pct;
             if (ps.max_upper_wick_ratio !== undefined) document.getElementById('pine-max-wick').value = ps.max_upper_wick_ratio;
             document.getElementById('pine-pivot-len').value = ps.pivot_len;
             document.getElementById('pine-fib-choice').value = ps.fib_choice;
-            syncFibUi(ps.fib_choice);
             if (ps.fixed_sl_pct !== undefined) {
                 document.getElementById('pine-fixed-sl-pct').value = ps.fixed_sl_pct;
             }
@@ -3058,17 +2588,15 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
             document.getElementById('pine-use-ttp').checked = !!ps.use_trailing_tp;
             document.getElementById('pine-ttp-trigger').value = ps.ttp_trigger_pct;
             document.getElementById('pine-ttp-callback').value = ps.ttp_callback_pct;
-            document.getElementById('pine-use-osc-sell').checked = ps.sell_on_osc_reversal !== undefined ? !!ps.sell_on_osc_reversal : false;
+            document.getElementById('pine-use-osc-sell').checked = ps.sell_on_osc_reversal !== undefined ? !!ps.sell_on_osc_reversal : true;
             document.getElementById('pine-use-ha-exit').checked = !!ps.use_ha_exit;
             document.getElementById('pine-ha-consec').value = String(ps.ha_exit_consecutive);
-            document.getElementById('pine-active-badge').innerText = `REZIM: ${ps.mode_choice} · FIB ${ps.fib_choice}`;
+            document.getElementById('pine-active-badge').innerText = `REZIM: ${ps.mode_choice}`;
         }
 
         async function savePineSettings() {
             const payload = {
                 mode_choice: document.getElementById('pine-mode').value,
-                require_green_ha_buy: document.getElementById('pine-green-ha').checked,
-                require_bull_tf_buy: document.getElementById('pine-require-bull').checked,
                 strict_buy_filter: document.getElementById('pine-strict-buy').checked,
                 fast_len: parseInt(document.getElementById('pine-fast-len').value, 10),
                 slow_len: parseInt(document.getElementById('pine-slow-len').value, 10),
@@ -3119,19 +2647,17 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
         async function resetPineDefaults() {
             const defaults = {
-                mode_choice: "FIB",
-                require_green_ha_buy: true,
-                require_bull_tf_buy: true,
+                mode_choice: "ALL_GREEN",
                 strict_buy_filter: false,
                 fast_len: 5,
                 slow_len: 20,
                 signal_len: 9,
                 pred_look: 3,
-                use_ai_filter: false,
+                use_ai_filter: true,
                 ai_min_prob: 0.38,
                 min_rel_volume: 0.0,
-                block_sideways_buy: true,
-                use_anti_chase: false,
+                block_sideways_buy: false,
+                use_anti_chase: true,
                 max_candle_pump_pct: 0.9,
                 max_ema9_dist_pct: 0.7,
                 max_upper_wick_ratio: 0.45,
@@ -3139,18 +2665,18 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                 pivot_len: 2,
                 fib_choice: "0.786",
                 fixed_sl_pct: 1.5,
-                use_fixed_tp: false,
+                use_fixed_tp: true,
                 fixed_tp_pct: 1.2,
                 use_trailing: true,
                 trail_pct: 1.5,
                 use_breakeven: true,
-                be_trigger_pct: 0.35,
+                be_trigger_pct: 1.2,
                 use_trailing_tp: true,
-                ttp_trigger_pct: 0.8,
-                ttp_callback_pct: 0.2,
-                sell_on_osc_reversal: false,
+                ttp_trigger_pct: 1.2,
+                ttp_callback_pct: 0.4,
+                sell_on_osc_reversal: true,
                 use_ha_exit: true,
-                ha_exit_consecutive: 2
+                ha_exit_consecutive: 1
             };
             applyPineFormValues(defaults);
             await savePineSettings();
@@ -3186,30 +2712,14 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
         async function updateState() {
             try {
-                let res = await fetch('/api/state', {cache: 'no-store'});
-                if (!res.ok) {
-                    throw new Error(`HTTP ${res.status}`);
-                }
+                let res = await fetch('/api/state');
                 let data = await res.json();
-                if (!data || typeof data !== 'object') {
-                    throw new Error("Neplatna JSON odpoved z /api/state");
-                }
-
-                const nowStr = new Date().toLocaleTimeString('sk-SK', {hour12: false});
-                const updTag = document.getElementById('last-update-tag');
-                if (updTag) updTag.innerText = `Aktualizacia: ${nowStr}`;
 
                 const ccy = data.balance_ccy || "USDC";
-                const balNum = Number(data.balance || 0);
-                document.getElementById('header-balance').innerText = (isNaN(balNum) ? "0.00" : balNum.toFixed(2)) + " " + ccy;
-                document.getElementById('current-stage').innerText = data.current_stage || "STAV: Aktivny";
-                document.getElementById('header-tf').innerText = data.current_tf || "15M";
-                document.getElementById('header-sl').innerText = `-${data.fixed_sl_pct ?? 1.5}%`;
-
-                if (data.pine_settings) {
-                    syncFibUi(data.pine_settings.fib_choice);
-                    document.getElementById('pine-active-badge').innerText = `REZIM: ${data.pine_settings.mode_choice || 'FIB'} · FIB ${data.pine_settings.fib_choice || '0.786'}`;
-                }
+                document.getElementById('header-balance').innerText = data.balance.toFixed(2) + " " + ccy;
+                document.getElementById('current-stage').innerText = data.current_stage;
+                document.getElementById('header-tf').innerText = data.current_tf;
+                document.getElementById('header-sl').innerText = `-${data.fixed_sl_pct}%`;
 
                 if (data.ai_state) {
                     const sc = data.ai_state.samples_count || 0;
@@ -3224,173 +2734,104 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
                     if (sumEl) sumEl.innerText = `AI nastudovane a ulozene obchody: ${lc} (${lw}W / ${ll}L) | Celkovo vzoriek v pamati: ${sc}`;
                 }
 
+                if (data.pine_settings) {
+                    document.getElementById('pine-active-badge').innerText = `REZIM: ${data.pine_settings.mode_choice}`;
+                }
+
                 let regimeBadge = document.getElementById('market-regime-badge');
                 if (regimeBadge) {
                     const regime = data.market_regime || (data.is_sideways_market ? "SIDEWAYS" : "BULL");
-                    const tfLabel = data.current_tf || "15M";
                     regimeBadge.classList.remove('regime-bull', 'regime-bear', 'regime-sideways');
                     if (regime === "SIDEWAYS") {
                         regimeBadge.classList.add('regime-sideways');
-                        regimeBadge.innerText = `BOCNY TRH (${tfLabel}) - STOP BUY`;
+                        regimeBadge.innerText = `BOCNY TRH (${data.current_tf})`;
                     } else if (regime === "BEAR") {
                         regimeBadge.classList.add('regime-bear');
-                        regimeBadge.innerText = `MEDVEDI TRH (${tfLabel}) - STOP BUY`;
+                        regimeBadge.innerText = `MEDVEDI TRH (${data.current_tf})`;
                     } else {
                         regimeBadge.classList.add('regime-bull');
-                        regimeBadge.innerText = `BYCI TRH (${tfLabel}) - BUY OK`;
+                        regimeBadge.innerText = `BYCI TRH (${data.current_tf})`;
                     }
                 }
 
-                let stats = data.stats || {};
-                const winRateNum = Number(stats.win_rate || 0);
-                const totalTradesNum = Number(stats.total_trades || 0);
-                const winsNum = Number(stats.wins || 0);
-                const lossesNum = Number(stats.losses || 0);
-                const totalPnlNum = Number(stats.total_pnl || 0);
-                document.getElementById('stat-winrate').innerText = winRateNum.toFixed(1) + "%";
-                document.getElementById('stat-trades').innerText = totalTradesNum;
-                document.getElementById('stat-winloss').innerText = winsNum + "W / " + lossesNum + "L";
+                let stats = data.stats;
+                document.getElementById('stat-winrate').innerText = stats.win_rate.toFixed(1) + "%";
+                document.getElementById('stat-trades').innerText = stats.total_trades;
+                document.getElementById('stat-winloss').innerText = stats.wins + "W / " + stats.losses + "L";
                 let pnlEl = document.getElementById('stat-pnl');
-                pnlEl.innerText = (totalPnlNum >= 0 ? "+" : "") + totalPnlNum.toFixed(2) + " $";
-                pnlEl.className = "stat-value " + (totalPnlNum >= 0 ? "text-green" : "text-red");
+                pnlEl.innerText = (stats.total_pnl >= 0 ? "+" : "") + stats.total_pnl.toFixed(2) + " $";
+                pnlEl.className = "stat-value " + (stats.total_pnl >= 0 ? "text-green" : "text-red");
 
                 let activeTbody = document.getElementById('active-position-tbody');
                 let sellBtn = document.getElementById('sell-btn');
-                let activeTradesObj = data.active_trades || {};
-                if (Object.keys(activeTradesObj).length > 0) {
+                if (Object.keys(data.active_trades).length > 0) {
                     let html = "";
-                    for (let [coin, t] of Object.entries(activeTradesObj)) {
-                        const pnlPct = Number(t.live_pnl_pct || 0);
-                        const pnlUsd = Number(t.live_pnl_usdc || 0);
-                        const entryP = Number(t.entry_price || 0);
-                        const currP = Number(t.current_price || entryP);
-                        const fixedSlP = Number(t.fixed_sl_price || 0);
-                        const fixedSlPct = Number(t.fixed_sl_pct || 1.5);
-                        const investedUsd = Number(t.invested_usdc || 0);
-                        let pnlClass = pnlPct >= 0 ? "text-green" : "text-red";
+                    for (let [coin, t] of Object.entries(data.active_trades)) {
+                        let pnlClass = t.live_pnl_pct >= 0 ? "text-green" : "text-red";
                         let tpCell = "";
                         if (t.ttp_active && t.ttp_stop_price) {
-                            tpCell = `<span class="text-green">TTP AKTIVNY (stop ${Number(t.ttp_stop_price).toFixed(4)})</span>`;
+                            tpCell = `<span class="text-green">TTP AKTIVNY (stop ${t.ttp_stop_price.toFixed(4)})</span>`;
                         } else if (t.use_fixed_tp && t.fixed_tp_price) {
-                            tpCell = `<span class="text-yellow">${Number(t.fixed_tp_price).toFixed(4)} (+${Number(t.fixed_tp_pct || 1.2)}% -> TTP)</span>`;
+                            tpCell = `<span class="text-yellow">${t.fixed_tp_price.toFixed(4)} (+${t.fixed_tp_pct}% -> TTP)</span>`;
                         } else {
                             tpCell = `<span style="color:var(--text-muted);">VYPNUTY</span>`;
                         }
                         html += `<tr>
-                            <td><b>${t.market_pair || coin}</b><br><span style="font-size:0.6rem; color:var(--text-muted);">TF: ${t.tf || '15M'}</span></td>
-                            <td>${entryP.toFixed(4)}</td>
-                            <td>${currP.toFixed(4)}</td>
+                            <td><b>${t.market_pair}</b><br><span style="font-size:0.6rem; color:var(--text-muted);">TF: ${t.tf}</span></td>
+                            <td>${t.entry_price.toFixed(4)}</td>
+                            <td>${t.current_price.toFixed(4)}</td>
                             <td>${tpCell}</td>
-                            <td class="text-red">${fixedSlP.toFixed(4)} (-${fixedSlPct}%)</td>
-                            <td>${investedUsd.toFixed(2)} ${ccy}</td>
-                            <td class="${pnlClass}">${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}% (${pnlUsd >= 0 ? "+" : ""}${pnlUsd.toFixed(2)} $)</td>
+                            <td class="text-red">${t.fixed_sl_price.toFixed(4)} (-${t.fixed_sl_pct}%)</td>
+                            <td>${t.invested_usdc.toFixed(2)} ${ccy}</td>
+                            <td class="${pnlClass}">${t.live_pnl_pct >= 0 ? "+" : ""}${t.live_pnl_pct.toFixed(2)}% (${t.live_pnl_usdc >= 0 ? "+" : ""}${t.live_pnl_usdc.toFixed(2)} $)</td>
                             <td><button class="btn btn-sell" style="padding:3px 7px; font-size:0.62rem;" onclick="sellSingleCoin('${coin}')">SELL</button></td>
                         </tr>`;
                     }
                     activeTbody.innerHTML = html;
                     sellBtn.disabled = false;
                 } else {
-                    activeTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh pre rezim FIB + zelenu HA sviecku + BYCI trh...</td></tr>`;
+                    activeTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh pre 68% strategiu + Anti-Top + AI BUY signaly...</td></tr>`;
                     sellBtn.disabled = true;
-                }
-
-                let closedTbody = document.getElementById('closed-trades-tbody');
-                let closedList = data.history || [];
-                const closedCntEl = document.getElementById('closed-trades-count');
-                if (closedCntEl) closedCntEl.innerText = `${closedList.length} obchodov`;
-                if (closedTbody) {
-                    if (closedList.length > 0) {
-                        let cHtml = "";
-                        for (let tr of closedList) {
-                            const pctVal = parseFloat(tr.pnl_pct || 0);
-                            const usdVal = parseFloat(tr.pnl_usdc || 0);
-                            const cls = usdVal >= 0 ? "text-green" : "text-red";
-                            cHtml += `<tr>
-                                <td>${tr.time || '--'}</td>
-                                <td><b>${tr.symbol || '--'}</b></td>
-                                <td>${tr.style || 'SCALPING'}</td>
-                                <td class="${cls}">${pctVal >= 0 ? "+" : ""}${pctVal.toFixed(2)}%</td>
-                                <td class="${cls}">${usdVal >= 0 ? "+" : ""}${usdVal.toFixed(2)} $</td>
-                                <td>${tr.reason || '--'}</td>
-                            </tr>`;
-                        }
-                        closedTbody.innerHTML = cHtml;
-                    } else {
-                        closedTbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>`;
-                    }
                 }
 
                 let scannerTbody = document.getElementById('scanner-tbody');
                 let scannerData = data.scanner_cache || {};
-                const searchVal = (document.getElementById('scanner-search')?.value || "").trim().toUpperCase();
                 if (Object.keys(scannerData).length > 0) {
                     let sHtml = "";
                     for (let [coin, info] of Object.entries(scannerData)) {
-                        const symUpper = (info.symbol || coin).toUpperCase();
-                        if (searchVal && !symUpper.includes(searchVal)) continue;
-                        const isInTr = info.trade_status && info.trade_status !== "---";
-                        if (currentScannerFilter === "BUY" && !(info.exec_signal || "").includes("NAKUPIT")) continue;
-                        if (currentScannerFilter === "BLOK" && !(info.exec_signal || "").includes("BLOK")) continue;
-                        if (currentScannerFilter === "IN_TRADE" && !isInTr) continue;
-
-                        const priceNum = Number(info.price || 0);
                         let momClass = info.momentum === "SILNE" ? "text-green" : "text-red";
-                        let impClass = (info.impulse || "").includes("AKTIVNY") ? "text-green" : "text-yellow";
-                        let execSig = info.exec_signal || "CAKAJ";
-                        let execClass = execSig.includes("NAKUPIT") ? "text-green" : (execSig.includes("PREDAT") || execSig.includes("BLOK") ? "text-red" : "text-yellow");
-                        let factorTitle = info.ai_factors && info.ai_factors !== "--" ? ` title="Faktory: ${info.ai_factors}"` : "";
+                        let impClass = info.impulse.includes("AKTIVNY") ? "text-green" : "text-yellow";
+                        let execClass = info.exec_signal.includes("NAKUPIT") ? "text-green" : (info.exec_signal.includes("PREDAT") || info.exec_signal.includes("BLOK") ? "text-red" : "text-yellow");
 
                         sHtml += `<tr>
-                            <td><b>${info.symbol || coin}</b></td>
-                            <td>${priceNum > 0 ? priceNum.toFixed(4) : '--'}</td>
-                            <td class="${momClass}">${info.momentum || 'SLABE'}</td>
-                            <td class="${impClass}">${info.impulse || 'CAKA'}</td>
-                            <td class="text-yellow">${info.trade_status || '---'}</td>
-                            <td${factorTitle}>${info.ai_score || '--'}${info.ai_factors && info.ai_factors !== "--" ? `<br><span style="font-size:0.58rem; color:var(--text-muted);">${info.ai_factors}</span>` : ""}</td>
-                            <td>${info.ts_status || '--'}</td>
-                            <td class="${execClass}">${execSig}</td>
+                            <td><b>${info.symbol}</b></td>
+                            <td>${info.price ? info.price.toFixed(4) : '--'}</td>
+                            <td class="${momClass}">${info.momentum}</td>
+                            <td class="${impClass}">${info.impulse}</td>
+                            <td class="text-yellow">${info.trade_status}</td>
+                            <td>${info.ai_score || '--'}</td>
+                            <td>${info.ts_status}</td>
+                            <td class="${execClass}">${info.exec_signal}</td>
                         </tr>`;
                     }
-                    scannerTbody.innerHTML = sHtml || `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Ziadne pary nezodpovedaju filtru.</td></tr>`;
+                    scannerTbody.innerHTML = sHtml;
                 } else {
                     scannerTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Prebieha uvodne skenovanie trhu...</td></tr>`;
                 }
 
-                latestLogs24h = data.logs_24h || [];
-                const logSearch = (document.getElementById('log-search')?.value || "").trim().toUpperCase();
-                const pruneInfoEl = document.getElementById('log-prune-info');
-                if (pruneInfoEl) {
-                    pruneInfoEl.innerText = `Auto-cistenie: kazde 2h (posledne: ${data.last_log_prune || '--'}) · 24h register: ${latestLogs24h.length}`;
-                }
-
                 let logsBox = document.getElementById('logs-container');
                 let lHtml = "";
-                const logEntries = data.log_entries || [];
-                if (logEntries.length > 0) {
-                    for (let item of logEntries) {
-                        const cat = item.category || "INFO";
-                        if (currentLogCategory !== "ALL" && cat !== currentLogCategory) continue;
-                        const lineStr = item.line || `[${item.time || '--'}] ${item.message || ''}`;
-                        if (logSearch && !lineStr.toUpperCase().includes(logSearch) && !(item.symbol || "").toUpperCase().includes(logSearch)) continue;
-                        const catClass = cat === "ERROR" ? "text-red" : (cat === "TRADE" ? "text-green" : (cat === "FILTER" ? "text-yellow" : ""));
-                        lHtml += `<div class="log-line ${catClass}">${lineStr}</div>`;
-                    }
-                } else {
-                    for (let log of (data.logs || [])) {
-                        if (logSearch && !String(log).toUpperCase().includes(logSearch)) continue;
-                        lHtml += `<div class="log-line">${log}</div>`;
-                    }
+                for (let log of data.logs) {
+                    lHtml += `<div class="log-line">${log}</div>`;
                 }
-                logsBox.innerHTML = lHtml || `<div class="log-line">Ziadne zaznamy pre zvoleny filter.</div>`;
+                logsBox.innerHTML = lHtml;
 
             } catch (err) {
                 console.error("Chyba pri obnove stavu:", err);
-                const updTag = document.getElementById('last-update-tag');
-                if (updTag) updTag.innerText = `Chyba aktualizacie (${err.message || 'API'})`;
             }
         }
 
-        setInterval(updateState, 4000);
+        setInterval(updateState, 2000);
         updateState();
     </script>
 </body>
@@ -3399,7 +2840,7 @@ HTML_TEMPLATE_CONTENT = """<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
-    balance = await fetch_account_capital("USDC")
+    balance = fetch_account_capital("USDC")
     t = Template(HTML_TEMPLATE_CONTENT)
     return t.render(
         SETTINGS=SETTINGS,
@@ -3412,7 +2853,7 @@ async def dashboard():
 @app.get("/api/state")
 async def get_state():
     _prune_old_logs()
-    balance = await fetch_account_capital("USDC")
+    balance = fetch_account_capital("USDC")
     stats = calculate_stats()
     ai_public = {k: v for k, v in AI_STATE.items() if not k.startswith("_")}
     return JSONResponse({
@@ -3431,9 +2872,6 @@ async def get_state():
         "scanner_cache": MARKET_SCANNER_CACHE,
         "history": CLOSED_TRADES_HISTORY[:20],
         "logs": SYSTEM_LOGS,
-        "log_entries": SYSTEM_LOG_ENTRIES[:200],
-        "logs_24h": SYSTEM_LOG_24H_ENTRIES[:300],
-        "last_log_prune": LAST_LOG_PRUNE_STR,
     })
 
 if __name__ == "__main__":
