@@ -123,7 +123,6 @@ SETTINGS = {
     "compounding_enabled": False,
     "use_btc_filter": False,
     "reentry_cooldown_sec": 120,
-    # Bjorgum indikatory (Tilson T3 + Heikin-Ashi)
     "t3_fast_len": 5,
     "t3_slow_len": 8,
     "t3_alpha": 0.7,
@@ -133,7 +132,9 @@ SETTINGS = {
     "allow_live_yellow_buy": True,
     "require_t3_fast_flip_blue": True,
     "sell_on_blue_red_outline_candle": True,
-    # Fibonacci hladiny podla Pine skriptu (Pivot high/low -> 0.50, 0.618, 0.786, 1.272)
+    "sell_on_live_blue_red_outline": True,
+    "blue_red_wick_ratio_min": 0.12,
+    "blue_red_require_t3_or_rev": False,
     "fib_pivot_len": 2,
     "show_1272": True,
     "show_050": True,
@@ -144,7 +145,6 @@ SETTINGS = {
     "require_fib_buy_cross": True,
     "require_next_buy_above_fib": True,
     "lock_at_fib_1272": True,
-    # Ochrany rizika (SL, TS, BE, TTP)
     "use_fixed_sl": False,
     "fixed_sl_pct": 1.5,
     "use_trailing": True,
@@ -153,13 +153,11 @@ SETTINGS = {
     "be_trigger_pct": 1.2,
     "use_trailing_tp": True,
     "ttp_callback_pct": 0.4,
-    # Ochrana proti nakupu na vrchole (anti-top / anti-chase)
     "use_anti_top": True,
     "max_candle_pump_pct": 0.9,
     "max_t3_dist_pct": 0.7,
     "max_upper_wick_ratio": 0.45,
     "max_entry_slip_pct": 0.35,
-    # Poplatky
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
 }
@@ -345,8 +343,6 @@ def send_telegram_msg(text: str, reply_markup: dict | None = None):
         pass
 
 
-# --- BJORGUM & FIBONACCI INDIKATORY (DEFINOVANE PRED SKENERMI) ---
-
 def calc_ema_series(values: list[float], length: int) -> list[float]:
     if not values:
         return []
@@ -393,6 +389,57 @@ def compute_heikin_ashi_series(candles_list: list) -> tuple[list[float], list[fl
     return ha_o, ha_h, ha_l, ha_c
 
 
+def evaluate_blue_red_outline_signal(
+    ha_o_val: float,
+    ha_c_val: float,
+    raw_o_val: float,
+    raw_h_val: float,
+    raw_l_val: float,
+    raw_c_val: float,
+    t3_fast_curr: float,
+    t3_fast_prev: float | None,
+    t3_slow_curr: float,
+    wick_ratio_min: float = 0.12,
+    require_t3_or_rev: bool = False,
+) -> tuple[bool, bool]:
+    is_blue_ha = ha_c_val >= ha_o_val
+    body_top = max(raw_o_val, raw_c_val)
+    body_bot = min(raw_o_val, raw_c_val)
+    upper_wick = max(0.0, raw_h_val - body_top)
+    lower_wick = max(0.0, body_bot - raw_l_val)
+    candle_rng = max(1e-9, raw_h_val - raw_l_val)
+    upper_wick_ratio = upper_wick / candle_rng
+    body_to_range_ratio = abs(raw_c_val - raw_o_val) / candle_rng
+
+    t3_fast_dropping = (t3_fast_prev is not None) and (t3_fast_curr < t3_fast_prev)
+    below_t3_slow_above_fast = (ha_c_val < t3_slow_curr) and (t3_fast_curr >= t3_slow_curr)
+    raw_bear_close = raw_c_val < raw_o_val
+    doji_or_weak_body = body_to_range_ratio <= 0.18 and (upper_wick > 0.0 or lower_wick > 0.0)
+
+    has_red_outline_visual = is_blue_ha and (
+        (upper_wick_ratio >= wick_ratio_min)
+        or raw_bear_close
+        or t3_fast_dropping
+        or below_t3_slow_above_fast
+        or doji_or_weak_body
+    )
+
+    if not has_red_outline_visual:
+        return False, False
+
+    if require_t3_or_rev:
+        triggered = (
+            t3_fast_dropping
+            or below_t3_slow_above_fast
+            or raw_bear_close
+            or (upper_wick_ratio >= max(wick_ratio_min, 0.22))
+        )
+    else:
+        triggered = True
+
+    return triggered, has_red_outline_visual
+
+
 def compute_pivot_fib_levels(
     highs: list[float],
     lows: list[float],
@@ -404,15 +451,6 @@ def compute_pivot_fib_levels(
     show_0618: bool = True,
     show_0786: bool = True,
 ) -> dict[str, float | None]:
-    """
-    Presny prepocet Pine skriptu:
-      ph = ta.pivothigh(high, pivotLen, pivotLen)
-      pl = ta.pivotlow(low, pivotLen, pivotLen)
-      fib050  = lastHigh - (lastHigh - lastLow) * 0.50
-      fib0618 = lastHigh - (lastHigh - lastLow) * 0.618
-      fib0786 = lastHigh - (lastHigh - lastLow) * 0.786
-      fib1272 = lastHigh + (lastHigh - lastLow) * 0.272
-    """
     p_len = max(1, min(10, int(pivot_len)))
     n = len(highs)
     last_high: float | None = None
@@ -953,10 +991,27 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 t3_fast_up = (idx_l >= 1) and (t3_fast_all[idx_l] > t3_fast_all[idx_l - 1])
                 is_yellow_live = (not is_red_live) and (c_live > t3_slow_all[idx_l]) and (t3_fast_all[idx_l] <= t3_slow_all[idx_l] or (idx_c >= 1 and ha_c_c[idx_c - 1] < ha_o_c[idx_c - 1]))
 
+                live_c = candles[idx_l]
+                _, has_red_out_live = evaluate_blue_red_outline_signal(
+                    ha_o_val=o_live,
+                    ha_c_val=c_live,
+                    raw_o_val=safe_float(live_c[1]),
+                    raw_h_val=safe_float(live_c[2]),
+                    raw_l_val=safe_float(live_c[3]),
+                    raw_c_val=safe_float(live_c[4]),
+                    t3_fast_curr=t3_fast_all[idx_l],
+                    t3_fast_prev=(t3_fast_all[idx_l - 1] if idx_l >= 1 else None),
+                    t3_slow_curr=t3_slow_all[idx_l],
+                    wick_ratio_min=safe_float(SETTINGS.get("blue_red_wick_ratio_min"), 0.12),
+                    require_t3_or_rev=bool(SETTINGS.get("blue_red_require_t3_or_rev", False)),
+                )
+
                 if is_red_live:
                     ha_lbl = 'CERVENA HA'
                 elif is_yellow_live:
                     ha_lbl = 'ZLTA + MODRY LEM'
+                elif is_blue_live and has_red_out_live:
+                    ha_lbl = 'MODRA + CERV. LEM'
                 elif is_blue_live:
                     ha_lbl = 'MODRA HA'
                 t3_dir_txt = 'T3 DOLU (R+S)' if t3_both_down else ('T3 FAST MODRA' if t3_fast_up else 'T3 KLESA')
@@ -976,6 +1031,8 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                     score += 18.0
                 elif is_blue_live:
                     score += 8.0
+                if has_red_out_live:
+                    score -= 12.0
                 if t3_both_down:
                     score -= 25.0
                 elif t3_fast_up:
@@ -992,7 +1049,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                     status_color = 'red'
                     exec_sig = 'BLOK (CERVENA HA)' if is_red_live else 'BLOK (T3 DOLU)'
                     risk_note = 'Riziko: klesajuci pohyb'
-                elif (is_yellow_live or is_blue_live) and t3_fast_up and above_fib:
+                elif (is_yellow_live or is_blue_live) and t3_fast_up and above_fib and not has_red_out_live:
                     status_color = 'green'
                     exec_sig = f'AI TOP SAFE · BUY ({fib_buy_lvl})'
                     risk_note = f'Bezpecny odraz nad {fib_buy_lvl}'
@@ -1159,9 +1216,6 @@ async def update_top_liquid_symbols():
 
 
 def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
-    """
-    Vyhodnoti strategiu Bjorgum + Fibonacci hladiny (0.50, 0.618, 0.786, 1.272 z pivot high/low).
-    """
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
 
@@ -1297,15 +1351,44 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         raw_l = safe_float(closed[idx_c][3])
         raw_o = safe_float(closed[idx_c][1])
         raw_c = safe_float(closed[idx_c][4])
-        body_top = max(raw_o, raw_c)
-        upper_wick = max(0.0, raw_h - body_top)
-        candle_rng = max(1e-9, raw_h - raw_l)
-        has_red_outline_and_wick = (
-            (c_closed >= o_closed)
-            and ((t3_fast_c[idx_c] < t3_fast_c[idx_c - 1] if idx_c >= 1 else False) or (c_closed < t3_slow_c[idx_c] and t3_fast_c[idx_c] >= t3_slow_c[idx_c]))
-            and (upper_wick / candle_rng >= 0.25 or raw_c < raw_o)
+
+        wick_ratio_min = max(0.01, min(0.90, safe_float(SETTINGS.get("blue_red_wick_ratio_min"), 0.12)))
+        req_t3_or_rev = bool(SETTINGS.get("blue_red_require_t3_or_rev", False))
+        sell_blue_red_enabled = bool(SETTINGS.get("sell_on_blue_red_outline_candle", True))
+        sell_live_blue_red_enabled = bool(SETTINGS.get("sell_on_live_blue_red_outline", True))
+
+        closed_triggered, closed_visual_outline = evaluate_blue_red_outline_signal(
+            ha_o_val=o_closed,
+            ha_c_val=c_closed,
+            raw_o_val=raw_o,
+            raw_h_val=raw_h,
+            raw_l_val=raw_l,
+            raw_c_val=raw_c,
+            t3_fast_curr=t3_fast_c[idx_c],
+            t3_fast_prev=(t3_fast_c[idx_c - 1] if idx_c >= 1 else None),
+            t3_slow_curr=t3_slow_c[idx_c],
+            wick_ratio_min=wick_ratio_min,
+            require_t3_or_rev=req_t3_or_rev,
         )
-        blue_red_outline_exit = bool(SETTINGS.get("sell_on_blue_red_outline_candle", True)) and has_red_outline_and_wick
+
+        live_triggered, live_visual_outline = evaluate_blue_red_outline_signal(
+            ha_o_val=o_live,
+            ha_c_val=c_live,
+            raw_o_val=safe_float(live_bar[1]),
+            raw_h_val=safe_float(live_bar[2]),
+            raw_l_val=safe_float(live_bar[3]),
+            raw_c_val=safe_float(live_bar[4]),
+            t3_fast_curr=t3_fast_all[idx_l],
+            t3_fast_prev=(t3_fast_all[idx_l - 1] if idx_l >= 1 else None),
+            t3_slow_curr=t3_slow_all[idx_l],
+            wick_ratio_min=wick_ratio_min,
+            require_t3_or_rev=req_t3_or_rev,
+        )
+
+        blue_red_outline_exit = sell_blue_red_enabled and (
+            closed_triggered or (sell_live_blue_red_enabled and live_triggered)
+        )
+        has_red_outline_any = closed_visual_outline or live_visual_outline
 
         is_in_trade = coin_key in ACTIVE_TRADES
         final_buy = False
@@ -1375,6 +1458,8 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             ha_lbl = "CERVENA HA"
         elif is_yellow_ha_live:
             ha_lbl = "ZLTA + MODRY LEM"
+        elif is_blue_ha_live and has_red_outline_any:
+            ha_lbl = "MODRA + CERV. LEM"
         elif is_blue_ha_live:
             ha_lbl = "MODRA HA"
         else:
@@ -1417,10 +1502,11 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             "live_bar_ts": live_bar_ts,
         }
 
+        sell_stage_lbl = "LIVE" if (live_triggered and sell_live_blue_red_enabled) else "UZAVRETA"
         return {
             "buy": False if exit_only_for_active else final_buy,
             "sell": blue_red_outline_exit,
-            "sell_reason": f"Modra sviecka s cervenym ohranicenim/knotom ({symbol})" if blue_red_outline_exit else "",
+            "sell_reason": f"Modra sviecka s cervenym okrajom/knotom [{sell_stage_lbl}] ({symbol})" if blue_red_outline_exit else "",
             "fib_buy": fib_buy,
             "fib_tp": fib_tp,
             "last_closed_price": safe_float(closed[idx_c][4], c_live),
@@ -1436,7 +1522,7 @@ async def evaluate_bjorgum_fib_strategy(symbol: str, bar_tf: str = "15m", exit_o
     return await asyncio.to_thread(evaluate_bjorgum_fib_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
-async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, fib_tp: float | None = None, signal_close_price: float = 0.0, live_bar_ts: str = ""):
+async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, fib_tp: float | None = None, signal_close_price: float = 0.0, live_bar_ts: str = ""): 
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_BUY_PRICE_BY_COIN
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1787,7 +1873,7 @@ async def positions_exit_monitor_loop():
 
                 sig = await evaluate_bjorgum_fib_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                 if sig.get("sell", False):
-                    await close_trade_position(coin, sig.get("sell_reason") or "Modra sviecka s cervenym ohranicenim/knotom")
+                    await close_trade_position(coin, sig.get("sell_reason") or "Modra sviecka s cervenym okrajom/knotom")
                     continue
 
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
@@ -2041,6 +2127,9 @@ async def update_strategy_settings(request: Request):
         SETTINGS["allow_live_yellow_buy"] = bool(p.get("allow_live_yellow_buy", SETTINGS["allow_live_yellow_buy"]))
         SETTINGS["require_t3_fast_flip_blue"] = bool(p.get("require_t3_fast_flip_blue", SETTINGS["require_t3_fast_flip_blue"]))
         SETTINGS["sell_on_blue_red_outline_candle"] = bool(p.get("sell_on_blue_red_outline_candle", SETTINGS["sell_on_blue_red_outline_candle"]))
+        SETTINGS["sell_on_live_blue_red_outline"] = bool(p.get("sell_on_live_blue_red_outline", SETTINGS["sell_on_live_blue_red_outline"]))
+        SETTINGS["blue_red_wick_ratio_min"] = max(0.01, min(0.90, float(p.get("blue_red_wick_ratio_min", SETTINGS["blue_red_wick_ratio_min"]))))
+        SETTINGS["blue_red_require_t3_or_rev"] = bool(p.get("blue_red_require_t3_or_rev", SETTINGS["blue_red_require_t3_or_rev"]))
 
         SETTINGS["fib_pivot_len"] = max(1, min(10, int(p.get("fib_pivot_len", SETTINGS["fib_pivot_len"]))))
         SETTINGS["show_1272"] = bool(p.get("show_1272", SETTINGS["show_1272"]))
@@ -2185,7 +2274,6 @@ async def sell_now():
         sold.append(symbol)
     return JSONResponse({"status": "success", "sold": sold})
 
-
 HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <html lang="sk">
 <head>
@@ -2251,14 +2339,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .control-ribbon { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
         .ribbon-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
         .ribbon-label { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); margin-right: 4px; font-family: var(--font-mono); }
-
         .status-bar { padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.72rem; }
         .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
         .stat-card { padding: 13px 16px; }
         .stat-label { font-size: 0.64rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; }
         .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
         .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
-
         .settings-panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
         .settings-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
         .settings-group { background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -2267,7 +2353,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; width: 76px; text-align: right; }
         .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
         .settings-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 11px; }
-
         .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
         .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
         .table-scroll { max-height: 260px; overflow-y: auto; }
@@ -2390,8 +2475,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">3. Predaj: Modra + Cerv. obrys &amp; Ochrany</div>
-                        <div class="setting-row"><label for="s-sell-blue-red">Predaj pri modrej + cerv. obrys/knot</label><input type="checkbox" id="s-sell-blue-red" class="setting-checkbox" {% if SETTINGS.sell_on_blue_red_outline_candle %}checked{% endif %}></div>
+                        <div class="settings-group-title">3. Predaj: Modra + Cerv. okraj &amp; Ochrany</div>
+                        <div class="setting-row"><label for="s-sell-blue-red">Predaj pri modrej + cerv. okraj/knot</label><input type="checkbox" id="s-sell-blue-red" class="setting-checkbox" {% if SETTINGS.sell_on_blue_red_outline_candle %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-sell-live-br">Predaj aj na zivej sviecke</label><input type="checkbox" id="s-sell-live-br" class="setting-checkbox" {% if SETTINGS.sell_on_live_blue_red_outline %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-br-wick">Min. pomer knôtu / okraja</label><input type="number" id="s-br-wick" class="setting-input" step="0.01" value="{{ SETTINGS.blue_red_wick_ratio_min }}"></div>
+                        <div class="setting-row"><label for="s-br-strict">Vyzadovat T3/obrat pri predaji</label><input type="checkbox" id="s-br-strict" class="setting-checkbox" {% if SETTINGS.blue_red_require_t3_or_rev %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-use-ttp">Trailing TP zapnuty</label><input type="checkbox" id="s-use-ttp" class="setting-checkbox" {% if SETTINGS.use_trailing_tp %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-ttp-cb">TTP callback (%)</label><input type="number" id="s-ttp-cb" class="setting-input" step="0.05" value="{{ SETTINGS.ttp_callback_pct }}"></div>
                         <div class="setting-row"><label for="s-use-ts">Trailing Stop zapnuty</label><input type="checkbox" id="s-use-ts" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}></div>
@@ -2612,6 +2700,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 require_next_buy_above_fib: document.getElementById("s-next-above-fib").checked,
                 lock_at_fib_1272: document.getElementById("s-lock-1272").checked,
                 sell_on_blue_red_outline_candle: document.getElementById("s-sell-blue-red").checked,
+                sell_on_live_blue_red_outline: document.getElementById("s-sell-live-br").checked,
+                blue_red_wick_ratio_min: parseFloat(document.getElementById("s-br-wick").value),
+                blue_red_require_t3_or_rev: document.getElementById("s-br-strict").checked,
                 use_trailing_tp: document.getElementById("s-use-ttp").checked,
                 ttp_callback_pct: parseFloat(document.getElementById("s-ttp-cb").value),
                 use_trailing: document.getElementById("s-use-ts").checked,
