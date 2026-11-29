@@ -80,7 +80,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + Fib 0.786 / 1.272 TTP)..."
+CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + Fib 0.786 + TP/TTP + Shadow + AI Top Gainer)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 LAST_SIDEWAYS_ALERT_TS = 0.0
@@ -101,6 +101,17 @@ INITIAL_TOP_SYMBOLS = [
 TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS]
 
 ACTIVE_TRADES: dict[str, dict] = {}
+SHADOW_TRADES: dict[str, dict] = {}
+SHADOW_STATS: dict = {
+    "total_trades": 0,
+    "wins": 0,
+    "losses": 0,
+    "total_pnl": 0.0,
+    "history": [],
+}
+TOP_GAINERS_AI: list[dict] = []
+AI_BEST_GAIN_TOKEN: dict | None = None
+
 LAST_TRADE_TIME: dict[str, float] = {}
 LAST_BUY_PRICE_BY_COIN: dict[str, float] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
@@ -116,18 +127,27 @@ SETTINGS = {
     "compounding_enabled": False,
     "use_btc_filter": False,
     "reentry_cooldown_sec": 120,
+    # Shadow (imaginarny) rezim & AI Top Gainer scanner
+    "shadow_enabled": True,
+    "ai_auto_focus_best_gainer": False,
+    "ai_min_safety_score": 55.0,
+    "top_gainer_limit": 12,
     # Bjorgum indikatory (Tilson T3 + Heikin-Ashi)
     "t3_fast_len": 5,
     "t3_slow_len": 8,
     "t3_alpha": 0.7,
     "forbid_red_ha_buy": True,
     "require_yellow_ha_buy": True,
+    "require_yellow_blue_border": True,
     "require_t3_fast_flip_blue": True,
     "sell_on_blue_red_outline_candle": True,
-    # Fibonacci indikatory (Pivot + 0.786 nakup + 1.272 lock & TTP)
+    # Fibonacci & TP nastavenia (jediny mozny nakup na pretinani 0.786)
     "fib_pivot_len": 2,
     "fib_buy_level": 0.786,
     "fib_tp_level": 1.272,
+    "fib_cross_tolerance_pct": 0.35,
+    "use_fixed_tp": True,
+    "fixed_tp_pct": 2.2,
     "require_fib_buy_cross": True,
     "require_next_buy_above_fib": True,
     "lock_at_fib_1272": True,
@@ -180,7 +200,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
             break
     if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
         cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL"]):
+    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW"]):
         cat = "TRADE"
     elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA", "ZAKAZ"]):
         cat = "FILTER"
@@ -593,6 +613,24 @@ def record_closed_trade(
         save_persistent_data()
 
 
+def record_shadow_closed_trade(symbol: str, pnl_pct: float, pnl_usdc: float, reason: str):
+    SHADOW_STATS["total_trades"] = int(SHADOW_STATS.get("total_trades", 0)) + 1
+    if pnl_usdc >= 0:
+        SHADOW_STATS["wins"] = int(SHADOW_STATS.get("wins", 0)) + 1
+    else:
+        SHADOW_STATS["losses"] = int(SHADOW_STATS.get("losses", 0)) + 1
+    SHADOW_STATS["total_pnl"] = round(safe_float(SHADOW_STATS.get("total_pnl"), 0.0) + pnl_usdc, 2)
+    SHADOW_STATS.setdefault("history", []).insert(0, {
+        "time": get_sk_time_str(),
+        "symbol": symbol,
+        "pnl_pct": round(pnl_pct, 2),
+        "pnl_usdc": round(pnl_usdc, 2),
+        "reason": reason,
+    })
+    if len(SHADOW_STATS["history"]) > 100:
+        SHADOW_STATS["history"] = SHADOW_STATS["history"][:100]
+
+
 def calculate_stats() -> dict:
     total = len(CLOSED_TRADES_HISTORY)
     wins = sum(1 for t in CLOSED_TRADES_HISTORY if safe_float(t.get("pnl_usdc")) > 0)
@@ -619,6 +657,8 @@ def save_persistent_data():
         payload = {
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
+            "shadow_trades": SHADOW_TRADES,
+            "shadow_stats": SHADOW_STATS,
             "last_buy_prices": LAST_BUY_PRICE_BY_COIN,
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
@@ -634,7 +674,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_BUY_PRICE_BY_COIN, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, SHADOW_TRADES, SHADOW_STATS, LAST_BUY_PRICE_BY_COIN, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -651,6 +691,13 @@ def load_persistent_data():
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
             ACTIVE_TRADES.update(saved_active)
+        saved_shadow = payload.get("shadow_trades")
+        if isinstance(saved_shadow, dict):
+            SHADOW_TRADES.clear()
+            SHADOW_TRADES.update(saved_shadow)
+        saved_sh_stats = payload.get("shadow_stats")
+        if isinstance(saved_sh_stats, dict):
+            SHADOW_STATS.update(saved_sh_stats)
         saved_last_buy = payload.get("last_buy_prices")
         if isinstance(saved_last_buy, dict):
             LAST_BUY_PRICE_BY_COIN.clear()
@@ -723,14 +770,13 @@ def compute_heikin_ashi_series(closed_candles: list) -> tuple[list[float], list[
     return ha_o, ha_h, ha_l, ha_c
 
 
-def compute_pivot_fib_levels(ha_highs: list[float], ha_lows: list[float], pivot_len: int, buy_level: float = 0.786, tp_level: float = 1.272) -> tuple[float | None, float | None, float | None, float | None]:
-    """
-    Vracia (last_high, last_low, fib_buy_price, fib_tp_price).
-    V pine indikatore je retracement uroven r pocitana ako:
-      last_high - (last_high - last_low) * r   (napr. r = 0.786)
-    a TP extenzia 1.272 ako:
-      last_high + (last_high - last_low) * (tp_level - 1.0)  (pre 1.272 je +0.272 * range)
-    """
+def compute_pivot_fib_levels(
+    ha_highs: list[float],
+    ha_lows: list[float],
+    pivot_len: int,
+    buy_level: float = 0.786,
+    tp_level: float = 1.272,
+) -> tuple[float | None, float | None, float | None, float | None]:
     p_len = max(1, min(10, int(pivot_len)))
     n = len(ha_highs)
     last_high = None
@@ -853,19 +899,125 @@ async def update_top_liquid_symbols():
     await asyncio.to_thread(update_top_liquid_symbols_sync)
 
 
+def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> tuple[list[dict], dict | None]:
+    """
+    Skenuje OKX Spot Top Gainers (USDC aj USDT spot pary s dostatocnou likviditou)
+    a cez AI skoring vyhodnoti najlepsi a najistejsi token.
+    """
+    global TOP_GAINERS_AI, AI_BEST_GAIN_TOKEN
+    try:
+        res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
+        if res.get("code") != "0" or not res.get("data"):
+            return TOP_GAINERS_AI, AI_BEST_GAIN_TOKEN
+
+        rows = []
+        for t in res["data"]:
+            inst = str(t.get("instId") or "")
+            if inst in EXCLUDED_SYMBOLS:
+                continue
+            if not (inst.endswith("-USDC") or inst.endswith("-USDT")):
+                continue
+            last_p = safe_float(t.get("last"), 0.0)
+            open_24h = safe_float(t.get("open24h"), 0.0)
+            high_24h = safe_float(t.get("high24h"), last_p)
+            low_24h = safe_float(t.get("low24h"), last_p)
+            vol_quote = safe_float(t.get("volCcy24h"), 0.0)
+            if last_p <= 0 or open_24h <= 0 or vol_quote < 1_000_000.0:
+                continue
+            chg_pct = ((last_p - open_24h) / open_24h) * 100.0
+            rows.append({
+                "symbol": inst,
+                "last": last_p,
+                "open24h": open_24h,
+                "high24h": high_24h,
+                "low24h": low_24h,
+                "chg_24h_pct": chg_pct,
+                "vol_24h": vol_quote,
+            })
+
+        limit_n = max(3, min(25, int(SETTINGS.get("top_gainer_limit", 12))))
+        top_gainers_raw = sorted(rows, key=lambda x: x["chg_24h_pct"], reverse=True)[:limit_n]
+
+        scored: list[dict] = []
+        for idx_rank, item in enumerate(top_gainers_raw, start=1):
+            chg = item["chg_24h_pct"]
+            vol = item["vol_24h"]
+            last_p = item["last"]
+            hi_24 = item["high24h"]
+            lo_24 = item["low24h"]
+
+            liq_score = max(0.0, min(30.0, (math.log10(max(vol, 1.0)) - 5.8) * 11.0))
+            if 5.0 <= chg <= 25.0:
+                mom_score = 25.0
+            elif 25.0 < chg <= 45.0:
+                mom_score = 17.0
+            elif chg > 45.0:
+                mom_score = 8.0
+            else:
+                mom_score = max(3.0, chg * 4.0)
+
+            span = max(hi_24 - lo_24, 1e-9)
+            pos_range = (last_p - lo_24) / span
+            if 0.55 <= pos_range <= 0.88:
+                range_score = 20.0
+            elif 0.35 <= pos_range < 0.55 or 0.88 < pos_range <= 0.96:
+                range_score = 13.0
+            else:
+                range_score = 7.0
+
+            tech_score = 12.0
+            note = "Likvidny gainer"
+            c_key = item["symbol"].split("-")[0]
+            if c_key in MARKET_SCANNER_CACHE:
+                sc = MARKET_SCANNER_CACHE[c_key]
+                if sc.get("signal") == "BUY":
+                    tech_score = 25.0
+                    note = "EXAKTNY VSTUP: 0.786 + zlta/modry lem + T3 modra"
+                elif sc.get("ha_state") == "ZLTA (REV)":
+                    tech_score = 20.0
+                    note = "Zlta obratova HA sviecka"
+                elif sc.get("ha_state") == "MODRA":
+                    tech_score = 16.0
+                    note = "Modry trend"
+
+            ai_score = round(min(99.0, max(1.0, liq_score + mom_score + range_score + tech_score)), 1)
+            overheat = max(0.0, (chg - 25.0) * 0.85)
+            safety_score = round(min(99.0, max(10.0, liq_score * 2.0 + range_score * 1.4 + tech_score * 0.8 - overheat)), 1)
+
+            scored.append({
+                "rank": idx_rank,
+                "symbol": item["symbol"],
+                "last": last_p,
+                "chg_24h_pct": round(chg, 2),
+                "vol_24h": round(vol, 0),
+                "ai_score": ai_score,
+                "safety_score": safety_score,
+                "note": note,
+            })
+
+        ranked_ai = sorted(scored, key=lambda x: (x["ai_score"] * 0.55 + x["safety_score"] * 0.45), reverse=True)
+        best = ranked_ai[0] if ranked_ai else None
+        TOP_GAINERS_AI = scored
+        AI_BEST_GAIN_TOKEN = best
+        return scored, best
+    except Exception as e:
+        log_event(f"Chyba pri AI skene Top Gainers: {e}")
+        return TOP_GAINERS_AI, AI_BEST_GAIN_TOKEN
+
+
+async def scan_top_gainers_ai(bar_tf: str = "15m") -> tuple[list[dict], dict | None]:
+    return await asyncio.to_thread(scan_top_gainers_ai_sync, bar_tf)
+
+
 def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     """
-    Vyhodnoti novu strategiu Bjorgum + Fibonacci:
-    NAKUP:
-      1. T3 Fast zmeni farbu z cervenej na modru (t3_fast[i] > t3_fast[i-1] a t3_fast[i-1] <= t3_fast[i-2])
-      2. HA sviecka sa zmeni na zltu (bullish reversal: ha_c > t3_slow a t3_fast <= t3_slow, alebo prechod do zltej)
-      3. Pretina / dotkne sa hladiny Fib 0.786 (fib_buy) zospodu/prierazom
-      + Absolútny zakaz nakupu na cervenej HA sviecke (ha_c < ha_o)
-      + Dalsi nakup len nad hladinou Fib (ak uz bol predosly nakup, aktualna cena musi byt nad fib_buy)
-      + Ochrana proti nakupu na vrchole (anti-top)
-    PREDAJ:
-      - Dotyk / prekonanie hladiny Fib 1.272 (fib_tp) aktivuje Trailing TP a uzamkne uroven fib_tp (alebo vyssie maximum s callbackom)
-      - Alebo obrat na modru sviecku s cervenym ohranicenim a cervenym knotom (ha_c >= ha_o a medvedia reverzia/knôt)
+    Jediny mozny nakup:
+      - ZLTA sviecka ohranicena MODROU linkou (modry knot / modry lem / prechod na zltu)
+      - pri PRETINANI hladiny 0.786 (ziadne nakupy vysoko nad hladinou 0.786)
+      - a zaroven sa T3 Fast meni z CERVENEJ linky na MODRU.
+    Predaj:
+      - Nastaveny TP (Take Profit %), Fib 1.272 lock + Trailing TP, SL / BE / Trailing Stop,
+        alebo modra sviecka s cervenym ohranicenim a cervenym knotom.
     """
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
@@ -910,7 +1062,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         is_red_ha = c_now < o_now
         is_blue_ha = c_now >= o_now
 
-        # Zmena T3 Fast z cervenej (klesajucej) na modru (rastucu)
+        # T3 Fast zmena z cervenej na modru
         t3_fast_blue_now = (idx >= 1) and (t3_fast[idx] > t3_fast[idx - 1])
         t3_fast_red_prev = (idx >= 2) and (t3_fast[idx - 1] <= t3_fast[idx - 2])
         if bool(SETTINGS.get("require_t3_fast_flip_blue", True)):
@@ -918,7 +1070,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         else:
             t3_fast_cond = t3_fast_blue_now
 
-        # Zmena HA sviecky na zltu (bullish reversal podla Bjorgum logiky)
+        # Zlta sviecka + modre ohranicenie (modry knot / modry lem)
         is_yellow_ha_now = (c_now > t3_slow[idx]) and (t3_fast[idx] <= t3_slow[idx])
         was_yellow_ha_prev = (idx >= 1) and (ha_c[idx - 1] > t3_slow[idx - 1]) and (t3_fast[idx - 1] <= t3_slow[idx - 1])
         if bool(SETTINGS.get("require_yellow_ha_buy", True)):
@@ -926,31 +1078,48 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         else:
             yellow_ha_cond = is_yellow_ha_now or is_blue_ha
 
-        # Dotyk / pretinanie hladiny Fib 0.786
-        fib_cross_cond = True
-        if fib_buy is not None:
+        ha_rng = max(1e-9, h_now - l_now)
+        lower_wick = max(0.0, min(o_now, c_now) - l_now)
+        upper_wick = max(0.0, h_now - max(o_now, c_now))
+        has_blue_border = (
+            (lower_wick / ha_rng >= 0.14)
+            or (upper_wick / ha_rng >= 0.14)
+            or (t3_fast_blue_now and abs(l_now - t3_fast[idx]) / max(c_now, 1e-9) <= 0.0045)
+        )
+        if bool(SETTINGS.get("require_yellow_blue_border", True)):
+            yellow_ha_cond = yellow_ha_cond and has_blue_border
+
+        # Pretinanie hladiny 0.786 (nie vysoko nad hladinou)
+        tol_pct = max(0.05, safe_float(SETTINGS.get("fib_cross_tolerance_pct"), 0.35)) / 100.0
+        fib_cross_cond = False
+        not_too_high_above_fib = True
+        if fib_buy is not None and fib_buy > 0:
+            tol_abs = fib_buy * tol_pct
+            prev_low = ha_l[idx - 1] if idx >= 1 else l_now
+            prev_cl = ha_c[idx - 1] if idx >= 1 else c_now
+            touched_or_crossed = (
+                (l_now <= fib_buy + tol_abs and h_now >= fib_buy - tol_abs)
+                or (prev_cl <= fib_buy + tol_abs and c_now >= fib_buy - tol_abs)
+                or (prev_low <= fib_buy + tol_abs and c_now >= fib_buy - tol_abs)
+            )
             if bool(SETTINGS.get("require_fib_buy_cross", True)):
-                prev_low = ha_l[idx - 1] if idx >= 1 else l_now
-                prev_cl = ha_c[idx - 1] if idx >= 1 else c_now
-                touched_or_crossed = (l_now <= fib_buy <= h_now) or (prev_cl < fib_buy <= c_now) or (prev_low < fib_buy and c_now >= fib_buy)
                 fib_cross_cond = touched_or_crossed
             else:
-                fib_cross_cond = c_now >= fib_buy
-        else:
-            fib_cross_cond = False
+                fib_cross_cond = c_now >= fib_buy - tol_abs
+            not_too_high_above_fib = c_now <= fib_buy * (1.0 + tol_pct * 1.25)
 
-        # Modra sviecka s cervenym ohranicenim a cervenym knotom (predajny signal pri obrate)
+        # Modra sviecka s cervenym ohranicenim a cervenym knotom (predajny signal)
         raw_h = safe_float(closed[idx][2])
         raw_l = safe_float(closed[idx][3])
         raw_o = safe_float(closed[idx][1])
         raw_c = safe_float(closed[idx][4])
         body_top = max(raw_o, raw_c)
-        upper_wick = max(0.0, raw_h - body_top)
+        raw_upper_wick = max(0.0, raw_h - body_top)
         candle_rng = max(1e-9, raw_h - raw_l)
         has_red_outline_and_wick = (
             is_blue_ha
             and ((t3_fast[idx] < t3_fast[idx - 1] if idx >= 1 else False) or (c_now < t3_slow[idx] and t3_fast[idx] >= t3_slow[idx]))
-            and (upper_wick / candle_rng >= 0.25 or raw_c < raw_o)
+            and (raw_upper_wick / candle_rng >= 0.25 or raw_c < raw_o)
         )
         blue_red_outline_exit = bool(SETTINGS.get("sell_on_blue_red_outline_candle", True)) and has_red_outline_and_wick
 
@@ -961,7 +1130,9 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         if not is_in_trade:
             raw_setup = t3_fast_cond and yellow_ha_cond and fib_cross_cond
             if raw_setup:
-                if bool(SETTINGS.get("forbid_red_ha_buy", True)) and is_red_ha:
+                if not not_too_high_above_fib:
+                    block_reason = f"Zakaz nakupu nad hladinou Fib {fib_buy_lvl} (cena prilis vysoko nad 0.786)"
+                elif bool(SETTINGS.get("forbid_red_ha_buy", True)) and is_red_ha:
                     block_reason = "Absolutny zakaz nakupu na cervenej HA sviecke"
                 elif bool(SETTINGS.get("require_next_buy_above_fib", True)) and coin_key in LAST_BUY_PRICE_BY_COIN and fib_buy is not None:
                     if c_now <= fib_buy:
@@ -969,7 +1140,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
                 if not block_reason and bool(SETTINGS.get("use_anti_top", True)):
                     pump_pct = ((raw_c - raw_o) / raw_o * 100.0) if raw_o > 0 else 0.0
                     t3_dist_pct = ((c_now - t3_fast[idx]) / t3_fast[idx] * 100.0) if t3_fast[idx] > 0 else 0.0
-                    wick_ratio = upper_wick / candle_rng
+                    wick_ratio = raw_upper_wick / candle_rng
                     max_pump = safe_float(SETTINGS.get("max_candle_pump_pct"), 0.9)
                     max_dist = safe_float(SETTINGS.get("max_t3_dist_pct"), 0.7)
                     max_wick = safe_float(SETTINGS.get("max_upper_wick_ratio"), 0.45)
@@ -986,20 +1157,20 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
                 if is_red_ha and bool(SETTINGS.get("forbid_red_ha_buy", True)) and (t3_fast_cond or fib_cross_cond):
                     block_reason = "Zakaz nakupu: cervena HA sviecka"
 
-        ha_lbl = "ZLTA (REV)" if is_yellow_ha_now else ("MODRA" if is_blue_ha else "CERVENA")
+        ha_lbl = ("ZLTA+MODRY LEM" if (is_yellow_ha_now and has_blue_border) else ("ZLTA (REV)" if is_yellow_ha_now else ("MODRA" if is_blue_ha else "CERVENA")))
         t_ref = ACTIVE_TRADES.get(coin_key)
         trade_status_txt = f"{safe_float(t_ref.get('entry_price')):.4f}" if t_ref else "---"
         tp1272_txt = "UZAMKNUTE/TTP" if (t_ref and t_ref.get("fib_1272_locked")) else (f"{fib_tp:.4f}" if fib_tp else "--")
         sell_sig_txt = "MODRA+CERV.KNOT" if has_red_outline_and_wick else "CAKA"
 
         if final_buy and not is_in_trade:
-            exec_sig = "NAKUPIT (T3+HA+FIB0.786)"
+            exec_sig = "NAKUPIT (0.786 + ZLTA/MODRY LEM + T3)"
         elif block_reason and not is_in_trade:
             exec_sig = f"BLOK ({block_reason})"
         elif blue_red_outline_exit and is_in_trade:
             exec_sig = "PREDAT (MODRA+CERV.OBRYS)"
         elif is_in_trade:
-            exec_sig = "DRZAT / TTP"
+            exec_sig = "DRZAT / TP / TTP"
         else:
             exec_sig = "CAKAJ"
 
@@ -1034,6 +1205,76 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
 
 async def evaluate_bjorgum_fib_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     return await asyncio.to_thread(evaluate_bjorgum_fib_strategy_sync, symbol, bar_tf, exit_only_for_active)
+
+
+def _open_shadow_position(okx_symbol: str, price: float, budget_usdc: float, fib_buy: float | None, fib_tp: float | None):
+    coin_name = okx_symbol.split("-")[0]
+    if coin_name in SHADOW_TRADES or price <= 0 or budget_usdc <= 0:
+        return
+    tp_pct = max(0.1, safe_float(SETTINGS.get("fixed_tp_pct"), 2.2))
+    sl_pct = max(0.1, safe_float(SETTINGS.get("fixed_sl_pct"), 1.5))
+    SHADOW_TRADES[coin_name] = {
+        "market_pair": okx_symbol,
+        "entry_price": price,
+        "current_price": price,
+        "highest_price": price,
+        "tp_price": price * (1.0 + tp_pct / 100.0),
+        "sl_price": price * (1.0 - sl_pct / 100.0),
+        "fib_buy_level": fib_buy,
+        "fib_tp_level": fib_tp,
+        "invested_usdc": budget_usdc,
+        "amount": budget_usdc / price,
+        "live_pnl_pct": 0.0,
+        "live_pnl_usdc": 0.0,
+        "opened_at": get_sk_time_str(),
+    }
+    log_event(f"[SHADOW BUY] {okx_symbol} @ {price:.4f} | TP: +{tp_pct:.2f}% ({price * (1.0 + tp_pct / 100.0):.4f})")
+
+
+async def _monitor_shadow_positions():
+    if not bool(SETTINGS.get("shadow_enabled", True)) or not SHADOW_TRADES:
+        return
+    use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
+    tp_pct = max(0.1, safe_float(SETTINGS.get("fixed_tp_pct"), 2.2))
+    use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
+    sl_pct = max(0.1, safe_float(SETTINGS.get("fixed_sl_pct"), 1.5))
+    use_ts = bool(SETTINGS.get("use_trailing", True))
+    ts_pct = max(0.1, safe_float(SETTINGS.get("trail_pct"), 1.5))
+
+    for coin in list(SHADOW_TRADES.keys()):
+        if coin not in SHADOW_TRADES:
+            continue
+        sh = SHADOW_TRADES[coin]
+        sym = sh["market_pair"]
+        t_res = await okx_public_request(f"/api/v5/market/ticker?instId={sym}")
+        curr_p = safe_float(t_res["data"][0]["last"]) if t_res.get("code") == "0" and t_res.get("data") else safe_float(sh.get("current_price"), sh["entry_price"])
+        if curr_p <= 0:
+            continue
+        entry_p = safe_float(sh["entry_price"], curr_p)
+        hi_p = max(safe_float(sh.get("highest_price"), entry_p), curr_p)
+        sh["current_price"] = curr_p
+        sh["highest_price"] = hi_p
+        sh["tp_price"] = entry_p * (1.0 + tp_pct / 100.0)
+        sh["sl_price"] = entry_p * (1.0 - sl_pct / 100.0)
+
+        pnl_pct = ((curr_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+        inv = safe_float(sh.get("invested_usdc"), 100.0)
+        pnl_usdc = inv * (pnl_pct / 100.0)
+        sh["live_pnl_pct"] = round(pnl_pct, 2)
+        sh["live_pnl_usdc"] = round(pnl_usdc, 2)
+
+        exit_reason = ""
+        if use_fixed_tp and pnl_pct >= tp_pct:
+            exit_reason = f"Shadow TP (+{pnl_pct:.2f}%)"
+        elif use_fixed_sl and pnl_pct <= -sl_pct:
+            exit_reason = f"Shadow SL ({pnl_pct:.2f}%)"
+        elif use_ts and hi_p > entry_p and curr_p <= hi_p * (1.0 - ts_pct / 100.0):
+            exit_reason = f"Shadow Trailing Stop (-{ts_pct}%)"
+
+        if exit_reason:
+            record_shadow_closed_trade(sym, pnl_pct, pnl_usdc, exit_reason)
+            del SHADOW_TRADES[coin]
+            log_event(f"[SHADOW SELL] {sym} @ {curr_p:.4f} | PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $) | {exit_reason}")
 
 
 async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, fib_tp: float | None = None, signal_close_price: float = 0.0):
@@ -1072,6 +1313,9 @@ async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, 
         current_price = safe_float(ticker_res["data"][0]["last"])
         if current_price <= 0:
             return
+
+        if bool(SETTINGS.get("shadow_enabled", True)):
+            _open_shadow_position(okx_symbol, current_price, min(safe_budget, 250.0), fib_buy, fib_tp)
 
         if bool(SETTINGS.get("forbid_red_ha_buy", True)):
             chk = await evaluate_bjorgum_fib_strategy(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower())
@@ -1123,12 +1367,18 @@ async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, 
         use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
         fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
         fixed_sl_price = (current_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
+        use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
+        fixed_tp_pct = safe_float(SETTINGS.get("fixed_tp_pct"), 2.2)
+        fixed_tp_price = current_price * (1.0 + (fixed_tp_pct / 100.0))
         fib_tp_val = safe_float(fib_tp, 0.0) if (fib_tp and safe_float(fib_tp, 0.0) > current_price) else None
 
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
             "current_price": current_price,
             "highest_price": current_price,
+            "use_fixed_tp": use_fixed_tp,
+            "fixed_tp_pct": fixed_tp_pct,
+            "fixed_tp_price": fixed_tp_price,
             "use_fixed_sl": use_fixed_sl,
             "fixed_sl_price": fixed_sl_price,
             "fixed_sl_pct": fixed_sl_pct,
@@ -1158,19 +1408,19 @@ async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, 
         LAST_BUY_PRICE_BY_COIN[coin_name] = current_price
         save_persistent_data()
 
-        tp_info = f" | Fib 1.272 TTP: {fib_tp_val:.4f}" if fib_tp_val else ""
+        tp_info = f" | TP: +{fixed_tp_pct:.2f}% ({fixed_tp_price:.4f})" if use_fixed_tp else ""
         sl_info = f" | SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [Bjorgum+Fib0.786] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [0.786 + ZLTA/MODRY LEM + T3] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{tp_info}{sl_info}",
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [Bjorgum + Fib 0.786 · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>NAKUP [0.786 + ZLTA/MODRY LEM + T3 · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
-            + (f"\n<b>Fib 1.272 Lock/TTP:</b> {fib_tp_val:.4f}" if fib_tp_val else "")
+            + (f"\n<b>TP:</b> +{fixed_tp_pct:.2f}% ({fixed_tp_price:.4f})" if use_fixed_tp else "")
             + (f"\n<b>Fixny SL:</b> -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else "")
         )
 
@@ -1278,17 +1528,20 @@ async def close_trade_position(coin: str, reason: str):
 
 async def positions_exit_monitor_loop():
     """
-    Monitoruje otvorene pozicie:
-      1. Dotyk / prekonanie Fib 1.272 -> uzamkne cenu aspon na Fib 1.272 a aktivuje Trailing TP (sleduje rast, napr. +3%)
+    Monitoruje otvorene pozicie a Shadow pozicie:
+      0. Nastaveny Take Profit (TP %)
+      1. Dotyk / prekonanie Fib 1.272 -> uzamkne cenu a aktivuje Trailing TP
       2. Fixny SL, Break-Even (BE), Trailing Stop (TS)
       3. Predaj pri modrej sviecke s cervenym ohranicenim a cervenym knotom
     """
     global ACTIVE_TRADES, CURRENT_STAGE
     await asyncio.sleep(3)
     while True:
+        await _monitor_shadow_positions()
+
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny (Bjorgum + Fib 0.786/1.272 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
+                CURRENT_STAGE = f"STAV: Bot aktivny (0.786 + ZLTA/MODRY LEM + T3 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1296,6 +1549,8 @@ async def positions_exit_monitor_loop():
 
         try:
             tf_str = CURRENT_TIMEFRAME.lower()
+            use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
+            fixed_tp_pct = safe_float(SETTINGS.get("fixed_tp_pct"), 2.2)
             use_be = bool(SETTINGS.get("use_breakeven", True))
             be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 1.2)
             use_ts = bool(SETTINGS.get("use_trailing", True))
@@ -1334,6 +1589,9 @@ async def positions_exit_monitor_loop():
                 trade["gross_pnl_usdc"] = gross_pnl_usdc
                 trade["live_pnl_pct"] = pnl_pct
                 trade["live_pnl_usdc"] = pnl_usdc
+                trade["use_fixed_tp"] = use_fixed_tp
+                trade["fixed_tp_pct"] = fixed_tp_pct
+                trade["fixed_tp_price"] = entry_p * (1.0 + (fixed_tp_pct / 100.0))
 
                 use_fixed_sl_now = bool(SETTINGS.get("use_fixed_sl", False))
                 fixed_sl_pct_now = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
@@ -1341,6 +1599,10 @@ async def positions_exit_monitor_loop():
                 trade["use_fixed_sl"] = use_fixed_sl_now
                 trade["fixed_sl_pct"] = fixed_sl_pct_now
                 trade["fixed_sl_price"] = fixed_sl_price_now
+
+                if use_fixed_tp and gross_pnl_pct >= fixed_tp_pct:
+                    await close_trade_position(coin, f"Nastaveny Take Profit TP (+{fixed_tp_pct:.2f}%)")
+                    continue
 
                 fib_tp_lvl_price = safe_float(trade.get("fib_tp_level"), 0.0)
                 if lock_1272 and fib_tp_lvl_price > entry_p and current_price >= fib_tp_lvl_price:
@@ -1399,9 +1661,10 @@ async def positions_exit_monitor_loop():
 
 
 async def autonomous_scanner_loop():
-    global IS_SIDEWAYS_MARKET, MARKET_REGIME, LAST_SIDEWAYS_ALERT_TS
+    global IS_SIDEWAYS_MARKET, MARKET_REGIME, LAST_SIDEWAYS_ALERT_TS, TOP_LIQUID_SYMBOLS
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Bjorgum + Fib 0.786/1.272).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov + AI Top Gainer scanner.")
+    scan_counter = 0
     while True:
         try:
             _prune_old_logs()
@@ -1411,6 +1674,17 @@ async def autonomous_scanner_loop():
             regime_now, sideways_now = await get_market_regime_and_sideways(tf_str)
             MARKET_REGIME = regime_now
             IS_SIDEWAYS_MARKET = sideways_now
+
+            if scan_counter % 3 == 0:
+                _, best_ai = await scan_top_gainers_ai(tf_str)
+                if best_ai and bool(SETTINGS.get("ai_auto_focus_best_gainer", False)):
+                    min_safe = safe_float(SETTINGS.get("ai_min_safety_score"), 55.0)
+                    b_sym = str(best_ai.get("symbol") or "")
+                    if b_sym.endswith("-USDC") and b_sym not in EXCLUDED_SYMBOLS and safe_float(best_ai.get("safety_score"), 0.0) >= min_safe:
+                        if b_sym not in TOP_LIQUID_SYMBOLS:
+                            TOP_LIQUID_SYMBOLS.insert(0, b_sym)
+                            TOP_LIQUID_SYMBOLS[:] = TOP_LIQUID_SYMBOLS[:20]
+            scan_counter += 1
 
             can_buy_now = IS_BOT_ACTIVE and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
 
@@ -1463,17 +1737,18 @@ async def lifespan(app: FastAPI):
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
+    await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
     regime_now, sideways_now = await get_market_regime_and_sideways(CURRENT_TIMEFRAME.lower())
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum T3 + Fib 0.786/1.272) spusteny | Stav: {STATE_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · 0.786 + ZLTA/MODRY LEM + T3 + TP + Shadow + AI) spusteny | Stav: {STATE_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum + Fib 0.786/1.272) pripraveny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · 0.786 + ZLTA/MODRY LEM + T3) pripraveny!")
     try:
         yield
     finally:
@@ -1586,6 +1861,42 @@ async def api_clear_logs():
     return JSONResponse({"status": "success"})
 
 
+@app.post("/api/clear-trades-history")
+async def api_clear_trades_history():
+    """Vyčistí zaseknuté / staré otvorené obchody, Shadow pozície aj históriu obchodov."""
+    async with trade_lock:
+        cleared_active = len(ACTIVE_TRADES)
+        cleared_shadow = len(SHADOW_TRADES)
+        cleared_hist = len(CLOSED_TRADES_HISTORY)
+
+        ACTIVE_TRADES.clear()
+        SHADOW_TRADES.clear()
+        CLOSED_TRADES_HISTORY.clear()
+        SHADOW_STATS["total_trades"] = 0
+        SHADOW_STATS["wins"] = 0
+        SHADOW_STATS["losses"] = 0
+        SHADOW_STATS["total_pnl"] = 0.0
+        SHADOW_STATS["history"] = []
+        save_persistent_data()
+
+    log_event(
+        f"VYCISTENE: odstranene zaseknute obchody ({cleared_active}), shadow ({cleared_shadow}) a historia obchodov ({cleared_hist}).",
+        persist=True,
+    )
+    return JSONResponse({
+        "status": "success",
+        "cleared_active": cleared_active,
+        "cleared_shadow": cleared_shadow,
+        "cleared_history": cleared_hist,
+    })
+
+
+@app.post("/api/scan-top-gainers")
+async def api_scan_top_gainers():
+    gainers, best = await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
+    return JSONResponse({"status": "success", "top_gainers": gainers, "best_token": best})
+
+
 @app.post("/api/update-strategy-settings")
 async def update_strategy_settings(request: Request):
     global MARKET_SCANNER_CACHE
@@ -1596,15 +1907,23 @@ async def update_strategy_settings(request: Request):
         SETTINGS["t3_alpha"] = max(0.05, min(0.99, float(p.get("t3_alpha", SETTINGS["t3_alpha"]))))
         SETTINGS["forbid_red_ha_buy"] = bool(p.get("forbid_red_ha_buy", SETTINGS["forbid_red_ha_buy"]))
         SETTINGS["require_yellow_ha_buy"] = bool(p.get("require_yellow_ha_buy", SETTINGS["require_yellow_ha_buy"]))
+        SETTINGS["require_yellow_blue_border"] = bool(p.get("require_yellow_blue_border", SETTINGS["require_yellow_blue_border"]))
         SETTINGS["require_t3_fast_flip_blue"] = bool(p.get("require_t3_fast_flip_blue", SETTINGS["require_t3_fast_flip_blue"]))
         SETTINGS["sell_on_blue_red_outline_candle"] = bool(p.get("sell_on_blue_red_outline_candle", SETTINGS["sell_on_blue_red_outline_candle"]))
 
         SETTINGS["fib_pivot_len"] = max(1, min(10, int(p.get("fib_pivot_len", SETTINGS["fib_pivot_len"]))))
         SETTINGS["fib_buy_level"] = max(0.1, min(1.0, float(p.get("fib_buy_level", SETTINGS["fib_buy_level"]))))
         SETTINGS["fib_tp_level"] = max(1.01, min(5.0, float(p.get("fib_tp_level", SETTINGS["fib_tp_level"]))))
+        SETTINGS["fib_cross_tolerance_pct"] = max(0.05, min(5.0, float(p.get("fib_cross_tolerance_pct", SETTINGS["fib_cross_tolerance_pct"]))))
+        SETTINGS["use_fixed_tp"] = bool(p.get("use_fixed_tp", SETTINGS["use_fixed_tp"]))
+        SETTINGS["fixed_tp_pct"] = max(0.1, min(100.0, float(p.get("fixed_tp_pct", SETTINGS["fixed_tp_pct"]))))
         SETTINGS["require_fib_buy_cross"] = bool(p.get("require_fib_buy_cross", SETTINGS["require_fib_buy_cross"]))
         SETTINGS["require_next_buy_above_fib"] = bool(p.get("require_next_buy_above_fib", SETTINGS["require_next_buy_above_fib"]))
         SETTINGS["lock_at_fib_1272"] = bool(p.get("lock_at_fib_1272", SETTINGS["lock_at_fib_1272"]))
+
+        SETTINGS["shadow_enabled"] = bool(p.get("shadow_enabled", SETTINGS["shadow_enabled"]))
+        SETTINGS["ai_auto_focus_best_gainer"] = bool(p.get("ai_auto_focus_best_gainer", SETTINGS["ai_auto_focus_best_gainer"]))
+        SETTINGS["ai_min_safety_score"] = max(10.0, min(99.0, float(p.get("ai_min_safety_score", SETTINGS["ai_min_safety_score"]))))
 
         SETTINGS["use_fixed_sl"] = bool(p.get("use_fixed_sl", SETTINGS["use_fixed_sl"]))
         SETTINGS["fixed_sl_pct"] = max(0.1, min(50.0, float(p.get("fixed_sl_pct", SETTINGS["fixed_sl_pct"]))))
@@ -1626,7 +1945,7 @@ async def update_strategy_settings(request: Request):
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
-        log_event("Nastavenia Bjorgum & Fibonacci aktualizovane.", persist=True)
+        log_event("Nastavenia Bjorgum, Fibonacci, TP, Shadow a AI aktualizovane.", persist=True)
         return JSONResponse({"status": "success", "settings": get_strategy_settings_dict()})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -1673,6 +1992,9 @@ async def manual_buy(coin: str):
             coin_amount = float(formatted_sz)
             actual_spent_usdc = coin_amount * current_price
             entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
+            use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", True))
+            fixed_tp_pct = safe_float(SETTINGS.get("fixed_tp_pct"), 2.2)
+            fixed_tp_price = current_price * (1.0 + (fixed_tp_pct / 100.0))
             use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
             fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
             fixed_sl_price = (current_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
@@ -1681,6 +2003,9 @@ async def manual_buy(coin: str):
                 "entry_price": current_price,
                 "current_price": current_price,
                 "highest_price": current_price,
+                "use_fixed_tp": use_fixed_tp,
+                "fixed_tp_pct": fixed_tp_pct,
+                "fixed_tp_price": fixed_tp_price,
                 "use_fixed_sl": use_fixed_sl,
                 "fixed_sl_price": fixed_sl_price,
                 "fixed_sl_pct": fixed_sl_pct,
@@ -1744,13 +2069,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX BJORGUM + FIBONACCI BOT</title>
+    <title>APEX BJORGUM + FIBONACCI BOT v3</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
             --bg-void: #02040a;
             --bg-panel: rgba(7, 12, 24, 0.88);
-            --bg-elevated: rgba(12, 20, 38, 0.94);
             --bg-input: rgba(4, 8, 17, 0.92);
             --border-subtle: rgba(56, 189, 248, 0.16);
             --border-strong: rgba(56, 189, 248, 0.36);
@@ -1761,7 +2085,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             --accent-emerald: #10b981;
             --accent-emerald-dim: rgba(16, 185, 129, 0.14);
             --accent-crimson: #f43f5e;
-            --accent-crimson-dim: rgba(244, 63, 94, 0.14);
             --accent-amber: #f59e0b;
             --accent-cyan: #22d3ee;
             --accent-cyan-dim: rgba(34, 211, 238, 0.15);
@@ -1795,6 +2118,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .btn-on { border-color: rgba(16, 185, 129, 0.55); color: var(--accent-emerald); background: var(--accent-emerald-dim); }
         .btn-off { border-color: rgba(100, 116, 139, 0.35); color: var(--text-muted); }
         .btn-active-pill { border-color: var(--accent-cyan) !important; color: var(--accent-cyan) !important; background: var(--accent-cyan-dim) !important; }
+        .btn-clear { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; font-weight: 700; }
         .btn-sell { background: #e11d48; color: #fff; font-weight: 700; border-color: rgba(244, 63, 94, 0.6); }
         .btn-sell:disabled { opacity: 0.3; cursor: not-allowed; }
         .btn-mini { padding: 4px 8px; font-size: 0.65rem; }
@@ -1820,9 +2144,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
         .settings-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 11px; }
 
+        .two-col { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+        .ai-banner {
+            padding: 10px 14px; font-family: var(--font-mono); font-size: 0.72rem;
+            background: rgba(34, 211, 238, 0.08); border-bottom: 1px solid var(--border-subtle);
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+        }
         .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
         .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
-        .table-scroll { max-height: 240px; overflow-y: auto; }
+        .table-scroll { max-height: 230px; overflow-y: auto; }
         table { width: 100%; border-collapse: collapse; text-align: left; font-family: var(--font-mono); font-size: 0.7rem; }
         th { color: var(--text-muted); padding: 9px 11px; border-bottom: 1px solid var(--border-subtle); font-size: 0.62rem; text-transform: uppercase; background: rgba(10, 17, 34, 0.96); position: sticky; top: 0; }
         td { padding: 9px 11px; border-bottom: 1px solid rgba(56, 189, 248, 0.08); }
@@ -1833,8 +2163,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .text-cyan { color: var(--accent-cyan); font-weight: 700; }
         .toast-container { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
         .toast { background: #091226; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.68rem; padding: 9px 13px; border-radius: 6px; }
-        @media (max-width: 1100px) { .settings-grid, .stats-grid { grid-template-columns: repeat(2, 1fr); } }
-        @media (max-width: 680px) { .settings-grid, .stats-grid { grid-template-columns: 1fr; } }
+        @media (max-width: 1100px) { .settings-grid, .stats-grid, .two-col { grid-template-columns: repeat(2, 1fr); } }
+        @media (max-width: 680px) { .settings-grid, .stats-grid, .two-col { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -1842,12 +2172,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <header class="quantum-panel desk-header">
             <div class="header-top">
                 <div class="brand">
-                    <h1>APEX BJORGUM + FIBONACCI BOT</h1>
+                    <h1>APEX BJORGUM + FIBONACCI BOT v3</h1>
                     <div class="telemetry-strip">
                         <span>Zostatok: <b id="header-balance" class="telemetry-val">-- USDC</b></span>
                         <span>TF: <b id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</b></span>
-                        <span>Fib Vstup / TP: <b id="header-fib" class="telemetry-val-cyan">{{ SETTINGS.fib_buy_level }} / {{ SETTINGS.fib_tp_level }}</b></span>
-                        <span>T3 Fast/Slow: <b id="header-t3" class="telemetry-val">{{ SETTINGS.t3_fast_len }} / {{ SETTINGS.t3_slow_len }}</b></span>
+                        <span>TP: <b id="header-tp" class="telemetry-val-cyan">{{ SETTINGS.fixed_tp_pct }}%</b></span>
+                        <span>Shadow: <b id="header-shadow" class="telemetry-val">{{ 'ON' if SETTINGS.shadow_enabled else 'OFF' }}</b></span>
                     </div>
                 </div>
                 <div class="header-actions">
@@ -1855,8 +2185,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <input type="text" id="custom-coin" class="custom-buy-input" placeholder="SOL">
                         <button class="btn btn-on btn-mini" onclick="manualBuyCustom()">BUY</button>
                     </div>
+                    <button class="btn btn-clear" onclick="clearTradesAndHistory()">VYCISTIT (OBCHOD + HISTORIA)</button>
+                    <button class="btn" onclick="scanTopGainers()">AI TOP GAINERS</button>
                     <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-active-pill{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
-                    <button id="btc-btn" class="btn {% if SETTINGS.use_btc_filter %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBtcFilter()">BTC: {% if SETTINGS.use_btc_filter %}ON{% else %}OFF{% endif %}</button>
                     <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
                     <button id="sell-btn" class="btn btn-sell" onclick="sellNow()" disabled>SELL ALL</button>
                 </div>
@@ -1895,54 +2226,52 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <section class="stats-grid">
             <div class="quantum-panel stat-card"><div class="stat-label">Win Rate</div><div class="stat-value" id="stat-winrate">0.0%</div><div class="stat-sub">Uspesnost obchodov</div></div>
             <div class="quantum-panel stat-card"><div class="stat-label">Total Trades</div><div class="stat-value" id="stat-trades">0</div><div class="stat-sub">Uzavrete pozicie</div></div>
-            <div class="quantum-panel stat-card"><div class="stat-label">Win / Loss</div><div class="stat-value" id="stat-winloss">0W / 0L</div><div class="stat-sub">Zisk vs. strata</div></div>
+            <div class="quantum-panel stat-card"><div class="stat-label">Shadow PnL</div><div class="stat-value" id="stat-shadow-pnl">+0.00 $</div><div class="stat-sub" id="stat-shadow-sub">Imaginárny mód (0W / 0L)</div></div>
             <div class="quantum-panel stat-card"><div class="stat-label">Net PnL</div><div class="stat-value" id="stat-pnl">+0.00 $</div><div class="stat-sub" id="stat-pnl-sub">Hruby: +0.00 $ | Poplatky: -0.00 $</div></div>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Nastavenia Bjorgum &amp; Fibonacci indikatorov a vystupov</span></div>
+            <div class="section-header"><span class="section-title">Pravidlo nákupu (0.786 + žltá sviečka s modrým lemom + T3 červená-&gt;modrá), TP, Shadow &amp; AI</span></div>
             <div class="quantum-panel settings-panel">
                 <div class="settings-grid">
                     <div class="settings-group">
-                        <div class="settings-group-title">1. Bjorgum T3 &amp; HA Nákup</div>
+                        <div class="settings-group-title">1. T3 Fast &amp; Žltá sviečka s modrým lemom</div>
                         <div class="setting-row"><label for="s-t3-fast">T3 Fast dlzka</label><input type="number" id="s-t3-fast" class="setting-input" value="{{ SETTINGS.t3_fast_len }}"></div>
                         <div class="setting-row"><label for="s-t3-slow">T3 Slow dlzka</label><input type="number" id="s-t3-slow" class="setting-input" value="{{ SETTINGS.t3_slow_len }}"></div>
                         <div class="setting-row"><label for="s-t3-alpha">T3 Alpha</label><input type="number" id="s-t3-alpha" class="setting-input" step="0.05" value="{{ SETTINGS.t3_alpha }}"></div>
-                        <div class="setting-row"><label for="s-t3-flip">T3 Fast zmena cervena -&gt; modra</label><input type="checkbox" id="s-t3-flip" class="setting-checkbox" {% if SETTINGS.require_t3_fast_flip_blue %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-ha-yellow">HA zmena na zltu</label><input type="checkbox" id="s-ha-yellow" class="setting-checkbox" {% if SETTINGS.require_yellow_ha_buy %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-no-red-ha">Zakaz kupy na cervenej HA</label><input type="checkbox" id="s-no-red-ha" class="setting-checkbox" {% if SETTINGS.forbid_red_ha_buy %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-t3-flip">T3 zmena cervena -&gt; modra</label><input type="checkbox" id="s-t3-flip" class="setting-checkbox" {% if SETTINGS.require_t3_fast_flip_blue %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-ha-yellow">Zlta sviecka vstup</label><input type="checkbox" id="s-ha-yellow" class="setting-checkbox" {% if SETTINGS.require_yellow_ha_buy %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-yellow-blue">Modre ohranicenie zltej sviecky</label><input type="checkbox" id="s-yellow-blue" class="setting-checkbox" {% if SETTINGS.require_yellow_blue_border %}checked{% endif %}></div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">2. Fibonacci (0.786 Vstup / 1.272 TTP)</div>
-                        <div class="setting-row"><label for="s-fib-pivot">Pivot dlzka</label><input type="number" id="s-fib-pivot" class="setting-input" value="{{ SETTINGS.fib_pivot_len }}"></div>
-                        <div class="setting-row"><label for="s-fib-buy">Nakupna Fib hladina</label><input type="number" id="s-fib-buy" class="setting-input" step="0.001" value="{{ SETTINGS.fib_buy_level }}"></div>
-                        <div class="setting-row"><label for="s-fib-tp">TP / TTP Fib hladina</label><input type="number" id="s-fib-tp" class="setting-input" step="0.001" value="{{ SETTINGS.fib_tp_level }}"></div>
-                        <div class="setting-row"><label for="s-fib-cross">Pretinanie / dotyk Fib 0.786</label><input type="checkbox" id="s-fib-cross" class="setting-checkbox" {% if SETTINGS.require_fib_buy_cross %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-next-above-fib">Dalsi nakup len nad Fib</label><input type="checkbox" id="s-next-above-fib" class="setting-checkbox" {% if SETTINGS.require_next_buy_above_fib %}checked{% endif %}></div>
+                        <div class="settings-group-title">2. Pretinanie 0.786 &amp; Nastaviteľný TP</div>
+                        <div class="setting-row"><label for="s-fib-buy">Fib hladina vstupu</label><input type="number" id="s-fib-buy" class="setting-input" step="0.001" value="{{ SETTINGS.fib_buy_level }}"></div>
+                        <div class="setting-row"><label for="s-fib-tol">Tolerancia pri 0.786 (%)</label><input type="number" id="s-fib-tol" class="setting-input" step="0.05" value="{{ SETTINGS.fib_cross_tolerance_pct }}"></div>
+                        <div class="setting-row"><label for="s-use-tp">Pouzit nastaveny TP (%)</label><input type="checkbox" id="s-use-tp" class="setting-checkbox" {% if SETTINGS.use_fixed_tp %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-tp-pct">Take Profit TP (%)</label><input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.fixed_tp_pct }}"></div>
+                        <div class="setting-row"><label for="s-fib-cross">Vyzadovat pretinanie 0.786</label><input type="checkbox" id="s-fib-cross" class="setting-checkbox" {% if SETTINGS.require_fib_buy_cross %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-lock-1272">Uzamknut na Fib 1.272 + TTP</label><input type="checkbox" id="s-lock-1272" class="setting-checkbox" {% if SETTINGS.lock_at_fib_1272 %}checked{% endif %}></div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">3. Predaj: Modra + Cerv. obrys &amp; Ochrany</div>
-                        <div class="setting-row"><label for="s-sell-blue-red">Predaj pri modrej + cerv. obrys/knot</label><input type="checkbox" id="s-sell-blue-red" class="setting-checkbox" {% if SETTINGS.sell_on_blue_red_outline_candle %}checked{% endif %}></div>
+                        <div class="settings-group-title">3. Shadow (Imaginárny) &amp; AI Top Gainer</div>
+                        <div class="setting-row"><label for="s-shadow">Shadow (imaginarny) rezim</label><input type="checkbox" id="s-shadow" class="setting-checkbox" {% if SETTINGS.shadow_enabled %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-ai-auto">AI auto-zaradenie najistejsieho</label><input type="checkbox" id="s-ai-auto" class="setting-checkbox" {% if SETTINGS.ai_auto_focus_best_gainer %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-ai-safe">Min. AI bezpecnost (0-99)</label><input type="number" id="s-ai-safe" class="setting-input" step="1" value="{{ SETTINGS.ai_min_safety_score }}"></div>
+                        <div class="setting-row"><label for="s-sell-blue-red">Predaj pri modrej + cerv. obrys</label><input type="checkbox" id="s-sell-blue-red" class="setting-checkbox" {% if SETTINGS.sell_on_blue_red_outline_candle %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-use-ttp">Trailing TP zapnuty</label><input type="checkbox" id="s-use-ttp" class="setting-checkbox" {% if SETTINGS.use_trailing_tp %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-ttp-cb">TTP callback (%)</label><input type="number" id="s-ttp-cb" class="setting-input" step="0.05" value="{{ SETTINGS.ttp_callback_pct }}"></div>
-                        <div class="setting-row"><label for="s-use-ts">Trailing Stop zapnuty</label><input type="checkbox" id="s-use-ts" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-ts-pct">Trailing Stop (%)</label><input type="number" id="s-ts-pct" class="setting-input" step="0.1" value="{{ SETTINGS.trail_pct }}"></div>
-                        <div class="setting-row"><label for="s-use-be">Break-Even zapnuty</label><input type="checkbox" id="s-use-be" class="setting-checkbox" {% if SETTINGS.use_breakeven %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-be-trig">BE aktivacia (%)</label><input type="number" id="s-be-trig" class="setting-input" step="0.05" value="{{ SETTINGS.be_trigger_pct }}"></div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">4. Fixny SL &amp; Ochrana proti vrcholu</div>
+                        <div class="settings-group-title">4. SL, Trailing, Anti-Top &amp; Poplatky</div>
                         <div class="setting-row"><label for="s-use-sl">Fixny SL zapnuty</label><input type="checkbox" id="s-use-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-sl-pct">Fixny SL (%)</label><input type="number" id="s-sl-pct" class="setting-input" step="0.1" value="{{ SETTINGS.fixed_sl_pct }}"></div>
+                        <div class="setting-row"><label for="s-use-ts">Trailing Stop zapnuty</label><input type="checkbox" id="s-use-ts" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-ts-pct">Trailing Stop (%)</label><input type="number" id="s-ts-pct" class="setting-input" step="0.1" value="{{ SETTINGS.trail_pct }}"></div>
                         <div class="setting-row"><label for="s-anti-top">Ochrana proti nakupu na vrchole</label><input type="checkbox" id="s-anti-top" class="setting-checkbox" {% if SETTINGS.use_anti_top %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-max-pump">Max rast sviecky (%)</label><input type="number" id="s-max-pump" class="setting-input" step="0.05" value="{{ SETTINGS.max_candle_pump_pct }}"></div>
-                        <div class="setting-row"><label for="s-max-wick">Max horny knot (0.1-0.95)</label><input type="number" id="s-max-wick" class="setting-input" step="0.05" value="{{ SETTINGS.max_upper_wick_ratio }}"></div>
                         <div class="setting-row"><label for="s-sim-fees">Simulovat poplatky</label><input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-fee-pct">Poplatok 1 strana (%)</label><input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}"></div>
                     </div>
                 </div>
                 <div class="settings-footer">
@@ -1953,27 +2282,47 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Aktivne pozicie</span></div>
+            <div class="section-header"><span class="section-title">Aktivne pozicie &amp; Shadow (Imaginárne) pozície</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>Vstup</th><th>Aktualna</th><th>Fib 1.272</th><th>Cisty PnL</th><th>Stav ochrany</th><th>Akcia</th></tr></thead>
+                    <thead><tr><th>Typ</th><th>Par</th><th>Vstup</th><th>Aktualna</th><th>TP / Fib 1.272</th><th>PnL</th><th>Akcia</th></tr></thead>
                     <tbody id="active-trades-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr></tbody>
                 </table>
             </div>
         </section>
 
-        <section>
-            <div class="section-header"><span class="section-title">Skener parov (Bjorgum + Fib)</span></div>
-            <div class="quantum-panel table-scroll">
-                <table>
-                    <thead><tr><th>Par</th><th>Cena</th><th>T3 Fast</th><th>Fib 0.786</th><th>Fib 1.272</th><th>HA Stav</th><th>Signal</th></tr></thead>
-                    <tbody id="scanner-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
-                </table>
+        <section class="two-col">
+            <div>
+                <div class="section-header"><span class="section-title">OKX Spot Top Gainer Scanner + AI výber</span></div>
+                <div class="quantum-panel">
+                    <div id="ai-best-banner" class="ai-banner"><span>AI vyhodnocuje najlepší a najistejší token...</span></div>
+                    <div class="table-scroll">
+                        <table>
+                            <thead><tr><th>Token</th><th>24h %</th><th>AI</th><th>Bezpecnost</th><th>Poznamka</th></tr></thead>
+                            <tbody id="top-gainers-body"><tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">Nacitavam Top Gainers...</td></tr></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <div class="section-header">
+                    <span class="section-title">Skener parov (0.786 + ZLTA/MODRY LEM + T3)</span>
+                </div>
+                <div class="quantum-panel table-scroll" style="max-height:274px;">
+                    <table>
+                        <thead><tr><th>Par</th><th>Cena</th><th>Fib 0.786</th><th>HA Stav</th><th>Signal</th></tr></thead>
+                        <tbody id="scanner-body"><tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Historia obchodov</span></div>
+            <div class="section-header">
+                <span class="section-title">Historia obchodov</span>
+                <button class="btn btn-clear btn-mini" onclick="clearTradesAndHistory()">VYCISTIT OBCHODY &amp; HISTORIJU</button>
+            </div>
             <div class="quantum-panel table-scroll">
                 <table>
                     <thead><tr><th>Cas</th><th>Par</th><th>Dovoz</th><th>Cisty PnL</th><th>Poplatky</th></tr></thead>
@@ -2006,7 +2355,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             return await r.json();
         }
         async function toggleBot() { const js = await postApi("/api/toggle-bot"); if (js.status === "success") { showToast("Bot: " + (js.is_bot_active ? "ACTIVE" : "PAUSED")); refreshStatus(); } }
-        async function toggleBtcFilter() { const js = await postApi("/api/toggle-btc-filter"); if (js.status === "success") { showToast("BTC: " + (js.use_btc_filter ? "ON" : "OFF")); refreshStatus(); } }
         async function toggleCompounding() { const js = await postApi("/api/toggle-compounding"); if (js.status === "success") { showToast("COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF")); refreshStatus(); } }
         async function setTf(tf) { const js = await postApi("/api/set-tf/" + tf); if (js.status === "success") { showToast("TF: " + js.tf); refreshStatus(); } }
         async function setParallel(n) { const js = await postApi("/api/set-parallel/" + n); if (js.status === "success") { showToast("Paralelne: " + n + "x"); refreshStatus(); } }
@@ -2014,6 +2362,20 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predane: " + (js.sold || []).join(", ")); refreshStatus(); } }
         async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predane: " + js.sold); refreshStatus(); } }
         async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
+        async function clearTradesAndHistory() {
+            const js = await postApi("/api/clear-trades-history");
+            if (js.status === "success") {
+                showToast("Vycistene: obchody=" + js.cleared_active + ", shadow=" + js.cleared_shadow + ", historia=" + js.cleared_history);
+                refreshStatus();
+            }
+        }
+        async function scanTopGainers() {
+            const js = await postApi("/api/scan-top-gainers");
+            if (js.status === "success") {
+                showToast("AI Top Gainer sken dokonceny.");
+                refreshStatus();
+            }
+        }
         async function manualBuyCustom() {
             const inp = document.getElementById("custom-coin");
             const coin = (inp.value || "").trim().toUpperCase();
@@ -2029,27 +2391,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 t3_alpha: parseFloat(document.getElementById("s-t3-alpha").value),
                 require_t3_fast_flip_blue: document.getElementById("s-t3-flip").checked,
                 require_yellow_ha_buy: document.getElementById("s-ha-yellow").checked,
-                forbid_red_ha_buy: document.getElementById("s-no-red-ha").checked,
-                fib_pivot_len: parseInt(document.getElementById("s-fib-pivot").value, 10),
+                require_yellow_blue_border: document.getElementById("s-yellow-blue").checked,
                 fib_buy_level: parseFloat(document.getElementById("s-fib-buy").value),
-                fib_tp_level: parseFloat(document.getElementById("s-fib-tp").value),
+                fib_cross_tolerance_pct: parseFloat(document.getElementById("s-fib-tol").value),
+                use_fixed_tp: document.getElementById("s-use-tp").checked,
+                fixed_tp_pct: parseFloat(document.getElementById("s-tp-pct").value),
                 require_fib_buy_cross: document.getElementById("s-fib-cross").checked,
-                require_next_buy_above_fib: document.getElementById("s-next-above-fib").checked,
                 lock_at_fib_1272: document.getElementById("s-lock-1272").checked,
+                shadow_enabled: document.getElementById("s-shadow").checked,
+                ai_auto_focus_best_gainer: document.getElementById("s-ai-auto").checked,
+                ai_min_safety_score: parseFloat(document.getElementById("s-ai-safe").value),
                 sell_on_blue_red_outline_candle: document.getElementById("s-sell-blue-red").checked,
                 use_trailing_tp: document.getElementById("s-use-ttp").checked,
                 ttp_callback_pct: parseFloat(document.getElementById("s-ttp-cb").value),
-                use_trailing: document.getElementById("s-use-ts").checked,
-                trail_pct: parseFloat(document.getElementById("s-ts-pct").value),
-                use_breakeven: document.getElementById("s-use-be").checked,
-                be_trigger_pct: parseFloat(document.getElementById("s-be-trig").value),
                 use_fixed_sl: document.getElementById("s-use-sl").checked,
                 fixed_sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
+                use_trailing: document.getElementById("s-use-ts").checked,
+                trail_pct: parseFloat(document.getElementById("s-ts-pct").value),
                 use_anti_top: document.getElementById("s-anti-top").checked,
-                max_candle_pump_pct: parseFloat(document.getElementById("s-max-pump").value),
-                max_upper_wick_ratio: parseFloat(document.getElementById("s-max-wick").value),
                 simulate_fees: document.getElementById("s-sim-fees").checked,
-                taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
             };
             const r = await fetch("/api/update-strategy-settings", {
                 method: "POST",
@@ -2070,34 +2430,66 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const d = await r.json();
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("header-tf").textContent = d.tf || "15M";
+                document.getElementById("header-tp").textContent = Number(d.settings?.fixed_tp_pct || 2.2).toFixed(1) + "%";
+                document.getElementById("header-shadow").textContent = d.settings?.shadow_enabled ? "ON" : "OFF";
                 document.getElementById("current-stage").textContent = d.current_stage || "";
                 document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
 
                 const st = d.stats || {};
                 document.getElementById("stat-winrate").textContent = Number(st.win_rate || 0).toFixed(1) + "%";
                 document.getElementById("stat-trades").textContent = String(st.total_trades || 0);
-                document.getElementById("stat-winloss").textContent = (st.wins || 0) + "W / " + (st.losses || 0) + "L";
                 const netPnl = Number(st.total_pnl || 0);
                 const pnlEl = document.getElementById("stat-pnl");
                 pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
                 pnlEl.className = "stat-value " + (netPnl >= 0 ? "text-green" : "text-red");
                 document.getElementById("stat-pnl-sub").textContent = "Hruby: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
 
+                const shSt = d.shadow_stats || {};
+                const shPnl = Number(shSt.total_pnl || 0);
+                const shEl = document.getElementById("stat-shadow-pnl");
+                shEl.textContent = (shPnl >= 0 ? "+" : "") + shPnl.toFixed(2) + " $";
+                shEl.className = "stat-value " + (shPnl >= 0 ? "text-cyan" : "text-red");
+                document.getElementById("stat-shadow-sub").textContent = "Shadow (" + (shSt.wins || 0) + "W / " + (shSt.losses || 0) + "L)";
+
                 const act = d.active_trades || {};
+                const shTrades = d.shadow_trades || {};
                 const keys = Object.keys(act);
+                const shKeys = Object.keys(shTrades);
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
-                if (!keys.length) {
+
+                let rowsHtml = "";
+                keys.forEach((c) => {
+                    const t = act[c];
+                    const p = Number(t.live_pnl_pct || 0);
+                    const u = Number(t.live_pnl_usdc || 0);
+                    const cls = u >= 0 ? "text-green" : "text-red";
+                    const tpTxt = t.use_fixed_tp && t.fixed_tp_price ? "TP +" + Number(t.fixed_tp_pct).toFixed(1) + "% (" + Number(t.fixed_tp_price).toFixed(4) + ")" : (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : "--");
+                    rowsHtml += "<tr><td class='text-green'>REAL</td><td><b>" + t.market_pair + "</b></td><td>" + Number(t.entry_price).toFixed(4) + "</td><td>" + Number(t.current_price).toFixed(4) + "</td><td>" + tpTxt + "</td><td class='" + cls + "'>" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + c + "\")'>SELL</button></td></tr>";
+                });
+                shKeys.forEach((c) => {
+                    const s = shTrades[c];
+                    const p = Number(s.live_pnl_pct || 0);
+                    const u = Number(s.live_pnl_usdc || 0);
+                    const cls = u >= 0 ? "text-cyan" : "text-red";
+                    rowsHtml += "<tr><td class='text-cyan'>SHADOW</td><td><b>" + s.market_pair + "</b></td><td>" + Number(s.entry_price).toFixed(4) + "</td><td>" + Number(s.current_price).toFixed(4) + "</td><td>TP: " + Number(s.tp_price || 0).toFixed(4) + "</td><td class='" + cls + "'>" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td><span class='text-muted'>IMAGINARNY</span></td></tr>";
+                });
+                if (!rowsHtml) {
                     actBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
                 } else {
-                    actBody.innerHTML = keys.map((c) => {
-                        const t = act[c];
-                        const p = Number(t.live_pnl_pct || 0);
-                        const u = Number(t.live_pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
-                        const stTxt = (t.fib_1272_locked ? "1.272 UZAMKNUTE + TTP" : (t.ttp_active ? "TTP" : (t.be_active ? "BE" : "AKTIVNE")));
-                        return "<tr><td><b>" + t.market_pair + "</b></td><td>" + Number(t.entry_price).toFixed(4) + "</td><td>" + Number(t.current_price).toFixed(4) + "</td><td>" + (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : "--") + "</td><td class='" + cls + "'>" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>" + stTxt + "</td><td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + c + "\")'>SELL</button></td></tr>";
-                    }).join("");
+                    actBody.innerHTML = rowsHtml;
+                }
+
+                const best = d.ai_best_token;
+                const bestBanner = document.getElementById("ai-best-banner");
+                if (best) {
+                    bestBanner.innerHTML = "<div><b>AI Najlepší a najistejší token:</b> <span class='text-cyan'>" + best.symbol + "</span> (+" + best.chg_24h_pct + "%) · AI: <b>" + best.ai_score + "</b> · Bezpečnosť: <b>" + best.safety_score + "</b></div><span class='text-muted'>" + best.note + "</span>";
+                }
+
+                const gList = d.top_gainers || [];
+                const gBody = document.getElementById("top-gainers-body");
+                if (gList.length) {
+                    gBody.innerHTML = gList.map((g) => "<tr><td><b>" + g.symbol + "</b></td><td class='text-green'>+" + Number(g.chg_24h_pct).toFixed(2) + "%</td><td><b>" + g.ai_score + "</b></td><td class='text-cyan'>" + g.safety_score + "</td><td>" + g.note + "</td></tr>").join("");
                 }
 
                 const sc = d.scanner || {};
@@ -2107,13 +2499,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     scBody.innerHTML = scKeys.map((c) => {
                         const x = sc[c];
                         const sigCls = x.signal === "BUY" ? "text-green" : (x.signal === "SELL" ? "text-red" : "text-cyan");
-                        return "<tr><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.t3_fast || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td>" + (x.ha_state || "--") + "</td><td class='" + sigCls + "'>" + (x.exec_signal || x.signal) + "</td></tr>";
+                        return "<tr><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + (x.ha_state || "--") + "</td><td class='" + sigCls + "'>" + (x.exec_signal || x.signal) + "</td></tr>";
                     }).join("");
                 }
 
                 const hist = d.history || [];
                 const hBody = document.getElementById("history-body");
-                if (hist.length) {
+                if (!hist.length) {
+                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>';
+                } else {
                     hBody.innerHTML = hist.slice(0, 30).map((h) => {
                         const u = Number(h.pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
@@ -2161,6 +2555,10 @@ async def get_status():
         "balance_ccy": ACTIVE_BALANCE_CCY,
         "server_time": get_sk_time_str(),
         "stats": calculate_stats(),
+        "shadow_stats": SHADOW_STATS,
+        "shadow_trades": SHADOW_TRADES,
+        "top_gainers": TOP_GAINERS_AI,
+        "ai_best_token": AI_BEST_GAIN_TOKEN,
         "settings": get_strategy_settings_dict(),
         "active_trades": ACTIVE_TRADES,
         "scanner": MARKET_SCANNER_CACHE,
