@@ -75,7 +75,20 @@ def _resolve_ai_memory_path() -> str:
     return "ai_memory.json"
 
 
+def _resolve_shadow_trades_path() -> str:
+    custom_path = os.getenv("SHADOW_TRADES_FILE", "").strip()
+    if custom_path:
+        return custom_path
+    state_dir = os.path.dirname(STATE_FILE)
+    if state_dir and os.path.isdir(state_dir):
+        return os.path.join(state_dir, "shadow_pine_trades.json")
+    if os.path.isdir("/var/data"):
+        return "/var/data/shadow_pine_trades.json"
+    return "shadow_pine_trades.json"
+
+
 AI_MEMORY_FILE = _resolve_ai_memory_path()
+SHADOW_TRADES_FILE = _resolve_shadow_trades_path()
 ALLOWED_TIMEFRAMES = ["5m", "8m", "10m", "15m", "20m", "30m", "45m", "2h", "4h"]
 ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
 
@@ -129,6 +142,11 @@ SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
+# --- IMAGINARNY ("SHADOW") PINE SIMULATOR ---
+SHADOW_OPEN_TRADES: dict[str, dict] = {}
+SHADOW_CLOSED_TRADES: list[dict] = []
+SHADOW_LAST_PROCESSED_BAR_TS: dict[str, str] = {}
+
 SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
@@ -136,7 +154,7 @@ SETTINGS = {
     "use_btc_filter": False,
     "reentry_cooldown_sec": 120,
     "require_sell_before_rebuy": False,
-    "mode_choice": "FIB",
+    "mode_choice": "ALL_GREEN",
     "require_green_ha_buy": False,
     "require_bull_tf_buy": False,
     "strict_buy_filter": False,
@@ -158,7 +176,7 @@ SETTINGS = {
     "ttp_trigger_pct": 1.2,
     "ttp_callback_pct": 0.4,
     "use_ha_exit": True,
-    "ha_exit_consecutive": 1,
+    "ha_exit_consecutive": 2,
     "sell_on_osc_reversal": False,
     "block_sideways_buy": False,
     "min_rel_volume": 0.0,
@@ -171,6 +189,9 @@ SETTINGS = {
     "ai_min_prob": 0.38,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
+    "shadow_sim_enabled": True,
+    "shadow_learn_ai": True,
+    "shadow_pine_use_filters": True,
 }
 
 AI_STATE = {
@@ -219,7 +240,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
             break
     if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
         cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "SIGNAL 'BUY'", "SIGNAL 'SELL'"]):
+    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "SIGNAL 'BUY'", "SIGNAL 'SELL'", "SHADOW"]):
         cat = "TRADE"
     elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA"]):
         cat = "FILTER"
@@ -683,6 +704,439 @@ def calculate_stats() -> dict:
     }
 
 
+def calculate_shadow_stats() -> dict:
+    total = len(SHADOW_CLOSED_TRADES)
+    wins = sum(1 for t in SHADOW_CLOSED_TRADES if safe_float(t.get("pnl_usdc")) > 0)
+    losses = total - wins
+    net_pnl = sum(safe_float(t.get("pnl_usdc")) for t in SHADOW_CLOSED_TRADES)
+    gross_pnl = sum(safe_float(t.get("gross_pnl_usdc"), safe_float(t.get("pnl_usdc"))) for t in SHADOW_CLOSED_TRADES)
+    fees = sum(safe_float(t.get("fee_usdc"), 0.0) for t in SHADOW_CLOSED_TRADES)
+    win_rate = (wins / total * 100.0) if total > 0 else 0.0
+    return {
+        "enabled": bool(SETTINGS.get("shadow_sim_enabled", True)),
+        "learn_ai": bool(SETTINGS.get("shadow_learn_ai", True)),
+        "open_count": len(SHADOW_OPEN_TRADES),
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round(win_rate, 1),
+        "net_pnl": round(net_pnl, 2),
+        "gross_pnl": round(gross_pnl, 2),
+        "total_fees": round(fees, 2),
+        "file": SHADOW_TRADES_FILE,
+    }
+
+
+def save_shadow_trades():
+    try:
+        _ensure_parent_dir(SHADOW_TRADES_FILE)
+        payload = {
+            "saved_at": get_sk_time_str(),
+            "stats": calculate_shadow_stats(),
+            "open_trades": SHADOW_OPEN_TRADES,
+            "closed_trades": SHADOW_CLOSED_TRADES[:300],
+        }
+        tmp_path = f"{SHADOW_TRADES_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, SHADOW_TRADES_FILE)
+    except Exception:
+        pass
+
+
+def load_shadow_trades():
+    global SHADOW_OPEN_TRADES, SHADOW_CLOSED_TRADES
+    try:
+        if not os.path.exists(SHADOW_TRADES_FILE):
+            return
+        with open(SHADOW_TRADES_FILE, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict):
+            return
+        open_t = payload.get("open_trades")
+        if isinstance(open_t, dict):
+            SHADOW_OPEN_TRADES.clear()
+            SHADOW_OPEN_TRADES.update(open_t)
+        closed_t = payload.get("closed_trades")
+        if isinstance(closed_t, list):
+            SHADOW_CLOSED_TRADES[:] = closed_t[:300]
+    except Exception:
+        pass
+
+
+def _eval_pine_shadow_filters(
+    idx: int,
+    closed_candles: list,
+    ha_closes: list,
+    ha_opens: list,
+    ha_highs: list,
+    ha_lows: list,
+    volumes: list,
+    close_ema_9: list,
+    oscillator: list,
+    signal_line: list,
+    bar_tf: str,
+) -> tuple[bool, str]:
+    """
+    Vyhodnoti nastavene filtre nad aktualnou uzavretou svieckou pre Shadow Pine obchody
+    (zelena HA sviecka, BYCI trh, bocny trh, min. objem, anti-chase, prisny filter, AI filter).
+    """
+    n = len(closed_candles)
+    ha_is_green = ha_closes[idx] > ha_opens[idx]
+    cl_i = ha_closes[idx]
+    ema9_i = close_ema_9[idx] if idx < len(close_ema_9) and close_ema_9[idx] else cl_i
+
+    if bool(SETTINGS.get("require_green_ha_buy", False)) and not ha_is_green:
+        return False, "HA sviecka nie je zelena"
+
+    if bool(SETTINGS.get("require_bull_tf_buy", False)):
+        if IS_SIDEWAYS_MARKET or str(MARKET_REGIME).upper() != "BULL":
+            return False, f"Trh nie je BYCI ({MARKET_REGIME})"
+
+    if bool(SETTINGS.get("block_sideways_buy", False)) and IS_SIDEWAYS_MARKET:
+        return False, "Bocny trh (SIDEWAYS)"
+
+    if bool(SETTINGS.get("strict_buy_filter", False)):
+        above_prev_high = (idx == 0) or (cl_i > ha_highs[idx - 1])
+        if not (ha_is_green and (cl_i > ema9_i) and above_prev_high):
+            return False, "Prisny filter (HA/EMA9/High)"
+
+    min_rel_vol = float(SETTINGS.get("min_rel_volume", 0.0))
+    if min_rel_vol > 0:
+        vol_win = volumes[max(0, idx - 14): idx]
+        avg_v = (sum(vol_win) / len(vol_win)) if vol_win else 0.0
+        rel_v = (volumes[idx] / avg_v) if avg_v > 0 else 1.0
+        if rel_v < min_rel_vol:
+            return False, f"Nizky objem ({rel_v:.2f}x < {min_rel_vol:.2f}x)"
+
+    if bool(SETTINGS.get("use_anti_chase", False)) and idx < len(closed_candles):
+        last_raw = closed_candles[idx]
+        raw_o = safe_float(last_raw[1])
+        raw_h = safe_float(last_raw[2])
+        raw_l = safe_float(last_raw[3])
+        raw_c = safe_float(last_raw[4])
+        candle_pump_pct = ((raw_c - raw_o) / raw_o * 100.0) if raw_o > 0 else 0.0
+        dist_ema9_pct = ((raw_c - ema9_i) / ema9_i * 100.0) if ema9_i > 0 else 0.0
+        c_range = max(1e-9, raw_h - raw_l)
+        upper_wick = max(0.0, raw_h - max(raw_o, raw_c))
+        wick_ratio = upper_wick / c_range
+
+        max_pump = float(SETTINGS.get("max_candle_pump_pct", 0.9))
+        max_ema_dist = float(SETTINGS.get("max_ema9_dist_pct", 0.7))
+        max_wick = float(SETTINGS.get("max_upper_wick_ratio", 0.45))
+
+        if candle_pump_pct > max_pump:
+            return False, f"Anti-Top rast +{candle_pump_pct:.2f}%"
+        if dist_ema9_pct > max_ema_dist:
+            return False, f"Anti-Top EMA9 +{dist_ema9_pct:.2f}%"
+        if wick_ratio > max_wick:
+            return False, f"Anti-Top knot {wick_ratio*100:.0f}%"
+
+    if bool(SETTINGS.get("use_ai_filter", False)):
+        readiness_info = compute_ai_readiness_info()
+        if readiness_info.get("is_mature_for_filter", False):
+            # Pouzijeme aktualne featury pre skore
+            pass
+
+    return True, "OK"
+
+
+def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
+    """
+    Imaginarny ('shadow') Pine simulator postaveny na logike prilozeneho Pine skriptu
+    (DOKAZAL_SOM_TO_SYNC: Volume Oscilator + Predikcia + Pivot/Fibonacci + TS/BE/TTP/HA Exit)
+    s volitelnym zapnutim nastavenych filtrov (SETTINGS["shadow_pine_use_filters"]).
+    """
+    if not SETTINGS.get("shadow_sim_enabled", True):
+        return
+    if symbol in EXCLUDED_SYMBOLS:
+        return
+
+    coin_key = symbol.split("-")[0]
+    res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120")
+    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
+        return
+
+    candles = list(reversed(res["data"]))
+    closed_candles = candles[:-1]
+    n = len(closed_candles)
+    if n < 30:
+        return
+
+    latest_bar_ts = str(closed_candles[-1][0])
+    prev_bar_ts = SHADOW_LAST_PROCESSED_BAR_TS.get(coin_key)
+    if prev_bar_ts == latest_bar_ts and coin_key not in SHADOW_OPEN_TRADES:
+        return
+
+    ha_closes, ha_opens, ha_highs, ha_lows, volumes = [], [], [], [], []
+    for i, c in enumerate(closed_candles):
+        o, h, l, cl, v = safe_float(c[1]), safe_float(c[2]), safe_float(c[3]), safe_float(c[4]), safe_float(c[5])
+        ha_cl = (o + h + l + cl) / 4.0
+        ha_op = (o + cl) / 2.0 if i == 0 else (ha_opens[-1] + ha_closes[-1]) / 2.0
+        ha_hi = max(h, ha_op, ha_cl)
+        ha_lo = min(l, ha_op, ha_cl)
+        ha_closes.append(ha_cl)
+        ha_opens.append(ha_op)
+        ha_highs.append(ha_hi)
+        ha_lows.append(ha_lo)
+        volumes.append(v)
+
+    fast_len = max(1, int(SETTINGS.get("fast_len", 5)))
+    slow_len = max(1, int(SETTINGS.get("slow_len", 20)))
+    signal_len = max(1, int(SETTINGS.get("signal_len", 9)))
+    pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
+    pivot_len = max(1, min(10, int(SETTINGS.get("pivot_len", 2))))
+    fib_choice = str(SETTINGS.get("fib_choice", "0.786"))
+    mode_choice = str(SETTINGS.get("mode_choice", "ALL_GREEN")).upper()
+    use_filters = bool(SETTINGS.get("shadow_pine_use_filters", True))
+
+    use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
+    fixed_sl_pct = float(SETTINGS.get("fixed_sl_pct", 1.5))
+    use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", False))
+    fixed_tp_pct = float(SETTINGS.get("fixed_tp_pct", 1.2))
+    use_trailing = bool(SETTINGS.get("use_trailing", True))
+    trail_pct = float(SETTINGS.get("trail_pct", 1.5))
+    use_breakeven = bool(SETTINGS.get("use_breakeven", True))
+    be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 0.35))
+    use_trailing_tp = bool(SETTINGS.get("use_trailing_tp", True))
+    ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 0.8))
+    ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.2))
+    use_ha_exit = bool(SETTINGS.get("use_ha_exit", True))
+    ha_exit_consecutive = max(1, min(3, int(SETTINGS.get("ha_exit_consecutive", 2))))
+    sell_on_osc_reversal = bool(SETTINGS.get("sell_on_osc_reversal", False))
+
+    vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
+    fast_ma = calc_ema_series(vol_dirs, fast_len)
+    slow_ma = calc_ema_series(vol_dirs, slow_len)
+    oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
+    signal_line = calc_ema_series(oscillator, signal_len)
+    close_ema_9 = calc_ema_series(ha_closes, 9)
+    close_ema_50 = calc_ema_series(ha_closes, 50)
+    lr0 = calc_linreg_series(oscillator, pred_look, 0)
+    lr1 = calc_linreg_series(oscillator, pred_look, pred_look if pred_look > 1 else 1)
+    raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
+    smooth_slope = calc_wma_series(raw_slope, 3)
+    predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
+
+    last_high = None
+    last_low = None
+    for i in range(n):
+        if i >= 2 * pivot_len:
+            p_idx = i - pivot_len
+            left_h = ha_highs[p_idx - pivot_len: p_idx]
+            right_h = ha_highs[p_idx + 1: p_idx + pivot_len + 1]
+            cand_h = ha_highs[p_idx]
+            if all(cand_h > x for x in left_h) and all(cand_h >= x for x in right_h):
+                last_high = cand_h
+            left_l = ha_lows[p_idx - pivot_len: p_idx]
+            right_l = ha_lows[p_idx + 1: p_idx + pivot_len + 1]
+            cand_l = ha_lows[p_idx]
+            if all(cand_l < x for x in left_l) and all(cand_l <= x for x in right_l):
+                last_low = cand_l
+
+    fib_target = None
+    if last_high is not None and last_low is not None:
+        rng_fib = last_high - last_low
+        fib_ratio = 0.786
+        if fib_choice == "0.50":
+            fib_ratio = 0.50
+        elif fib_choice == "0.618":
+            fib_ratio = 0.618
+        fib_target = last_high - rng_fib * fib_ratio
+
+    idx = n - 1
+    osc_i = oscillator[idx]
+    sig_i = signal_line[idx]
+    pred_i = predicted_next[idx]
+    cl_i = ha_closes[idx]
+    ema9_i = close_ema_9[idx]
+    ha_is_green = ha_closes[idx] > ha_opens[idx]
+    ha_is_red = ha_closes[idx] < ha_opens[idx]
+
+    cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
+    cond_volume_crossover = (idx > 0) and (oscillator[idx - 1] <= signal_line[idx - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
+    cond_ema9 = cl_i > ema9_i
+
+    # Podla prilozeneho Pine skriptu: fib_touch = not na(fib_target) and (r_close > fib_target)
+    fib_touch = (fib_target is not None) and (cl_i > fib_target if exact_fib_close_rule else (ha_lows[idx] <= fib_target))
+
+    if mode_choice == "BREAKOUT":
+        pine_buy_signal = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
+    elif mode_choice == "FIB":
+        pine_buy_signal = cond_volume_bullish and fib_touch
+    else:
+        pine_buy_signal = cond_volume_bullish and (cond_volume_crossover or cond_ema9)
+
+    filter_ok = True
+    filter_reason = "OFF"
+    if use_filters:
+        filter_ok, filter_reason = _eval_pine_shadow_filters(
+            idx, closed_candles, ha_closes, ha_opens, ha_highs, ha_lows, volumes, close_ema_9, oscillator, signal_line, bar_tf
+        )
+        if filter_ok and bool(SETTINGS.get("use_ai_filter", False)):
+            readiness_info = compute_ai_readiness_info()
+            if readiness_info.get("is_mature_for_filter", False):
+                feats_check = extract_ai_features(
+                    idx, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next, close_ema_50
+                )
+                p_ai = predict_ai_probability(feats_check)
+                min_p = float(SETTINGS.get("ai_min_prob", 0.38))
+                if p_ai is not None and p_ai < min_p:
+                    filter_ok = False
+                    filter_reason = f"AI {p_ai*100:.1f}% < {min_p*100:.1f}%"
+
+    shadow_buy_signal = pine_buy_signal and filter_ok
+
+    ha_exit_triggered = False
+    if use_ha_exit:
+        if ha_exit_consecutive == 1:
+            ha_exit_triggered = ha_is_red
+        elif ha_exit_consecutive == 2:
+            ha_exit_triggered = (idx >= 1) and ha_is_red and (ha_closes[idx - 1] < ha_opens[idx - 1])
+        else:
+            ha_exit_triggered = (idx >= 2) and ha_is_red and (ha_closes[idx - 1] < ha_opens[idx - 1]) and (ha_closes[idx - 2] < ha_opens[idx - 2])
+
+    osc_cross_down = (
+        sell_on_osc_reversal
+        and idx > 0
+        and (
+            ((oscillator[idx - 1] >= signal_line[idx - 1]) and (osc_i < sig_i))
+            or ((oscillator[idx - 1] >= 0.0) and (osc_i < 0.0))
+        )
+    )
+
+    state_changed = False
+
+    if coin_key in SHADOW_OPEN_TRADES and prev_bar_ts != latest_bar_ts:
+        sh = SHADOW_OPEN_TRADES[coin_key]
+        entry_p = safe_float(sh.get("entry_price"), cl_i)
+        highest_p = max(safe_float(sh.get("highest_price"), entry_p), ha_highs[idx], cl_i)
+        sh["highest_price"] = highest_p
+        sh["current_price"] = cl_i
+
+        if use_breakeven and not sh.get("be_active", False):
+            if cl_i >= entry_p * (1.0 + be_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + be_trigger_pct / 100.0):
+                sh["be_active"] = True
+
+        if use_trailing_tp:
+            if not sh.get("ttp_active", False) and (cl_i >= entry_p * (1.0 + ttp_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + ttp_trigger_pct / 100.0)):
+                sh["ttp_active"] = True
+                sh["ttp_stop_price"] = highest_p * (1.0 - ttp_callback_pct / 100.0)
+            elif sh.get("ttp_active", False):
+                sh["ttp_stop_price"] = highest_p * (1.0 - ttp_callback_pct / 100.0)
+
+        trail_stop = highest_p * (1.0 - trail_pct / 100.0)
+        if use_breakeven and sh.get("be_active", False):
+            trail_stop = max(trail_stop, entry_p)
+        sh["trail_stop_price"] = trail_stop
+
+        exit_reason = None
+        if use_fixed_sl and cl_i <= entry_p * (1.0 - fixed_sl_pct / 100.0):
+            exit_reason = f"Shadow Fixny SL (-{fixed_sl_pct}%)"
+        elif use_fixed_tp and cl_i >= entry_p * (1.0 + fixed_tp_pct / 100.0) and not use_trailing_tp:
+            exit_reason = f"Shadow Fixny TP (+{fixed_tp_pct}%)"
+        elif use_trailing_tp and sh.get("ttp_active", False) and sh.get("ttp_stop_price") is not None and cl_i <= safe_float(sh.get("ttp_stop_price")):
+            exit_reason = f"Shadow Pine SELL (Trailing TP -{ttp_callback_pct}%)"
+        elif use_trailing and cl_i < trail_stop:
+            exit_reason = f"Shadow Pine SELL (Trailing Stop -{trail_pct}%)"
+        elif ha_exit_triggered:
+            exit_reason = f"Shadow Pine SELL (HA Exit {ha_exit_consecutive}x)"
+        elif osc_cross_down:
+            exit_reason = "Shadow Pine SELL (Obrat oscilatora)"
+
+        if exit_reason:
+            notional = safe_float(sh.get("notional_usdc"), 100.0)
+            gross_pct = ((cl_i - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+            gross_usdc = notional * (gross_pct / 100.0)
+            exit_val = max(0.0, notional + gross_usdc)
+            _, _, fee_usdc = calc_simulated_fee_metrics(notional, exit_val)
+            net_usdc = gross_usdc - fee_usdc
+            net_pct = (net_usdc / notional * 100.0) if notional > 0 else 0.0
+
+            closed_rec = {
+                "time": get_sk_time_str(),
+                "symbol": symbol,
+                "tf": bar_tf.upper(),
+                "mode": mode_choice,
+                "entry_price": round(entry_p, 6),
+                "exit_price": round(cl_i, 6),
+                "pnl_pct": round(net_pct, 2),
+                "pnl_usdc": round(net_usdc, 2),
+                "gross_pnl_pct": round(gross_pct, 2),
+                "gross_pnl_usdc": round(gross_usdc, 2),
+                "fee_usdc": round(fee_usdc, 4),
+                "reason": exit_reason,
+                "is_win": net_usdc > 0,
+                "entry_features": sh.get("entry_features"),
+            }
+            SHADOW_CLOSED_TRADES.insert(0, closed_rec)
+            if len(SHADOW_CLOSED_TRADES) > 300:
+                del SHADOW_CLOSED_TRADES[300:]
+            del SHADOW_OPEN_TRADES[coin_key]
+            state_changed = True
+
+            if SETTINGS.get("shadow_learn_ai", True) and sh.get("entry_features"):
+                learn_from_closed_trade(
+                    sh.get("entry_features"),
+                    net_usdc,
+                    trade_style="SHADOW_PINE",
+                    pnl_pct=net_pct,
+                    persist=False,
+                )
+            s_stats = calculate_shadow_stats()
+            log_event(
+                f"SHADOW Pine uzavrety {symbol} [{bar_tf.upper()}] ({exit_reason}) | "
+                f"Net PnL: {net_pct:+.2f}% ({net_usdc:+.2f}$) | Shadow WR: {s_stats['win_rate']:.1f}% ({s_stats['wins']}W/{s_stats['losses']}L)",
+                persist=False,
+            )
+
+    if prev_bar_ts != latest_bar_ts:
+        SHADOW_LAST_PROCESSED_BAR_TS[coin_key] = latest_bar_ts
+        if pine_buy_signal and not filter_ok and use_filters:
+            log_block_throttled(f"SHADOW_{symbol}", f"Shadow BUY odfiltrovany: {filter_reason}", cooldown_sec=180.0)
+        if shadow_buy_signal and coin_key not in SHADOW_OPEN_TRADES and cl_i > 0:
+            feats = extract_ai_features(
+                idx,
+                ha_closes,
+                ha_opens,
+                ha_highs,
+                ha_lows,
+                volumes,
+                oscillator,
+                signal_line,
+                close_ema_9,
+                predicted_next,
+                close_ema_50,
+            )
+            SHADOW_OPEN_TRADES[coin_key] = {
+                "symbol": symbol,
+                "tf": bar_tf.upper(),
+                "mode": mode_choice,
+                "filters_active": use_filters,
+                "entry_price": cl_i,
+                "current_price": cl_i,
+                "highest_price": cl_i,
+                "notional_usdc": 100.0,
+                "be_active": False,
+                "ttp_active": False,
+                "ttp_stop_price": None,
+                "trail_stop_price": None,
+                "opened_at": get_sk_time_str(),
+                "ha_green_at_entry": ha_is_green,
+                "entry_features": feats,
+            }
+            state_changed = True
+            f_lbl = "Filtre ZAP" if use_filters else "Cisty Pine"
+            log_event(f"SHADOW Pine vstup {symbol} [{bar_tf.upper()} · {mode_choice} · {f_lbl}] @ {cl_i:.4f}", persist=False)
+
+    if state_changed:
+        save_shadow_trades()
+
+
+async def run_shadow_pine_simulator_for_symbol(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
+    await asyncio.to_thread(run_shadow_pine_simulator_for_symbol_sync, symbol, bar_tf, exact_fib_close_rule)
+
+
 PATTERN_MEMORY: dict[str, dict] = {}
 LEARNING_READINESS_TARGET_PCT = 80.0
 READINESS_FULL_TRADES_BENCHMARK = 200
@@ -892,6 +1346,7 @@ def load_ai_memory():
 def save_ai_model():
     save_ai_memory()
     save_persistent_data()
+    save_shadow_trades()
 
 
 def save_persistent_data():
@@ -913,6 +1368,7 @@ def save_persistent_data():
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, STATE_FILE)
         save_ai_memory()
+        save_shadow_trades()
     except Exception:
         pass
 
@@ -920,6 +1376,7 @@ def save_persistent_data():
 def load_persistent_data():
     global SETTINGS, AI_STATE, ACTIVE_TRADES, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     load_ai_memory()
+    load_shadow_trades()
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -1349,9 +1806,9 @@ def _collect_symbol_training_samples_sync(symbol: str, bar_tf: str, target_gain_
         cl_i = ha_closes[i]
         ema9_i = close_ema_9[i]
 
-        cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i)
+        cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
         cond_vol_cross = (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-        cond_ema9 = (i > 0) and (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
+        cond_ema9 = cl_i > ema9_i
         fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
         if mode_choice == "BREAKOUT":
             is_sig = cond_vol_cross or (cond_vol_bull and cond_ema9)
@@ -1693,9 +2150,9 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             ema9_i = close_ema_9[i]
             ha_is_green = ha_closes[i] > ha_opens[i]
 
-            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i)
+            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
             cond_volume_crossover = (i > 0) and (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-            cond_ema9 = (i > 0) and (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
+            cond_ema9 = cl_i > ema9_i
             fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
 
             breakout_trigger = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
@@ -2111,6 +2568,7 @@ async def autonomous_scanner_loop():
                 if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
                     continue
 
+                await run_shadow_pine_simulator_for_symbol(symbol, bar_tf=tf_str, exact_fib_close_rule=True)
                 sig = await evaluate_pine_strategy(symbol, bar_tf=tf_str, bull_ok_override=(bull_ok, bull_reason))
 
                 if sig.get("sell", False) or sig.get("pine_sell_signal", False):
@@ -2596,7 +3054,7 @@ async def lifespan(app: FastAPI):
     else:
         save_ai_memory()
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Fixny SL: {'ON' if SETTINGS.get('use_fixed_sl') else 'OFF'}) spusteny | AI pamat: {AI_MEMORY_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Fixny SL: {'ON' if SETTINGS.get('use_fixed_sl') else 'OFF'}) spusteny | AI pamat: {AI_MEMORY_FILE} | Shadow: {SHADOW_TRADES_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(fixed_stoploss_monitor_loop())
@@ -2653,6 +3111,9 @@ def get_pine_settings_dict():
         "ai_min_prob": SETTINGS["ai_min_prob"],
         "simulate_fees": SETTINGS.get("simulate_fees", True),
         "taker_fee_pct": SETTINGS.get("taker_fee_pct", 0.10),
+        "shadow_sim_enabled": SETTINGS.get("shadow_sim_enabled", True),
+        "shadow_learn_ai": SETTINGS.get("shadow_learn_ai", True),
+        "shadow_pine_use_filters": SETTINGS.get("shadow_pine_use_filters", True),
     }
 
 
@@ -2773,10 +3234,12 @@ async def api_train_ai():
 
 @app.post("/api/clean-reset-learning")
 async def api_clean_reset_learning():
-    global CLOSED_TRADES_HISTORY, AI_LEARNED_TRADES, PATTERN_MEMORY, AI_STATE, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global CLOSED_TRADES_HISTORY, AI_LEARNED_TRADES, PATTERN_MEMORY, AI_STATE, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS, SHADOW_OPEN_TRADES, SHADOW_CLOSED_TRADES
     CLOSED_TRADES_HISTORY.clear()
     AI_LEARNED_TRADES.clear()
     PATTERN_MEMORY.clear()
+    SHADOW_OPEN_TRADES.clear()
+    SHADOW_CLOSED_TRADES.clear()
     SYSTEM_LOG_ENTRIES.clear()
     SYSTEM_LOG_24H_ENTRIES.clear()
     SYSTEM_LOGS.clear()
@@ -2799,7 +3262,7 @@ async def api_clean_reset_learning():
     save_persistent_data()
     seed_sym = TOP_LIQUID_SYMBOLS[0] if TOP_LIQUID_SYMBOLS else "SOL-USDC"
     await train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
-    log_event("Cisty reset AI pamate, vzorov a historie obchodov vykonany pre novy zber vzoriek.", persist=True)
+    log_event("Cisty reset AI pamate, vzorov, shadow obchodov a historie vykonany pre novy zber vzoriek.", persist=True)
     return JSONResponse({"status": "success", "ai_readiness": compute_ai_readiness_info()})
 
 
@@ -2871,13 +3334,19 @@ async def update_pine_settings(request: Request):
         SETTINGS["simulate_fees"] = bool(payload.get("simulate_fees", SETTINGS.get("simulate_fees", True)))
         if "taker_fee_pct" in payload and payload["taker_fee_pct"] is not None:
             SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(payload.get("taker_fee_pct", SETTINGS.get("taker_fee_pct", 0.10)))))
+        if "shadow_sim_enabled" in payload:
+            SETTINGS["shadow_sim_enabled"] = bool(payload.get("shadow_sim_enabled"))
+        if "shadow_learn_ai" in payload:
+            SETTINGS["shadow_learn_ai"] = bool(payload.get("shadow_learn_ai"))
+        if "shadow_pine_use_filters" in payload:
+            SETTINGS["shadow_pine_use_filters"] = bool(payload.get("shadow_pine_use_filters"))
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
         sl_log = f"-{SETTINGS['fixed_sl_pct']}% (ZAP)" if SETTINGS["use_fixed_sl"] else "VYP"
         log_event(
             f"Nastavenia aktualizovane: Rezim={mode_val} (Fib={fib_val}), ZelenaHA={SETTINGS['require_green_ha_buy']}, "
-            f"LenBULL={SETTINGS['require_bull_tf_buy']}, HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL={sl_log}",
+            f"LenBULL={SETTINGS['require_bull_tf_buy']}, HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL={sl_log}, Shadow={SETTINGS['shadow_sim_enabled']}",
             persist=True,
         )
         return JSONResponse({"status": "success", "pine_settings": get_pine_settings_dict()})
@@ -3169,7 +3638,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
         .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
 
-        /* Quantum Visual Grid: Candlestick Chart + OKX Spot Top 24h Gainers (USDC) Scanner */
         .visual-desk-grid { display: grid; grid-template-columns: 1.48fr 1.22fr; gap: 12px; }
         .visual-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
         .visual-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -3384,6 +3852,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <span class="telemetry-item">Fixny SL: <span id="header-sl" class="telemetry-val">{% if SETTINGS.use_fixed_sl %}-{{ SETTINGS.fixed_sl_pct }}%{% else %}OFF{% endif %}</span></span>
                         <span class="telemetry-item">AI Model: <span id="header-ai" class="telemetry-val-cyan">Nacitavam...</span></span>
                         <span class="telemetry-item">AI Pamat (ulozene): <span id="header-ai-learned" class="telemetry-val">0 obchodov (0W / 0L)</span></span>
+                        <span class="telemetry-item">Shadow Pine WR: <span id="header-shadow-wr" class="telemetry-val-cyan">0.0% (0W / 0L)</span></span>
                     </div>
                 </div>
 
@@ -3473,34 +3942,61 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </section>
 
-        <!-- Quantum Visual Grid: Candlestick Chart + OKX 24h Spot Top Gainers (USDC) Scanner -->
         <section class="visual-desk-grid">
-            <div class="quantum-panel visual-card">
+            <div class="quantum-panel visual-card" id="center-ai-learning-card">
                 <div class="visual-header">
                     <div class="visual-title">
-                        <span>Heikin-Ashi + EMA9 + FIB Matrix</span>
-                        <span class="live-pill">LIVE STREAM</span>
-                        <span class="violet-pill" id="chart-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
+                        <span>Autonómne AI Učenie &amp; Imaginárny Pine Simulátor</span>
+                        <span class="live-pill">SHADOW LIVE</span>
+                        <span class="violet-pill" id="ai-card-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
                     </div>
-                    <div class="ribbon-group" id="chart-coin-buttons">
-                        <button class="btn btn-mini btn-active-pill chart-coin-btn" data-coin="NES" onclick="selectChartCoin('NES')">NES</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="ACE" onclick="selectChartCoin('ACE')">ACE</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="SKY" onclick="selectChartCoin('SKY')">SKY</button>
-                        <button class="btn btn-mini chart-coin-btn" data-coin="SPACE" onclick="selectChartCoin('SPACE')">SPACE</button>
+                    <div class="ribbon-group">
+                        <button class="btn btn-mini btn-on" onclick="manualTrainAi()">DOTRENOVAŤ AI</button>
                     </div>
                 </div>
-                <div class="chart-canvas-wrap">
-                    <canvas id="haFibCanvas" class="desk-canvas"></canvas>
-                    <div class="chart-crosshair-readout" id="chart-hover-info">Kurzor: pohybom nad grafom zobrazis cenu</div>
+
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:2px;">
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Imaginárne obchody</div>
+                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-total">0</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-open">Otvorené: 0</div>
+                    </div>
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Shadow W / L &amp; Win Rate</div>
+                        <div class="stat-value text-cyan" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-wr">0.0%</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-wl">0W / 0L</div>
+                    </div>
+                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
+                        <div class="stat-label" style="font-size:0.58rem;">Priemerný Shadow výsledok</div>
+                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-avg">+0.00%</div>
+                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-pnl">Spolu: +0.00 $</div>
+                    </div>
                 </div>
-                <div class="chart-legend">
+
+                <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-family:var(--font-mono);font-size:0.66rem;">
+                        <span>Aktuálna AI pravdepodobnosť: <b class="text-cyan" id="ai-card-prob">--</b></span>
+                        <span>Režim poradcu: <b class="text-yellow" id="ai-card-mode">ZBIERA VZORY</b></span>
+                        <span>AI Pamäť (ul./tr.): <b id="ai-card-memory">0 / 0 vz.</b></span>
+                    </div>
+                    <div style="font-family:var(--font-mono);font-size:0.64rem;color:var(--text-secondary);">
+                        Hlavné faktory signálu: <b class="text-cyan" id="ai-card-factors">--</b>
+                    </div>
+                    <div class="progress-track">
+                        <div id="ai-card-readiness-bar" class="progress-fill"></div>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:0.6rem;color:var(--text-muted);">
+                        <span id="ai-card-readiness-txt">Pripustnosť AI: 0.0% / cieľ 80.0%</span>
+                        <span id="ai-card-last-trade">Posledný shadow: --</span>
+                    </div>
+                </div>
+
+                <div class="chart-legend" style="margin-top:auto;">
                     <div class="legend-items">
-                        <span><i class="legend-dot" style="background:#10b981;"></i>HA Bull</span>
-                        <span><i class="legend-dot" style="background:#f43f5e;"></i>HA Bear</span>
-                        <span><i class="legend-dot" style="background:#22d3ee;"></i>EMA9</span>
-                        <span><i class="legend-dot" style="background:#f59e0b;"></i>Fib <span id="chart-fib-label">{{ SETTINGS.fib_choice }}</span></span>
+                        <span><i class="legend-dot" style="background:#22d3ee;"></i>DOKAZAL_SOM_TO_SYNC</span>
+                        <span><i class="legend-dot" style="background:#10b981;"></i>Bez brzdiacich filtrov</span>
                     </div>
-                    <span id="chart-live-readout" class="text-cyan">NES/USDC · --</span>
+                    <span id="ai-card-file-lbl" class="text-cyan">shadow_pine_trades.json</span>
                 </div>
             </div>
 
@@ -3572,6 +4068,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     </div>
                     <div class="progress-track">
                         <div id="ai-readiness-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="ai-readiness-top" style="font-size: 0.64rem; color: var(--text-secondary);">
+                        <span id="shadow-sim-summary">Shadow Pine simulator: nacitavam...</span>
                     </div>
                 </div>
 
@@ -3661,7 +4160,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">4. Ochrana TS / BE / TTP</div>
+                        <div class="settings-group-title">4. Ochrana TS / BE / TTP & Shadow</div>
                         <div class="setting-row">
                             <label for="pine-use-trailing">Trailing Stop zapnuty</label>
                             <input type="checkbox" id="pine-use-trailing" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}>
@@ -3690,67 +4189,51 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <label for="pine-ttp-callback">Odstup TTP (%)</label>
                             <input type="number" id="pine-ttp-callback" class="setting-input" min="0.05" max="50.0" step="0.05" value="{{ SETTINGS.ttp_callback_pct }}">
                         </div>
+                        <div class="setting-row">
+                            <label for="pine-shadow-enabled">Imaginárny Pine simulátor</label>
+                            <input type="checkbox" id="pine-shadow-enabled" class="setting-checkbox" {% if SETTINGS.shadow_sim_enabled %}checked{% endif %}>
+                        </div>
+                        <div class="setting-row">
+                            <label for="pine-shadow-filters">Použiť filtre na Shadow obchody</label>
+                            <input type="checkbox" id="pine-shadow-filters" class="setting-checkbox" {% if SETTINGS.shadow_pine_use_filters %}checked{% endif %}>
+                        </div>
+                        <div class="setting-row">
+                            <label for="pine-shadow-learn">Učiť AI zo Shadow obchodov</label>
+                            <input type="checkbox" id="pine-shadow-learn" class="setting-checkbox" {% if SETTINGS.shadow_learn_ai %}checked{% endif %}>
+                        </div>
                     </div>
                 </div>
 
                 <details class="adv-box">
-                    <summary>+ Rozsirene nastavenia (Oscilator, Pivot, Anti-Top)</summary>
+                    <summary>Pokrocile parametre indikatorov a ochrany proti nahlemu rastu (volitelne)</summary>
                     <div class="adv-grid">
                         <div class="settings-group">
-                            <div class="settings-group-title">Oscilator & Pivot</div>
-                            <div class="setting-row">
-                                <label for="pine-strict-buy">Prisnejsi filter BUY</label>
-                                <input type="checkbox" id="pine-strict-buy" class="setting-checkbox" {% if SETTINGS.strict_buy_filter %}checked{% endif %}>
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-fast-len">Rychla dlzka (Vol)</label>
-                                <input type="number" id="pine-fast-len" class="setting-input" min="1" max="200" step="1" value="{{ SETTINGS.fast_len }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-slow-len">Pomala dlzka (Vol)</label>
-                                <input type="number" id="pine-slow-len" class="setting-input" min="1" max="300" step="1" value="{{ SETTINGS.slow_len }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-signal-len">Signalna ciara (MA)</label>
-                                <input type="number" id="pine-signal-len" class="setting-input" min="1" max="200" step="1" value="{{ SETTINGS.signal_len }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-pred-look">Citlivost predikcie</label>
-                                <input type="number" id="pine-pred-look" class="setting-input" min="1" max="10" step="1" value="{{ SETTINGS.pred_look }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-pivot-len">Pivot dlzka (Fib)</label>
-                                <input type="number" id="pine-pivot-len" class="setting-input" min="1" max="10" step="1" value="{{ SETTINGS.pivot_len }}">
-                            </div>
+                            <div class="settings-group-title">Indikatory & Prisne filtre</div>
+                            <div class="setting-row"><label for="pine-fast-len">Rychla dlzka (Fast MA)</label><input type="number" id="pine-fast-len" class="setting-input" min="1" max="200" value="{{ SETTINGS.fast_len }}"></div>
+                            <div class="setting-row"><label for="pine-slow-len">Pomala dlzka (Slow MA)</label><input type="number" id="pine-slow-len" class="setting-input" min="1" max="300" value="{{ SETTINGS.slow_len }}"></div>
+                            <div class="setting-row"><label for="pine-signal-len">Signalna dlzka</label><input type="number" id="pine-signal-len" class="setting-input" min="1" max="200" value="{{ SETTINGS.signal_len }}"></div>
+                            <div class="setting-row"><label for="pine-pred-look">Predikcia (Lookback)</label><input type="number" id="pine-pred-look" class="setting-input" min="1" max="10" value="{{ SETTINGS.pred_look }}"></div>
+                            <div class="setting-row"><label for="pine-pivot-len">Dlzka pivotu (Pivot Len)</label><input type="number" id="pine-pivot-len" class="setting-input" min="1" max="10" value="{{ SETTINGS.pivot_len }}"></div>
+                            <div class="setting-row"><label for="pine-strict-filter">Prisny nakupny filter</label><input type="checkbox" id="pine-strict-filter" class="setting-checkbox" {% if SETTINGS.strict_buy_filter %}checked{% endif %}></div>
                         </div>
-
                         <div class="settings-group">
-                            <div class="settings-group-title">Anti-Top (volitelne)</div>
-                            <div class="setting-row">
-                                <label for="pine-use-anti-top">Anti-Top filter zapnuty</label>
-                                <input type="checkbox" id="pine-use-anti-top" class="setting-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}>
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-max-pump">Max rast sviecky (%)</label>
-                                <input type="number" id="pine-max-pump" class="setting-input" min="0.1" max="5.0" step="0.1" value="{{ SETTINGS.max_candle_pump_pct }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-max-ema-dist">Max nad EMA9 (%)</label>
-                                <input type="number" id="pine-max-ema-dist" class="setting-input" min="0.1" max="5.0" step="0.1" value="{{ SETTINGS.max_ema9_dist_pct }}">
-                            </div>
-                            <div class="setting-row">
-                                <label for="pine-max-wick">Max horny knot (0.1-0.9)</label>
-                                <input type="number" id="pine-max-wick" class="setting-input" min="0.1" max="0.9" step="0.05" value="{{ SETTINGS.max_upper_wick_ratio }}">
-                            </div>
+                            <div class="settings-group-title">Ochrana proti nahlemu rastu & AI prah</div>
+                            <div class="setting-row"><label for="pine-block-sideways">Blokovat bocny trh</label><input type="checkbox" id="pine-block-sideways" class="setting-checkbox" {% if SETTINGS.block_sideways_buy %}checked{% endif %}></div>
+                            <div class="setting-row"><label for="pine-min-rel-vol">Min. relativny objem</label><input type="number" id="pine-min-rel-vol" class="setting-input" min="0" max="5" step="0.1" value="{{ SETTINGS.min_rel_volume }}"></div>
+                            <div class="setting-row"><label for="pine-anti-chase">Ochrana proti nahlemu rastu</label><input type="checkbox" id="pine-anti-chase" class="setting-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}></div>
+                            <div class="setting-row"><label for="pine-max-pump">Max. rast sviecky (%)</label><input type="number" id="pine-max-pump" class="setting-input" min="0.1" max="5" step="0.05" value="{{ SETTINGS.max_candle_pump_pct }}"></div>
+                            <div class="setting-row"><label for="pine-max-ema-dist">Max. odstup nad EMA9 (%)</label><input type="number" id="pine-max-ema-dist" class="setting-input" min="0.1" max="5" step="0.05" value="{{ SETTINGS.max_ema9_dist_pct }}"></div>
+                            <div class="setting-row"><label for="pine-max-wick">Max. horny knot (0.1-0.95)</label><input type="number" id="pine-max-wick" class="setting-input" min="0.1" max="0.95" step="0.05" value="{{ SETTINGS.max_upper_wick_ratio }}"></div>
+                            <div class="setting-row"><label for="pine-max-slip">Max. sklz ceny (%)</label><input type="number" id="pine-max-slip" class="setting-input" min="0.05" max="5" step="0.05" value="{{ SETTINGS.max_entry_slip_pct }}"></div>
+                            <div class="setting-row"><label for="pine-ai-min-prob">Min. AI pravdepodobnost</label><input type="number" id="pine-ai-min-prob" class="setting-input" min="0.25" max="0.9" step="0.01" value="{{ SETTINGS.ai_min_prob }}"></div>
                         </div>
                     </div>
                 </details>
 
                 <div class="settings-footer">
-                    <span id="pine-save-status" class="save-status">Trvala pamat aktivna — data sa pri restartoch nemazu.</span>
-                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                        <button class="btn btn-off" onclick="cleanResetLearning()">CISTY RESET AI</button>
-                        <button class="btn" onclick="resetPineDefaults()">OBNOVIT ZAKLAD (PINE)</button>
+                    <span id="pine-save-status" class="save-status">Pripravene.</span>
+                    <div class="ribbon-group">
+                        <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.55);color:#fda4af;" onclick="cleanResetLearning()">CISTY RESET UCENIA</button>
                         <button class="btn btn-on" onclick="savePineSettings()">ULOZIT NASTAVENIA</button>
                     </div>
                 </div>
@@ -3759,1487 +4242,1231 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Active Positions Matrix (TTP / Trailing Stop / Break-Even / Volitelny Fixny SL)</span>
+                <span class="section-title">Imaginárne („Shadow“) Pine obchody (logika Pine skriptu + nastaviteľné filtre)</span>
+                <span id="shadow-badge-detail" class="text-cyan mono" style="font-size: 0.68rem;">WR: 0.0% · 0W / 0L · Otvorene: 0</span>
             </div>
             <div class="quantum-panel table-card">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Pair / TF</th>
-                            <th>Entry Price</th>
-                            <th>Current Price</th>
-                            <th>TP -> TTP Status</th>
-                            <th>Stop-Loss / TS</th>
-                            <th>Invested USDC</th>
-                            <th>Live PnL</th>
-                            <th>Emergency</th>
-                        </tr>
-                    </thead>
-                    <tbody id="active-position-tbody">
-                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh podla nastaveni v APEX...</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <section>
-            <div class="section-header">
-                <span class="section-title">Closed Trades History (Posledne uzavrete obchody)</span>
-                <span id="closed-trades-count" class="update-tag">0 obchodov</span>
-            </div>
-            <div class="quantum-panel table-card table-scroll" style="max-height: 205px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Cas</th>
-                            <th>Par</th>
-                            <th>Rezim</th>
-                            <th>Cisty PnL (%)</th>
-                            <th>Cisty PnL ($)</th>
-                            <th>Hruby / Poplatky</th>
-                            <th>Dovod predaja</th>
-                        </tr>
-                    </thead>
-                    <tbody id="closed-trades-tbody">
-                        <tr><td colspan="7" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <section>
-            <div class="section-header">
-                <span class="section-title">Live Market Scanner Status (Podporovane USDC pary · FIB: <span id="scanner-fib-level" class="text-yellow">{{ SETTINGS.fib_choice }}</span>)</span>
-                <div class="filter-bar">
-                    <button class="btn btn-mini btn-active-pill scanner-filter-btn" data-filter="ALL" onclick="setScannerFilter('ALL')">VSETKY</button>
-                    <button class="btn btn-mini scanner-filter-btn" data-filter="BUY" onclick="setScannerFilter('BUY')">BUY</button>
-                    <button class="btn btn-mini scanner-filter-btn" data-filter="BLOK" onclick="setScannerFilter('BLOK')">BLOK</button>
-                    <button class="btn btn-mini scanner-filter-btn" data-filter="IN_TRADE" onclick="setScannerFilter('IN_TRADE')">V OBCHODE</button>
-                    <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat coin..." oninput="updateState()">
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Cas</th>
+                                <th>Par / TF</th>
+                                <th>Rezim</th>
+                                <th>Vstup -> Vystup</th>
+                                <th>Dovoz vystupu</th>
+                                <th>Cisty PnL</th>
+                            </tr>
+                        </thead>
+                        <tbody id="shadow-trades-body">
+                            <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne Pine obchody.</td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
-            <div class="quantum-panel table-card table-scroll" style="max-height: 265px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Token / Par</th>
-                            <th>Cena</th>
-                            <th>1. Objem. Momentum</th>
-                            <th>2. Nakupny Impulz</th>
-                            <th>3. Stav Obchodu</th>
-                            <th>4. AI Skore</th>
-                            <th>5. Ochrana / SL</th>
-                            <th>6. Exekucny Pokyn</th>
-                        </tr>
-                    </thead>
-                    <tbody id="scanner-tbody">
-                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Nacitavam stav skenera...</td></tr>
-                    </tbody>
-                </table>
+        </section>
+
+        <section>
+            <div class="section-header">
+                <span class="section-title">Aktivne pozicie</span>
+                <span id="active-positions-count" class="text-cyan mono" style="font-size: 0.68rem;">0 / {{ SETTINGS.max_parallel }}</span>
+            </div>
+            <div class="quantum-panel table-card">
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Par</th>
+                                <th>Vstup</th>
+                                <th>Aktualna</th>
+                                <th>Mnozstvo</th>
+                                <th>Investicia</th>
+                                <th>Poplatky</th>
+                                <th>Cisty PnL</th>
+                                <th>Hruby PnL</th>
+                                <th>Ochrana (SL / TTP / TS / BE)</th>
+                                <th>Akcia</th>
+                            </tr>
+                        </thead>
+                        <tbody id="active-trades-body">
+                            <tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne otvorene pozicie.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
         <section>
             <div class="section-header">
-                <span class="section-title">24h System Execution Logs (Auto-cistenie po 2h)</span>
+                <span class="section-title">Trhovy skener (zive data)</span>
                 <div class="filter-bar">
-                    <span id="log-prune-info" class="update-tag">Auto-cistenie: kazde 2h (posledne: --) · 24h register: 0</span>
-                    <button class="btn btn-mini log-filter-btn btn-active-pill" data-logcat="ALL" onclick="setLogFilter('ALL')">ALL</button>
-                    <button class="btn btn-mini log-filter-btn" data-logcat="TRADE" onclick="setLogFilter('TRADE')">TRADE</button>
-                    <button class="btn btn-mini log-filter-btn" data-logcat="FILTER" onclick="setLogFilter('FILTER')">FILTER</button>
-                    <button class="btn btn-mini log-filter-btn" data-logcat="ERROR" onclick="setLogFilter('ERROR')">ERROR</button>
-                    <input type="text" id="log-search" class="filter-input" placeholder="Filter coin/text..." oninput="updateState()">
-                    <button class="btn btn-mini" onclick="exportLogs24h()">EXPORT 24H</button>
-                    <button class="btn btn-mini btn-off" onclick="clearLogsNow()">VYCISTIT 2H</button>
+                    <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat par..." oninput="renderScannerTable()">
+                    <button class="btn btn-mini btn-active-pill" id="filter-all" onclick="setScannerFilter('ALL')">Vsetky</button>
+                    <button class="btn btn-mini" id="filter-buy" onclick="setScannerFilter('BUY')">BUY</button>
+                    <button class="btn btn-mini" id="filter-pos" onclick="setScannerFilter('POS')">V pozicii</button>
+                </div>
+            </div>
+            <div class="quantum-panel table-card">
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Par</th>
+                                <th>Cena</th>
+                                <th>Oscilator</th>
+                                <th>Impulz</th>
+                                <th>AI Skore</th>
+                                <th>Pozicia</th>
+                                <th>Break-Even</th>
+                                <th>Trailing TP</th>
+                                <th>Stop (SL / TS)</th>
+                                <th>Signal</th>
+                            </tr>
+                        </thead>
+                        <tbody id="scanner-body">
+                            <tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:18px;">Nacitavam trhove data...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section>
+            <div class="section-header">
+                <span class="section-title">Historia obchodov</span>
+                <span class="text-muted mono" style="font-size: 0.66rem;">Posledne dokoncene obchody</span>
+            </div>
+            <div class="quantum-panel table-card">
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Cas</th>
+                                <th>Par</th>
+                                <th>Dovoz</th>
+                                <th>Cisty PnL</th>
+                                <th>Hruby PnL</th>
+                                <th>Poplatky</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-body">
+                            <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne uzavrete obchody.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section>
+            <div class="section-header">
+                <span class="section-title">Systemove logy</span>
+                <div class="filter-bar">
+                    <span id="log-retention-info" class="update-tag">Retencia: 2h (24h archiv) · Cistenie: --</span>
+                    <button class="btn btn-mini btn-active-pill" id="log-filter-ALL" onclick="setLogFilter('ALL')">Vsetky</button>
+                    <button class="btn btn-mini" id="log-filter-TRADE" onclick="setLogFilter('TRADE')">Obchody</button>
+                    <button class="btn btn-mini" id="log-filter-FILTER" onclick="setLogFilter('FILTER')">Filtre</button>
+                    <button class="btn btn-mini" id="log-filter-ERROR" onclick="setLogFilter('ERROR')">Chyby</button>
+                    <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.45);color:#fda4af;" onclick="clearSystemLogs()">VYCISTIT LOGY</button>
                 </div>
             </div>
             <div class="quantum-panel logs-box" id="logs-container">
-                <div class="log-line">[System Initialized] Cisty start — ziadne stare zaznamy.</div>
+                <div class="log-line">Cakam na systemove udalosti...</div>
             </div>
         </section>
     </div>
 
-    <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="confirm-modal">
         <div class="modal-card">
             <div class="modal-title" id="modal-title">Potvrdenie akcie</div>
-            <div class="modal-msg" id="modal-msg">Naozaj chcete pokracovat?</div>
+            <div class="modal-msg" id="modal-msg">Naozaj chcete vykonat tuto akciu?</div>
             <div class="modal-actions">
-                <button class="btn" id="modal-cancel-btn">Zrusit</button>
-                <button class="btn btn-on" id="modal-confirm-btn">Potvrdit</button>
+                <button class="btn btn-mini" onclick="closeConfirmModal(false)">Zrusit</button>
+                <button class="btn btn-mini btn-sell" id="modal-ok-btn" onclick="closeConfirmModal(true)">Potvrdit</button>
             </div>
         </div>
     </div>
-    <div id="toast-container" class="toast-container"></div>
+
+    <div class="toast-container" id="toast-container"></div>
+
+    <script id="apex-initial-data" type="application/json">
+        {
+            "isBotActive": {{ "true" if IS_BOT_ACTIVE else "false" }},
+            "currentTf": {{ CURRENT_TIMEFRAME|tojson }},
+            "maxParallel": {{ SETTINGS.max_parallel|int }},
+            "maxBudgetCap": {{ SETTINGS.max_budget_cap|int }},
+            "compoundingEnabled": {{ "true" if SETTINGS.compounding_enabled else "false" }},
+            "useBtcFilter": {{ "true" if SETTINGS.use_btc_filter else "false" }},
+            "fibChoice": {{ SETTINGS.fib_choice|tojson }},
+            "initialSymbols": {{ TOP_LIQUID_SYMBOLS|tojson }}
+        }
+    </script>
 
     <script>
-        let currentScannerFilter = "ALL";
-        let currentLogCategory = "ALL";
-        let latestLogs24h = [];
-        let selectedChartCoin = "NES";
-        let currentFibLevel = parseFloat("{{ SETTINGS.fib_choice }}") || 0.786;
+        const INITIAL_DATA = JSON.parse(document.getElementById("apex-initial-data").textContent || "{}");
+        let isBotActive = Boolean(INITIAL_DATA.isBotActive);
+        let currentTf = INITIAL_DATA.currentTf || "15M";
+        let maxParallel = Number(INITIAL_DATA.maxParallel || 1);
+        let maxBudgetCap = Number(INITIAL_DATA.maxBudgetCap || 1000);
+        let compoundingEnabled = Boolean(INITIAL_DATA.compoundingEnabled);
+        let useBtcFilter = Boolean(INITIAL_DATA.useBtcFilter);
+        let currentFibChoice = INITIAL_DATA.fibChoice || "0.786";
+        let availableSymbols = Array.isArray(INITIAL_DATA.initialSymbols) && INITIAL_DATA.initialSymbols.length ? INITIAL_DATA.initialSymbols : ["SOL-USDC", "SUI-USDC", "DOGE-USDC"];
 
-        // OKX 24h Spot Top Gainers na páre USDC (zoradené od najvyššieho 24h rastu %)
-        const OKX_SPOT_USDC_GAINERS_SNAPSHOT = [
-            { coin: "NES", instId: "NES/USDC", okxInstId: "NES-USDC", name: "Nesa", last: 0.2839, chgPct: 19.24, range24h: "0.2256 - 0.2925", vol24hM: 84.73, volBase: "89.90K NES", signal: "BUY" },
-            { coin: "ACE", instId: "ACE/USDC", okxInstId: "ACE-USDC", name: "ACE", last: 0.05298, chgPct: 13.54, range24h: "0.04442 - 0.05655", vol24hM: 6.25, volBase: "454.07K ACE", signal: "BUY" },
-            { coin: "SKY", instId: "SKY/USDC", okxInstId: "SKY-USDC", name: "Sky", last: 0.05161, chgPct: 11.86, range24h: "0.04499 - 0.05458", vol24hM: 1210.0, volBase: "989.43K SKY", signal: "BUY" },
-            { coin: "SPACE", instId: "SPACE/USDC", okxInstId: "SPACE-USDC", name: "Spacecoin", last: 0.004543, chgPct: 11.79, range24h: "0.004064 - 0.004677", vol24hM: 29.55, volBase: "2.54M SPACE", signal: "BUY" },
-            { coin: "NIGHT", instId: "NIGHT/USDC", okxInstId: "NIGHT-USDC", name: "Midnight", last: 0.053966, chgPct: 10.16, range24h: "0.047892 - 0.055380", vol24hM: 902.45, volBase: "4.74M NIGHT", signal: "BUY" },
-            { coin: "SENT", instId: "SENT/USDC", okxInstId: "SENT-USDC", name: "Sentient", last: 0.02486, chgPct: 9.13, range24h: "0.02203 - 0.02511", vol24hM: 178.70, volBase: "1.69M SENT", signal: "SCAN" },
-            { coin: "xANT", instId: "xANT/USDC", okxInstId: "XANT-USDC", name: "Anthropic", last: 91.36, chgPct: 6.78, range24h: "84.33 - 93.13", vol24hM: 48.39, volBase: "5.41K xANT", signal: "SCAN" },
-            { coin: "YB", instId: "YB/USDC", okxInstId: "YB-USDC", name: "Yield Basis", last: 0.06104, chgPct: 6.36, range24h: "0.05739 - 0.06348", vol24hM: 18.48, volBase: "22.24K YB", signal: "SCAN" },
-            { coin: "xSNDK", instId: "xSNDK/USDC", okxInstId: "XSNDK-USDC", name: "SanDisk", last: 85.52, chgPct: 5.26, range24h: "77.33 - 86.26", vol24hM: 20.98, volBase: "444.92 xSNDK", signal: "SCAN" },
-            { coin: "CFG", instId: "CFG/USDC", okxInstId: "CFG-USDC", name: "Centrifuge", last: 0.05963, chgPct: 3.90, range24h: "0.05528 - 0.07290", vol24hM: 9.60, volBase: "83.40K CFG", signal: "SCAN" },
-            { coin: "WIN", instId: "WIN/USDC", okxInstId: "WIN-USDC", name: "WINkLink", last: 0.00005520, chgPct: 3.86, range24h: "0.00005264 - 0.00005571", vol24hM: 51.21, volBase: "4.36M WIN", signal: "SCAN" },
-            { coin: "AUCTION", instId: "AUCTION/USDC", okxInstId: "AUCTION-USDC", name: "AUCTION", last: 2.614, chgPct: 3.16, range24h: "2.534 - 2.736", vol24hM: 19.05, volBase: "457.05 AUCTION", signal: "SCAN" },
-            { coin: "BABY", instId: "BABY/USDC", okxInstId: "BABY-USDC", name: "Babylon", last: 0.009644, chgPct: 3.02, range24h: "0.009361 - 0.009781", vol24hM: 49.94, volBase: "108.29K BABY", signal: "SCAN" },
-            { coin: "LQTY", instId: "LQTY/USDC", okxInstId: "LQTY-USDC", name: "Liquity", last: 0.1324, chgPct: 2.87, range24h: "0.1287 - 0.1324", vol24hM: 13.15, volBase: "1.43K LQTY", signal: "SCAN" },
-            { coin: "xTSLA", instId: "xTSLA/USDC", okxInstId: "XTSLA-USDC", name: "Tesla", last: 399.14, chgPct: 2.38, range24h: "383.57 - 401.46", vol24hM: 50.89, volBase: "128.36 xTSLA", signal: "SCAN" }
-        ].sort((a, b) => b.chgPct - a.chgPct);
+        let latestScannerData = {};
+        let latestActiveTrades = {};
+        let scannerFilter = "ALL";
+        let logFilter = "ALL";
+        let latestLogEntries = [];
+        let selectedChartCoin = (availableSymbols[0] || "SOL-USDC").split("-")[0];
+        let latestChartCandles = [];
+        let hoverCandleIdx = null;
+        let top24GainersCache = [];
+        let top5mPickSymbol = null;
+        let confirmResolver = null;
 
-        const COIN_BASE_PRICES = Object.fromEntries(
-            OKX_SPOT_USDC_GAINERS_SNAPSHOT.map(item => [item.coin, item.last])
-        );
+        const OKX_BASE_URLS = ["https://www.okx.com", "https://aws.okx.com"];
+        const EXCLUDED_SPOT_COINS = new Set(["BTC", "ETH", "USDT", "USDC", "DAI", "FDUSD", "EUR", "GBP"]);
 
-        let top24Pairs = [...OKX_SPOT_USDC_GAINERS_SNAPSHOT];
-        let top5mAdvisory = null;
-
-        function focusTop5mPick() {
-            if (top5mAdvisory && top5mAdvisory.top_pick && top5mAdvisory.top_pick.coin) {
-                selectChartCoin(top5mAdvisory.top_pick.coin);
-                showToastMessage(`Zvoleny 5M favorit: ${top5mAdvisory.top_pick.instId}`, "ok");
-            }
-        }
-
-        function renderTop5mAdvisoryBanner() {
-            const headEl = document.getElementById('top5m-pick-headline');
-            const reasonEl = document.getElementById('top5m-pick-reason');
-            const bannerEl = document.getElementById('top5m-pick-banner');
-            const focusBtn = document.getElementById('top5m-focus-btn');
-            if (!headEl || !reasonEl || !bannerEl) return;
-
-            if (!top5mAdvisory) {
-                headEl.innerText = "5M PORADCA: Cakam na 5m vyhodnotenie USDC Top Gainerov...";
-                headEl.className = "text-cyan";
-                return;
-            }
-            const isPick = top5mAdvisory.status === "PICK" && top5mAdvisory.top_pick;
-            headEl.innerText = top5mAdvisory.headline || "5M PORADCA";
-            headEl.className = isPick ? "text-green" : "text-yellow";
-            reasonEl.innerText = top5mAdvisory.reason || "";
-            bannerEl.style.borderColor = isPick ? "rgba(16, 185, 129, 0.55)" : "rgba(245, 158, 11, 0.45)";
-            bannerEl.style.background = isPick ? "rgba(16, 185, 129, 0.09)" : "rgba(245, 158, 11, 0.08)";
-            if (focusBtn) {
-                focusBtn.style.display = isPick ? "inline-flex" : "none";
-            }
-        }
-
-        async function refresh5mTopPick() {
-            try {
-                const res = await fetch('/api/5m-top-pick');
-                const data = await res.json();
-                if (data.status === 'success' && data.advisory) {
-                    top5mAdvisory = data.advisory;
-                    const cands = Array.isArray(top5mAdvisory.candidates) ? top5mAdvisory.candidates : [];
-                    if (cands.length > 0) {
-                        const byCoin = new Map(cands.map(c => [String(c.coin || "").toUpperCase(), c]));
-                        top24Pairs = top24Pairs.map(p => {
-                            const hit = byCoin.get(String(p.coin || "").toUpperCase());
-                            if (!hit) return p;
-                            return {
-                                ...p,
-                                score5m: hit.score_5m,
-                                verdict5m: hit.verdict,
-                                reason5m: hit.reason
-                            };
-                        });
-                    }
-                    renderTop5mAdvisoryBanner();
-                    renderTop24VolumeList();
-                }
-            } catch (e) {}
-        }
-        let hoverChartX = null;
-        let hoverChartY = null;
-
-        function formatPairPrice(price) {
-            const p = Number(price || 0);
-            if (!isFinite(p) || p <= 0) return "--";
-            if (p < 0.001) return p.toFixed(8);
-            if (p < 0.05) return p.toFixed(6);
-            if (p < 2) return p.toFixed(4);
-            return p.toFixed(2);
-        }
-
-        function generateHaSeries(coin) {
-            const matched = top24Pairs.find(p => p.coin === coin) || OKX_SPOT_USDC_GAINERS_SNAPSHOT.find(p => p.coin === coin);
-            const base = COIN_BASE_PRICES[coin] || (matched ? matched.last : 0.2839);
-            const chgFactor = matched ? (matched.chgPct / 100.0) : 0.05;
-            const volScale = base * 0.012;
-            const list = [];
-            const startRaw = Math.max(base * 0.65, base / (1 + Math.max(0.02, chgFactor)));
-            let prevOpen = startRaw;
-            let prevClose = startRaw;
-            let rawClose = startRaw;
-
-            for (let i = 0; i < 46; i++) {
-                const progress = i / 45;
-                const wave = Math.sin(i * 0.34) * volScale * 1.35 + Math.cos(i * 0.17) * volScale * 0.85;
-                const trendTarget = startRaw + (base - startRaw) * progress;
-                const o = rawClose;
-                const c = Math.max(base * 0.60, trendTarget + wave);
-                const h = Math.max(o, c) + Math.abs(Math.sin(i * 0.7)) * volScale * 0.65;
-                const l = Math.min(o, c) - Math.abs(Math.cos(i * 0.5)) * volScale * 0.65;
-                rawClose = c;
-
-                const haClose = (o + h + l + c) / 4;
-                const haOpen = i === 0 ? (o + c) / 2 : (prevOpen + prevClose) / 2;
-                const haHigh = Math.max(h, haOpen, haClose);
-                const haLow = Math.min(l, haOpen, haClose);
-                prevOpen = haOpen;
-                prevClose = haClose;
-                list.push({ o: haOpen, h: haHigh, l: haLow, c: haClose });
-            }
-            return list;
-        }
-
-        let haSeries = generateHaSeries("NES");
-        let liveTickPhase = 0;
-
-        function selectChartCoin(coin) {
-            const clean = String(coin || "NES").replace("/USDC", "").replace("-USDC", "").trim();
-            selectedChartCoin = clean;
-            document.querySelectorAll('.chart-coin-btn').forEach(b => {
-                b.classList.toggle('btn-active-pill', b.getAttribute('data-coin') === clean);
-            });
-            document.querySelectorAll('.top24-row').forEach(r => {
-                r.classList.toggle('selected-pair', r.getAttribute('data-coin') === clean);
-            });
-            const matched = top24Pairs.find(p => p.coin === clean);
-            const radarPairEl = document.getElementById('radar-active-pair');
-            const radarChgEl = document.getElementById('radar-active-chg');
-            const radarVolEl = document.getElementById('radar-active-vol');
-            if (radarPairEl) radarPairEl.innerText = matched ? matched.instId : `${clean}/USDC`;
-            if (radarChgEl && matched) {
-                radarChgEl.innerText = `${matched.chgPct >= 0 ? '+' : ''}${matched.chgPct.toFixed(2)}%`;
-                radarChgEl.className = matched.chgPct >= 0 ? "text-green" : "text-red";
-            }
-            if (radarVolEl && matched) radarVolEl.innerText = `$${matched.vol24hM.toFixed(2)}M`;
-            const customBuyInput = document.getElementById('custom-coin');
-            if (customBuyInput && !customBuyInput.value) {
-                customBuyInput.placeholder = clean;
-            }
-            haSeries = generateHaSeries(clean);
-        }
-
-        function attachChartHover() {
-            const canvas = document.getElementById('haFibCanvas');
-            if (!canvas) return;
-            canvas.addEventListener('mousemove', (e) => {
-                const rect = canvas.getBoundingClientRect();
-                hoverChartX = e.clientX - rect.left;
-                hoverChartY = e.clientY - rect.top;
-            });
-            canvas.addEventListener('mouseleave', () => {
-                hoverChartX = null;
-                hoverChartY = null;
-                const hInfo = document.getElementById('chart-hover-info');
-                if (hInfo) hInfo.innerText = "Kurzor: pohybom nad grafom zobrazis cenu";
-            });
-        }
-
-        function renderHaFibChart() {
-            const canvas = document.getElementById('haFibCanvas');
-            if (!canvas) return;
-            const dpr = window.devicePixelRatio || 1;
-            const rect = canvas.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return;
-            if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
-                canvas.width = Math.floor(rect.width * dpr);
-                canvas.height = Math.floor(rect.height * dpr);
-            }
-            const ctx = canvas.getContext('2d');
-            ctx.save();
-            ctx.scale(dpr, dpr);
-
-            const w = rect.width;
-            const h = rect.height;
-            ctx.clearRect(0, 0, w, h);
-
-            ctx.strokeStyle = 'rgba(34, 211, 238, 0.05)';
-            ctx.lineWidth = 1;
-            for (let gx = 42; gx < w - 58; gx += 46) {
-                ctx.beginPath(); ctx.moveTo(gx, 12); ctx.lineTo(gx, h - 22); ctx.stroke();
-            }
-            for (let gy = 22; gy < h - 22; gy += 40) {
-                ctx.beginPath(); ctx.moveTo(42, gy); ctx.lineTo(w - 58, gy); ctx.stroke();
-            }
-
-            liveTickPhase += 0.14;
-            const matched = top24Pairs.find(p => p.coin === selectedChartCoin) || OKX_SPOT_USDC_GAINERS_SNAPSHOT.find(p => p.coin === selectedChartCoin);
-            const base = COIN_BASE_PRICES[selectedChartCoin] || (matched ? matched.last : 0.2839);
-            const jitter = Math.sin(liveTickPhase) * base * 0.0022;
-            const lastBar = haSeries[haSeries.length - 1];
-            if (lastBar) {
-                const prevClose = lastBar.c;
-                const nextClose = Math.max(base * 0.65, base + jitter);
-                lastBar.c = nextClose;
-                lastBar.h = Math.max(lastBar.h, nextClose, prevClose);
-                lastBar.l = Math.min(lastBar.l, nextClose, prevClose);
-            }
-
-            const prices = [];
-            haSeries.forEach(c => { prices.push(c.h, c.l); });
-            const maxP = Math.max(...prices);
-            const minP = Math.min(...prices);
-            const pad = Math.max(1e-9, (maxP - minP) * 0.14);
-            const topP = maxP + pad;
-            const botP = Math.max(1e-9, minP - pad);
-            const plotTop = 24;
-            const plotBot = h - 24;
-            const plotLeft = 44;
-            const plotRight = w - 62;
-            const plotW = Math.max(40, plotRight - plotLeft);
-            const plotH = Math.max(30, plotBot - plotTop);
-
-            const yOf = (val) => plotTop + ((topP - val) / (topP - botP)) * plotH;
-
-            const fibLevel = currentFibLevel || 0.786;
-            const fibPrice = topP - (topP - botP) * fibLevel;
-            const fibY = yOf(fibPrice);
-            ctx.save();
-            ctx.setLineDash([5, 4]);
-            ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.moveTo(plotLeft, fibY);
-            ctx.lineTo(plotRight, fibY);
-            ctx.stroke();
-            ctx.restore();
-            ctx.fillStyle = '#f59e0b';
-            ctx.font = '600 10px "JetBrains Mono", monospace';
-            ctx.fillText(`FIB ${fibLevel}`, plotRight + 5, fibY + 3);
-
-            const ema9Series = [];
-            const k = 2 / (9 + 1);
-            haSeries.forEach((c, idx) => {
-                if (idx === 0) ema9Series.push(c.c);
-                else ema9Series.push(c.c * k + ema9Series[idx - 1] * (1 - k));
-            });
-
-            const stepX = plotW / haSeries.length;
-            const candleW = Math.max(3, Math.min(11, stepX * 0.62));
-
-            haSeries.forEach((c, idx) => {
-                const cx = plotLeft + idx * stepX + stepX * 0.5;
-                const isBull = c.c >= c.o;
-                const color = isBull ? '#10b981' : '#f43f5e';
-                ctx.strokeStyle = color;
-                ctx.lineWidth = 1.1;
-                ctx.beginPath();
-                ctx.moveTo(cx, yOf(c.h));
-                ctx.lineTo(cx, yOf(c.l));
-                ctx.stroke();
-
-                const yOpen = yOf(c.o);
-                const yClose = yOf(c.c);
-                const bodyTop = Math.min(yOpen, yClose);
-                const bodyH = Math.max(2, Math.abs(yClose - yOpen));
-                ctx.fillStyle = isBull ? 'rgba(16, 185, 129, 0.85)' : 'rgba(244, 63, 94, 0.85)';
-                ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
-            });
-
-            ctx.strokeStyle = '#22d3ee';
-            ctx.lineWidth = 1.75;
-            ctx.beginPath();
-            ema9Series.forEach((ev, idx) => {
-                const cx = plotLeft + idx * stepX + stepX * 0.5;
-                const ey = yOf(ev);
-                if (idx === 0) ctx.moveTo(cx, ey);
-                else ctx.lineTo(cx, ey);
-            });
-            ctx.stroke();
-
-            const lastVal = lastBar ? lastBar.c : base;
-            const lastY = yOf(lastVal);
-            ctx.fillStyle = '#071124';
-            ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
-            ctx.fillRect(plotRight + 3, lastY - 8, 56, 16);
-            ctx.strokeRect(plotRight + 3, lastY - 8, 56, 16);
-            ctx.fillStyle = '#22d3ee';
-            ctx.font = '600 9.5px "JetBrains Mono", monospace';
-            ctx.fillText(formatPairPrice(lastVal), plotRight + 6, lastY + 3);
-
-            if (hoverChartX !== null && hoverChartY !== null) {
-                const clampedX = Math.max(plotLeft, Math.min(plotRight, hoverChartX));
-                const clampedY = Math.max(plotTop, Math.min(plotBot, hoverChartY));
-                ctx.save();
-                ctx.setLineDash([3, 3]);
-                ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(clampedX, plotTop); ctx.lineTo(clampedX, plotBot);
-                ctx.moveTo(plotLeft, clampedY); ctx.lineTo(plotRight, clampedY);
-                ctx.stroke();
-                ctx.restore();
-
-                const hoveredPrice = topP - ((clampedY - plotTop) / plotH) * (topP - botP);
-                const hInfo = document.getElementById('chart-hover-info');
-                if (hInfo) {
-                    hInfo.innerText = `${selectedChartCoin}/USDC · Cena: ${formatPairPrice(hoveredPrice)} · Fib ${fibLevel}: ${formatPairPrice(fibPrice)}`;
-                }
-            }
-
-            const readout = document.getElementById('chart-live-readout');
-            if (readout) {
-                const chgTxt = matched ? ` (${matched.chgPct >= 0 ? '+' : ''}${matched.chgPct.toFixed(2)}% 24h)` : '';
-                readout.innerText = `${selectedChartCoin}/USDC · HA ${formatPairPrice(lastVal)}${chgTxt}`;
-            }
-            ctx.restore();
-        }
-
-        function renderTop24VolumeList() {
-            const listEl = document.getElementById('top24-volume-list');
-            if (!listEl) return;
-            const sortedPairs = [...top24Pairs].sort((a, b) => Number(b.chgPct || 0) - Number(a.chgPct || 0));
-            const maxGainer = Math.max(1.0, ...sortedPairs.map(p => Math.abs(Number(p.chgPct || 0))));
-
-            listEl.innerHTML = sortedPairs.map((item, idx) => {
-                const chg = Number(item.chgPct || 0);
-                const chgCls = chg >= 0 ? "text-green" : "text-red";
-                const chgStr = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
-                const meterPct = Math.min(100, Math.max(10, (Math.abs(chg) / maxGainer) * 100));
-                const isSel = item.coin === selectedChartCoin ? "selected-pair" : "";
-                const isTop5mPick = top5mAdvisory && top5mAdvisory.status === "PICK" && top5mAdvisory.top_pick && String(top5mAdvisory.top_pick.coin || "").toUpperCase() === String(item.coin || "").toUpperCase();
-                const sigCls = isTop5mPick ? "text-green" : (item.signal === "BUY" ? "text-green" : "text-cyan");
-                const scoreSuffix = (item.score5m !== undefined && item.score5m !== null) ? ` · ${Number(item.score5m).toFixed(0)}b` : "";
-                const badgeText = isTop5mPick ? `TOP 1 · 5M${scoreSuffix}` : (item.signal === "BUY" ? `BUY #${idx + 1}${scoreSuffix}` : `#${idx + 1} · ${item.signal}`);
-                return `
-                    <div class="top24-row ${isSel}" data-coin="${item.coin}" onclick="selectChartCoin('${item.coin}')" title="${item.name} · 24h rozsah ${item.range24h} · Objem ${item.volBase}">
-                        <div>
-                            <b>${item.instId}</b>
-                            <span class="gainer-subname">${item.name} · ${formatPairPrice(item.last)}</span>
-                        </div>
-                        <span class="${chgCls}">${chgStr}</span>
-                        <div>
-                            <div style="display:flex;justify-content:space-between;font-size:0.57rem;color:var(--text-secondary);">
-                                <span>24h: ${item.range24h}</span>
-                                <span>$${Number(item.vol24hM || 0).toFixed(2)}M</span>
-                            </div>
-                            <div class="vol-meter-track"><div class="vol-meter-fill" style="width:${meterPct.toFixed(0)}%;"></div></div>
-                        </div>
-                        <span class="${sigCls}" style="text-align:right;">${badgeText}</span>
-                    </div>
-                `;
-            }).join('');
-        }
-
-        async function refreshOkxTop24Volume(showToast = false) {
-            try {
-                const res = await fetch('/api/okx-top24-volume');
-                const data = await res.json();
-                if (data.status === 'success' && Array.isArray(data.pairs) && data.pairs.length > 0) {
-                    top24Pairs = data.pairs.map((p, idx) => {
-                        const baseCoin = String(p.coin || String(p.instId || "").split("-")[0] || "").trim();
-                        const snapMeta = OKX_SPOT_USDC_GAINERS_SNAPSHOT.find(s => s.coin.toUpperCase() === baseCoin.toUpperCase());
-                        const chgVal = Number(p.chg_24h_pct !== undefined ? p.chg_24h_pct : (snapMeta ? snapMeta.chgPct : 0));
-                        const lastVal = Number(p.last_price || (snapMeta ? snapMeta.last : 0));
-                        const volM = Number(p.vol_24h_m || 0);
-                        return {
-                            coin: snapMeta ? snapMeta.coin : baseCoin,
-                            instId: `${snapMeta ? snapMeta.coin : baseCoin}/USDC`,
-                            okxInstId: String(p.instId || `${baseCoin}-USDC`),
-                            name: snapMeta ? snapMeta.name : baseCoin,
-                            last: lastVal > 0 ? lastVal : (snapMeta ? snapMeta.last : 0),
-                            chgPct: chgVal,
-                            range24h: p.range_24h || (snapMeta ? snapMeta.range24h : "--"),
-                            vol24hM: volM,
-                            volBase: p.vol_base || (snapMeta ? snapMeta.volBase : ""),
-                            signal: p.signal || (idx < 5 ? "BUY" : "SCAN")
-                        };
-                    }).sort((a, b) => Number(b.chgPct || 0) - Number(a.chgPct || 0));
-
-                    top24Pairs.forEach(item => {
-                        if (Number(item.last) > 0) {
-                            COIN_BASE_PRICES[item.coin] = Number(item.last);
-                        }
-                    });
-                    haSeries = generateHaSeries(selectedChartCoin);
-                    renderTop24VolumeList();
-
-                    const matchedSel = top24Pairs.find(p => p.coin === selectedChartCoin) || top24Pairs[0];
-                    if (matchedSel) {
-                        const radarPairEl = document.getElementById('radar-active-pair');
-                        const radarChgEl = document.getElementById('radar-active-chg');
-                        const radarVolEl = document.getElementById('radar-active-vol');
-                        if (radarPairEl) radarPairEl.innerText = matchedSel.instId;
-                        if (radarChgEl) {
-                            radarChgEl.innerText = `${matchedSel.chgPct >= 0 ? '+' : ''}${Number(matchedSel.chgPct).toFixed(2)}%`;
-                            radarChgEl.className = matchedSel.chgPct >= 0 ? "text-green" : "text-red";
-                        }
-                        if (radarVolEl) radarVolEl.innerText = `$${Number(matchedSel.vol24hM || 0).toFixed(2)}M`;
-                    }
-
-                    const tag = document.getElementById('top24-updated-tag');
-                    const pill = document.getElementById('top24-source-pill');
-                    const cntLbl = document.getElementById('top24-count-lbl');
-                    if (tag) tag.innerText = `OKX ${data.updated_at || ''}`;
-                    if (pill) pill.innerText = data.is_live ? "OKX 24H LIVE" : "OKX 24H SNAPSHOT";
-                    if (cntLbl) cntLbl.innerText = `Spot Top Gainers · ${top24Pairs.length} USDC par (zoradene podla 24h %)`;
-                    if (showToast) showToastMessage("OKX 24h USDC gainers obnovene.", "ok");
-                }
-            } catch (e) {
-                if (showToast) showToastMessage("Chyba pri nacitani 24h USDC gainers z OKX.", "err");
-            }
-        }
-
-        function showToastMessage(msg, kind = "info") {
-            const container = document.getElementById("toast-container");
-            if (!container) return;
+        function showToast(msg, type = "info") {
+            const box = document.getElementById("toast-container");
+            if (!box) return;
             const el = document.createElement("div");
-            el.className = `toast ${kind === "ok" ? "toast-ok" : (kind === "err" ? "toast-err" : "")}`;
-            el.innerText = msg;
-            container.appendChild(el);
+            el.className = "toast" + (type === "ok" ? " toast-ok" : type === "err" ? " toast-err" : "");
+            el.textContent = msg;
+            box.appendChild(el);
             setTimeout(() => { el.remove(); }, 3400);
         }
 
-        function askConfirmation(title, message, onConfirm) {
-            const modal = document.getElementById("confirm-modal");
-            document.getElementById("modal-title").innerText = title;
-            document.getElementById("modal-msg").innerText = message;
-            const cancelBtn = document.getElementById("modal-cancel-btn");
-            const confirmBtn = document.getElementById("modal-confirm-btn");
-            const close = () => {
-                modal.classList.remove("open");
-                cancelBtn.onclick = null;
-                confirmBtn.onclick = null;
-            };
-            cancelBtn.onclick = close;
-            confirmBtn.onclick = async () => { close(); if (onConfirm) await onConfirm(); };
-            modal.classList.add("open");
-        }
-
-        async function toggleBot() {
-            const res = await fetch('/api/toggle-bot', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(data.is_bot_active ? "Bot aktivovany." : "Bot pozastaveny.", "ok"); updateState(); }
-        }
-        async function toggleBtcFilter() {
-            const res = await fetch('/api/toggle-btc-filter', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(`BTC filter: ${data.use_btc_filter ? 'ON' : 'OFF'}`, "ok"); updateState(); }
-        }
-        async function toggleCompounding() {
-            const res = await fetch('/api/toggle-compounding', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(`Compounding: ${data.compounding_enabled ? 'ON' : 'OFF'}`, "ok"); updateState(); }
-        }
-        async function setBudget(amt) {
-            const res = await fetch(`/api/set-budget/${amt}`, { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(`Rozpocet nastaveny na ${amt}.`, "ok"); updateState(); }
-        }
-        async function setParallel(cnt) {
-            const res = await fetch(`/api/set-parallel/${cnt}`, { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(`Paralelne obchody: ${cnt}x`, "ok"); updateState(); }
-        }
-        async function setTf(tfVal) {
-            const res = await fetch(`/api/set-tf/${tfVal}`, { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage(`Timeframe zmeneny na ${data.tf}.`, "ok"); updateState(); }
-        }
-
-        function collectPinePayload() {
-            return {
-                mode_choice: document.getElementById('pine-mode').value,
-                fib_choice: document.getElementById('pine-fib-choice').value,
-                require_green_ha_buy: document.getElementById('pine-green-ha').checked,
-                require_bull_tf_buy: document.getElementById('pine-require-bull').checked,
-                require_sell_before_rebuy: document.getElementById('pine-sell-before-rebuy').checked,
-                use_ai_filter: document.getElementById('pine-use-ai').checked,
-                use_fixed_sl: document.getElementById('pine-use-fixed-sl').checked,
-                fixed_sl_pct: parseFloat(document.getElementById('pine-fixed-sl-pct').value || "1.5"),
-                use_fixed_tp: document.getElementById('pine-use-fixed-tp').checked,
-                fixed_tp_pct: parseFloat(document.getElementById('pine-fixed-tp-pct').value || "1.2"),
-                use_ha_exit: document.getElementById('pine-use-ha-exit').checked,
-                ha_exit_consecutive: parseInt(document.getElementById('pine-ha-consec').value || "1", 10),
-                sell_on_osc_reversal: document.getElementById('pine-use-osc-sell').checked,
-                simulate_fees: document.getElementById('pine-sim-fees').checked,
-                taker_fee_pct: parseFloat(document.getElementById('pine-taker-fee').value || "0.10"),
-                use_trailing: document.getElementById('pine-use-trailing').checked,
-                trail_pct: parseFloat(document.getElementById('pine-trail-pct').value || "1.5"),
-                use_breakeven: document.getElementById('pine-use-be').checked,
-                be_trigger_pct: parseFloat(document.getElementById('pine-be-trigger').value || "1.2"),
-                use_trailing_tp: document.getElementById('pine-use-ttp').checked,
-                ttp_trigger_pct: parseFloat(document.getElementById('pine-ttp-trigger').value || "1.2"),
-                ttp_callback_pct: parseFloat(document.getElementById('pine-ttp-callback').value || "0.4"),
-                strict_buy_filter: document.getElementById('pine-strict-buy').checked,
-                fast_len: parseInt(document.getElementById('pine-fast-len').value || "5", 10),
-                slow_len: parseInt(document.getElementById('pine-slow-len').value || "20", 10),
-                signal_len: parseInt(document.getElementById('pine-signal-len').value || "9", 10),
-                pred_look: parseInt(document.getElementById('pine-pred-look').value || "3", 10),
-                pivot_len: parseInt(document.getElementById('pine-pivot-len').value || "2", 10),
-                use_anti_chase: document.getElementById('pine-use-anti-top').checked,
-                max_candle_pump_pct: parseFloat(document.getElementById('pine-max-pump').value || "0.9"),
-                max_ema9_dist_pct: parseFloat(document.getElementById('pine-max-ema-dist').value || "0.7"),
-                max_upper_wick_ratio: parseFloat(document.getElementById('pine-max-wick').value || "0.45")
-            };
-        }
-
-        function applySettingsToForm(s) {
-            if (!s) return;
-            document.getElementById('pine-mode').value = s.mode_choice || "FIB";
-            document.getElementById('pine-fib-choice').value = s.fib_choice || "0.786";
-            document.getElementById('pine-green-ha').checked = Boolean(s.require_green_ha_buy);
-            document.getElementById('pine-require-bull').checked = Boolean(s.require_bull_tf_buy);
-            document.getElementById('pine-sell-before-rebuy').checked = Boolean(s.require_sell_before_rebuy);
-            document.getElementById('pine-use-ai').checked = Boolean(s.use_ai_filter);
-            document.getElementById('pine-use-fixed-sl').checked = Boolean(s.use_fixed_sl);
-            document.getElementById('pine-fixed-sl-pct').value = s.fixed_sl_pct ?? 1.5;
-            document.getElementById('pine-use-fixed-tp').checked = Boolean(s.use_fixed_tp);
-            document.getElementById('pine-fixed-tp-pct').value = s.fixed_tp_pct ?? 1.2;
-            document.getElementById('pine-use-ha-exit').checked = Boolean(s.use_ha_exit);
-            document.getElementById('pine-ha-consec').value = String(s.ha_exit_consecutive ?? 1);
-            document.getElementById('pine-use-osc-sell').checked = Boolean(s.sell_on_osc_reversal);
-            document.getElementById('pine-sim-fees').checked = s.simulate_fees !== undefined ? Boolean(s.simulate_fees) : true;
-            document.getElementById('pine-taker-fee').value = s.taker_fee_pct ?? 0.10;
-            document.getElementById('pine-use-trailing').checked = Boolean(s.use_trailing);
-            document.getElementById('pine-trail-pct').value = s.trail_pct ?? 1.5;
-            document.getElementById('pine-use-be').checked = Boolean(s.use_breakeven);
-            document.getElementById('pine-be-trigger').value = s.be_trigger_pct ?? 1.2;
-            document.getElementById('pine-use-ttp').checked = Boolean(s.use_trailing_tp);
-            document.getElementById('pine-ttp-trigger').value = s.ttp_trigger_pct ?? 1.2;
-            document.getElementById('pine-ttp-callback').value = s.ttp_callback_pct ?? 0.4;
-            document.getElementById('pine-strict-buy').checked = Boolean(s.strict_buy_filter);
-            document.getElementById('pine-fast-len').value = s.fast_len ?? 5;
-            document.getElementById('pine-slow-len').value = s.slow_len ?? 20;
-            document.getElementById('pine-signal-len').value = s.signal_len ?? 9;
-            document.getElementById('pine-pred-look').value = s.pred_look ?? 3;
-            document.getElementById('pine-pivot-len').value = s.pivot_len ?? 2;
-            document.getElementById('pine-use-anti-top').checked = Boolean(s.use_anti_chase);
-            document.getElementById('pine-max-pump').value = s.max_candle_pump_pct ?? 0.9;
-            document.getElementById('pine-max-ema-dist').value = s.max_ema9_dist_pct ?? 0.7;
-            document.getElementById('pine-max-wick').value = s.max_upper_wick_ratio ?? 0.45;
-            document.getElementById('header-fib').innerText = s.fib_choice || "0.786";
-            document.getElementById('scanner-fib-level').innerText = s.fib_choice || "0.786";
-            document.getElementById('chart-fib-label').innerText = s.fib_choice || "0.786";
-            currentFibLevel = parseFloat(s.fib_choice || "0.786") || 0.786;
-            document.getElementById('header-sl').innerText = s.use_fixed_sl ? `-${s.fixed_sl_pct ?? 1.5}%` : "OFF";
-            document.getElementById('pine-active-badge').innerText = `REZIM: ${s.mode_choice || "FIB"} · FIB ${s.fib_choice || "0.786"}`;
-        }
-
-        async function savePineSettings() {
-            const payload = collectPinePayload();
-            const res = await fetch('/api/update-pine-settings', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        function askConfirmation(title, message) {
+            return new Promise((resolve) => {
+                confirmResolver = resolve;
+                document.getElementById("modal-title").textContent = title;
+                document.getElementById("modal-msg").textContent = message;
+                document.getElementById("confirm-modal").classList.add("open");
             });
-            const data = await res.json();
-            if (data.status === 'success') {
-                applySettingsToForm(data.pine_settings);
-                document.getElementById('pine-save-status').innerText = "Ulozene v trvalej pamati!";
-                showToastMessage("Nastavenia ulozene.", "ok");
-                updateState();
-            } else {
-                showToastMessage(data.message || "Chyba pri ukladani.", "err");
+        }
+
+        function closeConfirmModal(accepted) {
+            document.getElementById("confirm-modal").classList.remove("open");
+            if (confirmResolver) {
+                const fn = confirmResolver;
+                confirmResolver = null;
+                fn(Boolean(accepted));
             }
         }
 
-        async function resetPineDefaults() {
-            const defaults = {
-                mode_choice: "FIB", fib_choice: "0.786", require_green_ha_buy: false,
-                require_bull_tf_buy: false, require_sell_before_rebuy: false, use_ai_filter: false,
-                use_fixed_sl: false, fixed_sl_pct: 1.5, use_fixed_tp: false, fixed_tp_pct: 1.2,
-                use_ha_exit: true, ha_exit_consecutive: 1, sell_on_osc_reversal: false,
-                simulate_fees: true, taker_fee_pct: 0.10, use_trailing: true, trail_pct: 1.5,
-                use_breakeven: true, be_trigger_pct: 1.2, use_trailing_tp: true, ttp_trigger_pct: 1.2,
-                ttp_callback_pct: 0.4, strict_buy_filter: false, fast_len: 5, slow_len: 20,
-                signal_len: 9, pred_look: 3, pivot_len: 2, use_anti_chase: false,
-                max_candle_pump_pct: 0.9, max_ema9_dist_pct: 0.7, max_upper_wick_ratio: 0.45
-            };
-            applySettingsToForm(defaults);
-            await savePineSettings();
+        function formatPriceSmart(p) {
+            const num = Number(p || 0);
+            if (!isFinite(num) || num <= 0) return "--";
+            if (num >= 100) return num.toFixed(2);
+            if (num >= 1) return num.toFixed(4);
+            if (num >= 0.01) return num.toFixed(5);
+            return num.toFixed(6);
         }
 
-        async function manualTrainAi() {
-            const res = await fetch('/api/train-ai', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage("AI model dotrenovany.", "ok"); updateState(); }
-            else showToastMessage(data.message || "Chyba trenovania AI.", "err");
+        function formatCompactUsd(val) {
+            const n = Number(val || 0);
+            if (!isFinite(n) || n <= 0) return "$0";
+            if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
+            if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
+            if (n >= 1e3) return "$" + (n / 1e3).toFixed(1) + "K";
+            return "$" + n.toFixed(0);
         }
 
-        async function cleanResetLearning() {
-            askConfirmation(
-                "Cisty reset AI pamate",
-                "Vymaze historiu obchodov, vzory a natrenovane vahy AI a spusti novy trening. Pokracovat?",
-                async () => {
-                    const res = await fetch('/api/clean-reset-learning', { method: 'POST' });
-                    const data = await res.json();
-                    if (data.status === 'success') { showToastMessage("Cisty reset AI dokonceny.", "ok"); updateState(); }
+        async function fetchOkxPublicJson(pathAndQuery) {
+            for (const base of OKX_BASE_URLS) {
+                try {
+                    const resp = await fetch(base + pathAndQuery, { cache: "no-store" });
+                    if (!resp.ok) continue;
+                    const js = await resp.json();
+                    if (js && js.code === "0" && Array.isArray(js.data)) {
+                        return js.data;
+                    }
+                } catch (_) {}
+            }
+            return null;
+        }
+
+        function tfToOkxBar(tfStr) {
+            const low = String(tfStr || "15m").toLowerCase().trim();
+            if (low === "10m" || low === "20m") return "5m";
+            const allowed = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"]);
+            return allowed.has(low) ? low : "15m";
+        }
+
+        function calcEmaJs(vals, len) {
+            if (!vals.length) return [];
+            const k = 2 / (len + 1);
+            const out = [vals[0]];
+            for (let i = 1; i < vals.length; i++) {
+                out.push(vals[i] * k + out[i - 1] * (1 - k));
+            }
+            return out;
+        }
+
+        function renderHaFibChart() {
+            const canvas = document.getElementById("haFibCanvas");
+            if (!canvas) return;
+            const dpr = window.devicePixelRatio || 1;
+            const rect = canvas.getBoundingClientRect();
+            const w = Math.max(260, Math.floor(rect.width));
+            const h = Math.max(180, Math.floor(rect.height));
+            if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+                canvas.width = Math.floor(w * dpr);
+                canvas.height = Math.floor(h * dpr);
+            }
+            const ctx = canvas.getContext("2d");
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            ctx.clearRect(0, 0, w, h);
+
+            ctx.fillStyle = "#03060f";
+            ctx.fillRect(0, 0, w, h);
+
+            const padL = 10, padR = 64, padT = 26, padB = 22;
+            const plotW = Math.max(40, w - padL - padR);
+            const plotH = Math.max(40, h - padT - padB);
+
+            ctx.strokeStyle = "rgba(34, 211, 238, 0.08)";
+            ctx.lineWidth = 1;
+            for (let r = 0; r <= 4; r++) {
+                const gy = padT + (plotH * r) / 4;
+                ctx.beginPath();
+                ctx.moveTo(padL, gy);
+                ctx.lineTo(padL + plotW, gy);
+                ctx.stroke();
+            }
+
+            const candles = latestChartCandles;
+            if (!Array.isArray(candles) || candles.length < 5) {
+                ctx.fillStyle = "#64748b";
+                ctx.font = "12px 'JetBrains Mono', monospace";
+                ctx.fillText("Nacitavam zive sviecky z OKX...", padL + 16, padT + plotH / 2);
+                ctx.restore();
+                return;
+            }
+
+            const haList = [];
+            for (let i = 0; i < candles.length; i++) {
+                const c = candles[i];
+                const o = Number(c[1]), hi = Number(c[2]), lo = Number(c[3]), cl = Number(c[4]);
+                const haClose = (o + hi + lo + cl) / 4;
+                const haOpen = i === 0 ? (o + cl) / 2 : (haList[i - 1].haOpen + haList[i - 1].haClose) / 2;
+                const haHigh = Math.max(hi, haOpen, haClose);
+                const haLow = Math.min(lo, haOpen, haClose);
+                haList.push({ haOpen, haHigh, haLow, haClose, rawClose: cl });
+            }
+
+            const ema9 = calcEmaJs(haList.map(x => x.haClose), 9);
+            const lookback = haList.slice(-24);
+            let swingHigh = -Infinity, swingLow = Infinity;
+            for (const item of lookback) {
+                if (item.haHigh > swingHigh) swingHigh = item.haHigh;
+                if (item.haLow < swingLow) swingLow = item.haLow;
+            }
+            const fibRatio = parseFloat(currentFibChoice || "0.786") || 0.786;
+            const fibPrice = swingHigh - (swingHigh - swingLow) * fibRatio;
+
+            let minP = Infinity, maxP = -Infinity;
+            for (let i = 0; i < haList.length; i++) {
+                if (haList[i].haLow < minP) minP = haList[i].haLow;
+                if (haList[i].haHigh > maxP) maxP = haList[i].haHigh;
+                if (ema9[i] < minP) minP = ema9[i];
+                if (ema9[i] > maxP) maxP = ema9[i];
+            }
+            if (isFinite(fibPrice) && fibPrice > 0) {
+                minP = Math.min(minP, fibPrice);
+                maxP = Math.max(maxP, fibPrice);
+            }
+            const span = Math.max(1e-9, maxP - minP);
+            minP -= span * 0.06;
+            maxP += span * 0.06;
+            const yOf = (price) => padT + (1 - (price - minP) / (maxP - minP)) * plotH;
+
+            ctx.fillStyle = "#64748b";
+            ctx.font = "10px 'JetBrains Mono', monospace";
+            for (let r = 0; r <= 4; r++) {
+                const pVal = maxP - ((maxP - minP) * r) / 4;
+                const gy = padT + (plotH * r) / 4;
+                ctx.fillText(formatPriceSmart(pVal), padL + plotW + 6, gy + 3);
+            }
+
+            if (isFinite(fibPrice) && fibPrice >= minP && fibPrice <= maxP) {
+                const fy = yOf(fibPrice);
+                ctx.save();
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = "#f59e0b";
+                ctx.lineWidth = 1.25;
+                ctx.beginPath();
+                ctx.moveTo(padL, fy);
+                ctx.lineTo(padL + plotW, fy);
+                ctx.stroke();
+                ctx.restore();
+                ctx.fillStyle = "#f59e0b";
+                ctx.font = "bold 10px 'JetBrains Mono', monospace";
+                ctx.fillText("FIB " + fibRatio, padL + 6, fy - 4);
+            }
+
+            const count = haList.length;
+            const stepX = plotW / Math.max(1, count);
+            const bodyW = Math.max(2.5, Math.min(11, stepX * 0.62));
+
+            for (let i = 0; i < count; i++) {
+                const item = haList[i];
+                const cx = padL + i * stepX + stepX / 2;
+                const bull = item.haClose >= item.haOpen;
+                const color = bull ? "#10b981" : "#f43f5e";
+
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1.15;
+                ctx.beginPath();
+                ctx.moveTo(cx, yOf(item.haHigh));
+                ctx.lineTo(cx, yOf(item.haLow));
+                ctx.stroke();
+
+                const yTop = yOf(Math.max(item.haOpen, item.haClose));
+                const yBot = yOf(Math.min(item.haOpen, item.haClose));
+                const rectH = Math.max(1.5, yBot - yTop);
+                ctx.fillStyle = color;
+                ctx.fillRect(cx - bodyW / 2, yTop, bodyW, rectH);
+            }
+
+            ctx.strokeStyle = "#22d3ee";
+            ctx.lineWidth = 1.65;
+            ctx.beginPath();
+            for (let i = 0; i < count; i++) {
+                const cx = padL + i * stepX + stepX / 2;
+                const ey = yOf(ema9[i]);
+                if (i === 0) ctx.moveTo(cx, ey);
+                else ctx.lineTo(cx, ey);
+            }
+            ctx.stroke();
+
+            if (hoverCandleIdx !== null && hoverCandleIdx >= 0 && hoverCandleIdx < count) {
+                const hItem = haList[hoverCandleIdx];
+                const hx = padL + hoverCandleIdx * stepX + stepX / 2;
+                const hy = yOf(hItem.haClose);
+                ctx.strokeStyle = "rgba(241, 245, 249, 0.35)";
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(hx, padT);
+                ctx.lineTo(hx, padT + plotH);
+                ctx.moveTo(padL, hy);
+                ctx.lineTo(padL + plotW, hy);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                const infoEl = document.getElementById("chart-hover-info");
+                if (infoEl) {
+                    infoEl.textContent = "#" + (hoverCandleIdx + 1) + " · HA Close: " + formatPriceSmart(hItem.haClose) + " · EMA9: " + formatPriceSmart(ema9[hoverCandleIdx]);
                 }
-            );
+            }
+
+            const lastHa = haList[count - 1];
+            const lastEma = ema9[count - 1];
+            const readoutEl = document.getElementById("chart-live-readout");
+            if (readoutEl) {
+                readoutEl.textContent = selectedChartCoin + "/USDC · HA " + formatPriceSmart(lastHa.haClose) + " · EMA9 " + formatPriceSmart(lastEma);
+            }
+            ctx.restore();
         }
 
-        async function clearLogsNow() {
-            const res = await fetch('/api/clear-logs', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { showToastMessage("2h logy precistene.", "ok"); updateState(); }
-        }
-
-        function exportLogs24h() {
-            const items = latestLogs24h.length ? latestLogs24h : [];
-            const txt = items.map(e => e.line || `[${e.time || ''}] ${e.message || ''}`).join('\n');
-            const blob = new Blob([txt || "Ziadne 24h logy."], { type: "text/plain;charset=utf-8" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `apex_logs_24h_${new Date().toISOString().slice(0, 10)}.txt`;
-            a.click();
-            URL.revokeObjectURL(url);
-        }
-
-        async function manualBuyCustom() {
-            const inp = document.getElementById('custom-coin');
-            const coin = (inp.value || inp.placeholder || "").trim().toUpperCase();
-            if (!coin) return;
-            const res = await fetch(`/api/manual-buy/${encodeURIComponent(coin)}`, { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'success') { inp.value = ""; showToastMessage(`Manualny nakup ${data.symbol} odoslany.`, "ok"); updateState(); }
-            else showToastMessage(data.message || "Nakup zamietnuty.", "err");
-        }
-
-        async function sellSingleCoin(coin) {
-            askConfirmation(`Predat ${coin}`, `Naozaj chcete okamzite predat poziciu ${coin}?`, async () => {
-                const res = await fetch(`/api/sell-coin/${encodeURIComponent(coin)}`, { method: 'POST' });
-                const data = await res.json();
-                if (data.status === 'success') { showToastMessage(`Pozicia ${data.sold} predana.`, "ok"); updateState(); }
-                else showToastMessage(data.message || "Chyba predaja.", "err");
+        async function loadChartCandlesForCoin(coin) {
+            selectedChartCoin = String(coin || "SOL").toUpperCase();
+            document.querySelectorAll(".chart-coin-btn").forEach((btn) => {
+                btn.classList.toggle("btn-active-pill", btn.dataset.coin === selectedChartCoin);
             });
+            const tfPill = document.getElementById("chart-tf-pill");
+            if (tfPill) tfPill.textContent = currentTf;
+            const fibLbl = document.getElementById("chart-fib-label");
+            if (fibLbl) fibLbl.textContent = currentFibChoice;
+
+            const bar = tfToOkxBar(currentTf);
+            const rows = await fetchOkxPublicJson("/api/v5/market/candles?instId=" + selectedChartCoin + "-USDC&bar=" + bar + "&limit=65");
+            if (rows && rows.length) {
+                latestChartCandles = rows.slice().reverse();
+                renderHaFibChart();
+            }
         }
 
-        async function sellNow() {
-            askConfirmation("Predat vsetky pozicie", "Naozaj chcete okamzite uzavriet vsetky otvorene pozicie?", async () => {
-                const res = await fetch('/api/sell-now', { method: 'POST' });
-                const data = await res.json();
-                if (data.status === 'success') { showToastMessage("Vsetky pozicie zatvorene.", "ok"); updateState(); }
-                else showToastMessage(data.message || "Chyba predaja.", "err");
-            });
+        function selectChartCoin(coin) {
+            loadChartCandlesForCoin(coin);
+            const match = top24GainersCache.find((x) => x.coin === coin);
+            if (match) {
+                updateRadarMeta(match);
+            }
+        }
+
+        function updateRadarMeta(item) {
+            const pairEl = document.getElementById("radar-active-pair");
+            const chgEl = document.getElementById("radar-active-chg");
+            const volEl = document.getElementById("radar-active-vol");
+            if (pairEl) pairEl.textContent = item.pair;
+            if (chgEl) {
+                chgEl.textContent = (item.chg24h >= 0 ? "+" : "") + item.chg24h.toFixed(2) + "%";
+                chgEl.className = item.chg24h >= 0 ? "text-green" : "text-red";
+            }
+            if (volEl) volEl.textContent = formatCompactUsd(item.volUsd24h);
+        }
+
+        function computeBest5mPick(list) {
+            if (!Array.isArray(list) || !list.length) return null;
+            let best = null;
+            for (const item of list) {
+                const sc = latestScannerData[item.coin] || {};
+                const chg = Number(item.chg24h || 0);
+                const volM = Number(item.volUsd24h || 0) / 1e6;
+                const isBull = sc.momentum === "SILNE" || sc.signal === "BUY" || sc.signal === "BULLISH";
+                const overheated = chg > 45.0;
+                let score = Math.min(25, Math.max(0, chg)) * 1.4 + Math.min(25, Math.log10(Math.max(1, volM)) * 10);
+                if (isBull) score += 22;
+                if (sc.signal === "BUY") score += 15;
+                if (overheated) score -= 18;
+                const reasons = [];
+                reasons.push("24h " + (chg >= 0 ? "+" : "") + chg.toFixed(1) + "%");
+                reasons.push("objem " + formatCompactUsd(item.volUsd24h));
+                if (isBull) reasons.push("silny impulz");
+                if (overheated) reasons.push("pozor na prehriatie");
+                if (!best || score > best.score) {
+                    best = { item, score, reason: reasons.join(" · ") };
+                }
+            }
+            return best;
+        }
+
+        function focusTop5mPick() {
+            if (!top5mPickSymbol) return;
+            selectChartCoin(top5mPickSymbol);
+            showToast("Vybrany 5m favorit: " + top5mPickSymbol + "/USDC", "ok");
+        }
+
+        function renderTop24GainersList() {
+            const wrap = document.getElementById("top24-volume-list");
+            if (!wrap) return;
+            const pick = computeBest5mPick(top24GainersCache);
+            const headlineEl = document.getElementById("top5m-pick-headline");
+            const reasonEl = document.getElementById("top5m-pick-reason");
+            const focusBtn = document.getElementById("top5m-focus-btn");
+            if (pick && headlineEl && reasonEl) {
+                top5mPickSymbol = pick.item.coin;
+                headlineEl.textContent = "5M PORADCA: " + pick.item.pair + " (" + (pick.item.chg24h >= 0 ? "+" : "") + pick.item.chg24h.toFixed(2) + "%)";
+                reasonEl.textContent = pick.reason;
+                if (focusBtn) {
+                    focusBtn.style.display = "inline-flex";
+                    focusBtn.textContent = "GRAF " + pick.item.coin;
+                }
+            }
+
+            if (!top24GainersCache.length) {
+                wrap.innerHTML = '<div class="top24-row"><b>--/USDC</b><span>--</span><span>Ziadne USDC spot pary</span><span>--</span></div>';
+                return;
+            }
+            const maxVol = Math.max(...top24GainersCache.map((x) => x.volUsd24h || 1), 1);
+            wrap.innerHTML = top24GainersCache.slice(0, 10).map((item, idx) => {
+                const pctWidth = Math.max(8, Math.min(100, ((item.volUsd24h || 0) / maxVol) * 100));
+                const isSel = item.coin === selectedChartCoin;
+                const chgSign = item.chg24h >= 0 ? "+" : "";
+                const chgCls = item.chg24h >= 0 ? "text-green" : "text-red";
+                return (
+                    '<div class="top24-row' + (isSel ? ' selected-pair' : '') + '" onclick="selectChartCoin(\'' + item.coin + '\')">' +
+                        '<div><b>' + item.pair + '</b><span class="gainer-subname">' + formatCompactUsd(item.volUsd24h) + '</span></div>' +
+                        '<span class="' + chgCls + '">' + chgSign + item.chg24h.toFixed(2) + '%</span>' +
+                        '<div><span>' + formatPriceSmart(item.last) + '</span><div class="vol-meter-track"><div class="vol-meter-fill" style="width:' + pctWidth.toFixed(1) + '%"></div></div></div>' +
+                        '<span class="text-cyan">#' + (idx + 1) + ' GAIN</span>' +
+                    '</div>'
+                );
+            }).join("");
+        }
+
+        async function refreshOkxTop24Volume(notify = false) {
+            const tickers = await fetchOkxPublicJson("/api/v5/market/tickers?instType=SPOT");
+            if (!tickers) return;
+            const parsed = [];
+            for (const t of tickers) {
+                const inst = String(t.instId || "");
+                if (!inst.endsWith("-USDC")) continue;
+                const coin = inst.split("-")[0];
+                if (EXCLUDED_SPOT_COINS.has(coin)) continue;
+                const last = Number(t.last || 0);
+                const open24 = Number(t.open24h || 0);
+                const volCcy24h = Number(t.volCcy24h || 0);
+                if (last <= 0 || volCcy24h < 100000) continue;
+                const chg24h = open24 > 0 ? ((last - open24) / open24) * 100 : 0;
+                parsed.push({
+                    coin,
+                    pair: coin + "/USDC",
+                    last,
+                    chg24h,
+                    volUsd24h: volCcy24h,
+                });
+            }
+            parsed.sort((a, b) => b.chg24h - a.chg24h);
+            top24GainersCache = parsed.slice(0, 12);
+            const tagEl = document.getElementById("top24-updated-tag");
+            if (tagEl) {
+                tagEl.textContent = "Sync " + new Date().toLocaleTimeString("sk-SK");
+            }
+            if (top24GainersCache.length) {
+                const activeItem = top24GainersCache.find((x) => x.coin === selectedChartCoin) || top24GainersCache[0];
+                updateRadarMeta(activeItem);
+            }
+            renderTop24GainersList();
+            if (notify) showToast("OKX 24h USDC Top Gainers aktualizovani", "ok");
+        }
+
+        function renderShadowTradesTable(shadowInfo) {
+            const body = document.getElementById("shadow-trades-body");
+            const badge = document.getElementById("shadow-badge-detail");
+            const sumEl = document.getElementById("shadow-sim-summary");
+            const hdrWr = document.getElementById("header-shadow-wr");
+            if (!shadowInfo) return;
+
+            const wrTxt = Number(shadowInfo.win_rate || 0).toFixed(1) + "% (" + Number(shadowInfo.wins || 0) + "W / " + Number(shadowInfo.losses || 0) + "L)";
+            if (hdrWr) {
+                hdrWr.textContent = wrTxt;
+                hdrWr.className = Number(shadowInfo.net_pnl || 0) >= 0 ? "telemetry-val" : "text-red";
+            }
+            if (badge) {
+                badge.textContent = "WR: " + wrTxt + " · Otvorene: " + Number(shadowInfo.open_count || 0) + " · Cisty PnL: " + (Number(shadowInfo.net_pnl || 0) >= 0 ? "+" : "") + Number(shadowInfo.net_pnl || 0).toFixed(2) + " $";
+            }
+            if (sumEl) {
+                sumEl.textContent =
+                    "Shadow Pine simulator (" + (shadowInfo.enabled ? "ZAPNUTY" : "VYPNUTY") +
+                    " · Filtre: " + (document.getElementById("pine-shadow-filters")?.checked ? "ON" : "OFF") +
+                    " · AI ucenie: " + (shadowInfo.learn_ai ? "ON" : "OFF") +
+                    ") · WR: " + wrTxt +
+                    " · Otvorene: " + Number(shadowInfo.open_count || 0) +
+                    " · Cisty PnL: " + (Number(shadowInfo.net_pnl || 0) >= 0 ? "+" : "") + Number(shadowInfo.net_pnl || 0).toFixed(2) + " $" +
+                    " · Súbor: " + (shadowInfo.file || "shadow_pine_trades.json");
+            }
+
+            if (!body) return;
+            const trades = Array.isArray(shadowInfo.recent_trades) ? shadowInfo.recent_trades : [];
+            if (!trades.length) {
+                body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne Pine obchody.</td></tr>';
+                return;
+            }
+            body.innerHTML = trades.map((t) => {
+                const pnlU = Number(t.pnl_usdc || 0);
+                const pnlP = Number(t.pnl_pct || 0);
+                const cls = pnlU >= 0 ? "text-green" : "text-red";
+                const sign = pnlU >= 0 ? "+" : "";
+                return (
+                    "<tr>" +
+                        "<td>" + (t.time || "--") + "</td>" +
+                        "<td><b>" + (t.symbol || "--") + "</b> <span style='color:var(--text-muted)'>(" + (t.tf || "") + ")</span></td>" +
+                        "<td>" + (t.mode || "--") + "</td>" +
+                        "<td>" + formatPriceSmart(t.entry_price) + " &rarr; " + formatPriceSmart(t.exit_price) + "</td>" +
+                        "<td>" + (t.reason || "--") + "</td>" +
+                        "<td class='" + cls + "'>" + sign + pnlP.toFixed(2) + "% (" + sign + pnlU.toFixed(2) + " $)</td>" +
+                    "</tr>"
+                );
+            }).join("");
         }
 
         function setScannerFilter(f) {
-            currentScannerFilter = f;
-            document.querySelectorAll('.scanner-filter-btn').forEach(b => b.classList.toggle('btn-active-pill', b.getAttribute('data-filter') === f));
-            updateState();
+            scannerFilter = f;
+            ["ALL", "BUY", "POS"].forEach((k) => {
+                const b = document.getElementById("filter-" + k.toLowerCase());
+                if (b) b.classList.toggle("btn-active-pill", k === f);
+            });
+            renderScannerTable();
         }
+
+        function renderScannerTable() {
+            const body = document.getElementById("scanner-body");
+            if (!body) return;
+            const q = (document.getElementById("scanner-search")?.value || "").trim().toUpperCase();
+            const entries = Object.entries(latestScannerData || {}).filter(([coin, info]) => {
+                if (!info || !info.symbol) return false;
+                if (q && !info.symbol.toUpperCase().includes(q) && !coin.toUpperCase().includes(q)) return false;
+                const inPos = Boolean(latestActiveTrades[coin]);
+                if (scannerFilter === "BUY") return info.signal === "BUY" || String(info.exec_signal || "").includes("NAKUPIT");
+                if (scannerFilter === "POS") return inPos;
+                return true;
+            });
+
+            if (!entries.length) {
+                body.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne pary zodpovedajuce filtru.</td></tr>';
+                return;
+            }
+
+            body.innerHTML = entries.map(([coin, info]) => {
+                const sig = info.signal || "CAKA";
+                const sigCls = sig === "BUY" ? "text-green" : (sig === "SELL" || sig === "BLOK" || sig === "CERVENA HA" ? "text-red" : (sig === "BULLISH" ? "text-cyan" : "text-yellow"));
+                return (
+                    "<tr>" +
+                        "<td><b>" + info.symbol + "</b></td>" +
+                        "<td>" + formatPriceSmart(info.price) + "</td>" +
+                        "<td>" + Number(info.oscillator || 0).toFixed(2) + "</td>" +
+                        "<td>" + (info.impulse || "--") + "</td>" +
+                        "<td>" + (info.ai_score || "--") + "</td>" +
+                        "<td>" + (info.trade_status || "---") + "</td>" +
+                        "<td>" + (info.be_status || "--") + "</td>" +
+                        "<td>" + (info.ttp_status || "--") + "</td>" +
+                        "<td>" + (info.ts_status || "--") + "</td>" +
+                        "<td class='" + sigCls + "'>" + (info.exec_signal || sig) + "</td>" +
+                    "</tr>"
+                );
+            }).join("");
+        }
+
         function setLogFilter(cat) {
-            currentLogCategory = cat;
-            document.querySelectorAll('.log-filter-btn').forEach(b => b.classList.toggle('btn-active-pill', b.getAttribute('data-logcat') === cat));
-            updateState();
+            logFilter = cat;
+            ["ALL", "TRADE", "FILTER", "ERROR"].forEach((k) => {
+                const btn = document.getElementById("log-filter-" + k);
+                if (btn) btn.classList.toggle("btn-active-pill", k === cat);
+            });
+            renderLogs();
         }
 
-        async function updateState() {
+        function renderLogs() {
+            const box = document.getElementById("logs-container");
+            if (!box) return;
+            const filtered = (latestLogEntries || []).filter((e) => {
+                if (!e) return false;
+                if (logFilter === "ALL") return true;
+                return (e.category || "INFO") === logFilter;
+            });
+            if (!filtered.length) {
+                box.innerHTML = '<div class="log-line">Ziadne zaznamy pre zvoleny filter.</div>';
+                return;
+            }
+            box.innerHTML = filtered.slice(0, 120).map((e) => {
+                const cat = e.category || "INFO";
+                const cls = cat === "ERROR" ? "text-red" : (cat === "TRADE" ? "text-green" : (cat === "FILTER" ? "text-yellow" : ""));
+                return '<div class="log-line ' + cls + '">' + (e.line || "") + "</div>";
+            }).join("");
+        }
+
+        async function postAction(url, confirmTitle = null, confirmText = null) {
+            if (confirmTitle && confirmText) {
+                const ok = await askConfirmation(confirmTitle, confirmText);
+                if (!ok) return null;
+            }
             try {
-                const res = await fetch('/api/state');
-                const data = await res.json();
-
-                document.getElementById('header-balance').innerText = `${Number(data.balance || 0).toFixed(2)} ${data.balance_ccy || 'USDC'}`;
-                document.getElementById('header-tf').innerText = data.timeframe || '15M';
-                document.getElementById('chart-tf-pill').innerText = data.timeframe || '15M';
-                document.getElementById('current-stage').innerText = data.stage || '';
-                document.getElementById('last-update-tag').innerText = `Aktualizacia: ${data.last_update || '--:--:--'}`;
-
-                const regime = String(data.market_regime || 'BULL').toUpperCase();
-                const badge = document.getElementById('market-regime-badge');
-                badge.className = 'regime-badge ' + (regime === 'SIDEWAYS' ? 'regime-sideways' : (regime === 'BEAR' ? 'regime-bear' : 'regime-bull'));
-                badge.innerText = regime === 'SIDEWAYS' ? 'BOCNY TRH (SIDEWAYS)' : (regime === 'BEAR' ? 'MEDVEDI TRH (BEAR)' : 'BYCI TRH (BULL)');
-
-                document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('btn-active-pill', b.getAttribute('data-tf').toUpperCase() === String(data.timeframe || '').toUpperCase()));
-                document.querySelectorAll('.parallel-btn').forEach(b => b.classList.toggle('btn-active-pill', Number(b.getAttribute('data-val')) === Number(data.max_parallel)));
-                document.querySelectorAll('.budget-btn').forEach(b => b.classList.toggle('btn-active-pill', Number(b.getAttribute('data-val')) === Number(data.max_budget_cap)));
-
-                const botBtn = document.getElementById('bot-btn');
-                botBtn.className = 'btn ' + (data.is_bot_active ? 'btn-on' : 'btn-off');
-                botBtn.innerText = data.is_bot_active ? 'ACTIVE' : 'PAUSED';
-
-                const btcBtn = document.getElementById('btc-btn');
-                btcBtn.className = 'btn ' + (data.use_btc_filter ? 'btn-on' : 'btn-off');
-                btcBtn.innerText = `BTC: ${data.use_btc_filter ? 'ON' : 'OFF'}`;
-
-                const cmpBtn = document.getElementById('compounding-btn');
-                cmpBtn.className = 'btn ' + (data.compounding_enabled ? 'btn-active-pill' : '');
-                cmpBtn.innerText = `COMPOUND: ${data.compounding_enabled ? 'ON' : 'OFF'}`;
-
-                const st = data.stats || {};
-                document.getElementById('stat-winrate').innerText = `${Number(st.win_rate || 0).toFixed(1)}%`;
-                document.getElementById('stat-trades').innerText = st.total_trades ?? 0;
-                document.getElementById('stat-winloss').innerText = `${st.wins ?? 0}W / ${st.losses ?? 0}L`;
-                const pnlVal = Number(st.total_pnl || 0);
-                const pnlEl = document.getElementById('stat-pnl');
-                pnlEl.innerText = `${pnlVal >= 0 ? '+' : ''}${pnlVal.toFixed(2)} $`;
-                pnlEl.className = 'stat-value ' + (pnlVal > 0 ? 'text-green' : (pnlVal < 0 ? 'text-red' : ''));
-                const grossPnl = Number(st.gross_pnl || 0);
-                const totalFees = Number(st.total_fees || 0);
-                document.getElementById('stat-pnl-sub').innerText = `Hruby: ${grossPnl >= 0 ? '+' : ''}${grossPnl.toFixed(2)} $ | Poplatky: -${totalFees.toFixed(2)} $`;
-
-                const ai = data.ai_state || {};
-                const rInfo = data.ai_readiness || {};
-                const liveCnt = Number(ai.live_learned_count || 0);
-                const liveWins = Number(ai.live_wins_count || 0);
-                const liveLosses = Math.max(0, liveCnt - liveWins);
-                document.getElementById('header-ai').innerText = (ai.samples_count || 0) >= 10 ? `${ai.accuracy_train || 0}% (${ai.samples_count} vz.)` : "Zbieram data...";
-                document.getElementById('header-ai-learned').innerText = `${liveCnt} obchodov (${liveWins}W / ${liveLosses}L)`;
-
-                const readPct = Number(rInfo.readiness_pct || 0);
-                const remTrades = Number(rInfo.remaining_trades_to_80 ?? 160);
-                const probTxt = (ai.last_prob !== null && ai.last_prob !== undefined) ? `${(Number(ai.last_prob) * 100).toFixed(1)}%` : "--";
-                document.getElementById('ai-learned-summary').innerText =
-                    `AI naucenie: ${readPct.toFixed(1)}% / ciel 80% (chyba ~${remTrades} obchodov) | Ulozene obchody: ${liveCnt} (${liveWins}W / ${liveLosses}L) | Pravdepodobnost: ${probTxt}`;
-                document.getElementById('ai-readiness-bar').style.width = `${Math.min(100, Math.max(2, readPct))}%`;
-
-                const activeList = Object.entries(data.active_trades || {});
-                document.getElementById('sell-btn').disabled = activeList.length === 0;
-                const posTbody = document.getElementById('active-position-tbody');
-                if (activeList.length === 0) {
-                    posTbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Ziadne otvorene pozicie — cakam na BUY signal...</td></tr>';
-                } else {
-                    posTbody.innerHTML = activeList.map(([coin, t]) => {
-                        const pnl = Number(t.live_pnl_pct || 0);
-                        const pnlUsd = Number(t.live_pnl_usdc || 0);
-                        const cls = pnl >= 0 ? 'text-green' : 'text-red';
-                        const slTxt = t.use_fixed_sl && t.fixed_sl_price ? `SL ${Number(t.fixed_sl_price).toFixed(4)}` : (t.trail_stop_price ? `TS ${Number(t.trail_stop_price).toFixed(4)}` : 'Sleduje');
-                        const ttpTxt = t.ttp_active && t.ttp_stop_price ? `TTP ${Number(t.ttp_stop_price).toFixed(4)}` : (t.use_fixed_tp ? `TP +${t.fixed_tp_pct}%` : 'Caka');
-                        return `<tr>
-                            <td><b>${t.market_pair}</b> <span class="text-cyan">[${t.tf || '15M'}]</span></td>
-                            <td>${Number(t.entry_price || 0).toFixed(4)}</td>
-                            <td>${Number(t.current_price || t.entry_price || 0).toFixed(4)}</td>
-                            <td class="text-yellow">${ttpTxt}</td>
-                            <td>${slTxt}</td>
-                            <td>${Number(t.invested_usdc || 0).toFixed(2)}</td>
-                            <td class="${cls}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}% (${pnlUsd >= 0 ? '+' : ''}${pnlUsd.toFixed(2)}$)</td>
-                            <td><button class="btn btn-sell btn-mini" onclick="sellSingleCoin('${coin}')">SELL</button></td>
-                        </tr>`;
-                    }).join('');
+                const res = await fetch(url, { method: "POST" });
+                const js = await res.json();
+                if (js.status === "success") {
+                    await refreshStatus();
+                    return js;
                 }
-
-                const hist = data.history || [];
-                document.getElementById('closed-trades-count').innerText = `${hist.length} obchodov`;
-                const histTbody = document.getElementById('closed-trades-tbody');
-                if (hist.length === 0) {
-                    histTbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>';
-                } else {
-                    histTbody.innerHTML = hist.slice(0, 30).map(h => {
-                        const pUsd = Number(h.pnl_usdc || 0);
-                        const pPct = Number(h.pnl_pct || 0);
-                        const cls = pUsd >= 0 ? 'text-green' : 'text-red';
-                        return `<tr>
-                            <td>${h.time || '--'}</td>
-                            <td><b>${h.symbol}</b></td>
-                            <td>${h.style || 'SCALPING'}</td>
-                            <td class="${cls}">${pPct >= 0 ? '+' : ''}${pPct.toFixed(2)}%</td>
-                            <td class="${cls}">${pUsd >= 0 ? '+' : ''}${pUsd.toFixed(2)} $</td>
-                            <td>${Number(h.gross_pnl_usdc || pUsd).toFixed(2)}$ / -${Number(h.fee_usdc || 0).toFixed(2)}$</td>
-                            <td>${h.reason || '--'}</td>
-                        </tr>`;
-                    }).join('');
-                }
-
-                const searchVal = (document.getElementById('scanner-search').value || "").trim().toUpperCase();
-                const scanEntries = Object.entries(data.scanner || {}).filter(([coin, row]) => {
-                    if (searchVal && !coin.toUpperCase().includes(searchVal) && !String(row.symbol || "").toUpperCase().includes(searchVal)) return false;
-                    if (currentScannerFilter === "BUY") return String(row.signal || "").toUpperCase() === "BUY";
-                    if (currentScannerFilter === "BLOK") return String(row.exec_signal || "").toUpperCase().includes("BLOK");
-                    if (currentScannerFilter === "IN_TRADE") return row.trade_status && row.trade_status !== "---";
-                    return true;
-                });
-                const scanTbody = document.getElementById('scanner-tbody');
-                if (scanEntries.length === 0) {
-                    scanTbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Ziadne pary nezodpovedaju filtru.</td></tr>';
-                } else {
-                    scanTbody.innerHTML = scanEntries.map(([coin, r]) => {
-                        const sigCls = r.signal === "BUY" ? "text-green" : (String(r.exec_signal || "").includes("BLOK") ? "text-red" : "text-secondary");
-                        return `<tr>
-                            <td><b>${r.symbol || coin}</b></td>
-                            <td>${Number(r.price || 0) > 0 ? Number(r.price).toFixed(4) : '--'}</td>
-                            <td>${r.momentum || '--'}</td>
-                            <td>${r.impulse || '--'}</td>
-                            <td>${r.trade_status || '---'}</td>
-                            <td class="text-cyan">${r.ai_score || '--'}</td>
-                            <td>${r.ts_status || '--'}</td>
-                            <td class="${sigCls}">${r.exec_signal || r.signal || '--'}</td>
-                        </tr>`;
-                    }).join('');
-                }
-
-                latestLogs24h = data.log_entries_24h || [];
-                const logSearch = (document.getElementById('log-search').value || "").trim().toUpperCase();
-                const logList = (data.log_entries || []).filter(e => {
-                    if (currentLogCategory !== "ALL" && e.category !== currentLogCategory) return false;
-                    if (logSearch && !String(e.line || "").toUpperCase().includes(logSearch)) return false;
-                    return true;
-                });
-                document.getElementById('log-prune-info').innerText = `Auto-cistenie: kazde 2h (posledne: ${data.last_log_prune || '--'}) · 24h register: ${latestLogs24h.length}`;
-                const logsBox = document.getElementById('logs-container');
-                if (logList.length === 0) {
-                    logsBox.innerHTML = '<div class="log-line">Ziadne logy pre zvoleny filter.</div>';
-                } else {
-                    logsBox.innerHTML = logList.slice(0, 120).map(e => {
-                        const cls = e.category === "ERROR" ? "text-red" : (e.category === "TRADE" ? "text-green" : (e.category === "FILTER" ? "text-yellow" : ""));
-                        return `<div class="log-line ${cls}">${e.line || ''}</div>`;
-                    }).join('');
-                }
-            } catch (err) {}
+                showToast(js.message || "Akcia zlyhala.", "err");
+                return js;
+            } catch (e) {
+                showToast("Chyba komunikacie: " + e, "err");
+                return null;
+            }
         }
 
-        @app.get("/")
-        async def dashboard():
-            pass
+        async function toggleBot() {
+            const js = await postAction("/api/toggle-bot");
+            if (js && js.status === "success") showToast("Bot: " + (js.is_bot_active ? "AKTIVNY" : "POZASTAVENY"), "ok");
+        }
+
+        async function toggleBtcFilter() {
+            const js = await postAction("/api/toggle-btc-filter");
+            if (js && js.status === "success") showToast("BTC filter: " + (js.use_btc_filter ? "ZAPNUTY" : "VYPNUTY"), "ok");
+        }
+
+        async function toggleCompounding() {
+            const js = await postAction("/api/toggle-compounding");
+            if (js && js.status === "success") showToast("Auto-Compounding: " + (js.compounding_enabled ? "ZAPNUTY" : "VYPNUTY"), "ok");
+        }
+
+        async function setTf(tf) {
+            const js = await postAction("/api/set-tf/" + encodeURIComponent(tf));
+            if (js && js.status === "success") {
+                currentTf = js.tf || tf.toUpperCase();
+                loadChartCandlesForCoin(selectedChartCoin);
+                showToast("Timeframe zmeneny na " + currentTf, "ok");
+            }
+        }
+
+        async function setParallel(n) {
+            const js = await postAction("/api/set-parallel/" + n);
+            if (js && js.status === "success") showToast("Paralelne pozicie: " + n + "x", "ok");
+        }
+
+        async function setBudget(amt) {
+            const js = await postAction("/api/set-budget/" + amt);
+            if (js && js.status === "success") showToast("Strop rozpoctu: " + amt, "ok");
+        }
+
+        async function manualBuyCustom() {
+            const inp = document.getElementById("custom-coin");
+            const coin = (inp?.value || "").trim().toUpperCase();
+            if (!coin) {
+                showToast("Zadajte ticker coinu (napr. SOL, SUI).", "err");
+                return;
+            }
+            const js = await postAction("/api/manual-buy/" + encodeURIComponent(coin));
+            if (js && js.status === "success") {
+                if (inp) inp.value = "";
+                showToast("Manualny nakup odoslany: " + js.symbol, "ok");
+            }
+        }
+
+        async function sellSingleCoin(coin) {
+            await postAction("/api/sell-coin/" + encodeURIComponent(coin), "Rucny predaj", "Zatvorit poziciu " + coin + "-USDC?");
+        }
+
+        async function sellNow() {
+            await postAction("/api/sell-now", "Zatvorit vsetky pozicie", "Naozaj chcete okamzite predat vsetky otvorene pozicie?");
+        }
+
+        async function manualTrainAi() {
+            const js = await postAction("/api/train-ai");
+            if (js && js.status === "success") showToast("AI model dotrenovany.", "ok");
+        }
+
+        async function cleanResetLearning() {
+            const js = await postAction("/api/clean-reset-learning", "Cisty reset ucenia", "Vymazat historiu, AI pamat aj shadow obchody a zacat cisty zber?");
+            if (js && js.status === "success") showToast("Cisty reset ucenia dokonceny.", "ok");
+        }
+
+        async function clearSystemLogs() {
+            const js = await postAction("/api/clear-logs");
+            if (js && js.status === "success") showToast("Logy precistene.", "ok");
+        }
+
+        async function savePineSettings() {
+            const payload = {
+                mode_choice: document.getElementById("pine-mode")?.value || "ALL_GREEN",
+                fib_choice: document.getElementById("pine-fib-choice")?.value || "0.786",
+                require_green_ha_buy: Boolean(document.getElementById("pine-green-ha")?.checked),
+                require_bull_tf_buy: Boolean(document.getElementById("pine-require-bull")?.checked),
+                require_sell_before_rebuy: Boolean(document.getElementById("pine-sell-before-rebuy")?.checked),
+                use_ai_filter: Boolean(document.getElementById("pine-use-ai")?.checked),
+                use_fixed_sl: Boolean(document.getElementById("pine-use-fixed-sl")?.checked),
+                fixed_sl_pct: parseFloat(document.getElementById("pine-fixed-sl-pct")?.value || "1.5"),
+                use_fixed_tp: Boolean(document.getElementById("pine-use-fixed-tp")?.checked),
+                fixed_tp_pct: parseFloat(document.getElementById("pine-fixed-tp-pct")?.value || "1.2"),
+                use_ha_exit: Boolean(document.getElementById("pine-use-ha-exit")?.checked),
+                ha_exit_consecutive: parseInt(document.getElementById("pine-ha-consec")?.value || "2", 10),
+                sell_on_osc_reversal: Boolean(document.getElementById("pine-use-osc-sell")?.checked),
+                simulate_fees: Boolean(document.getElementById("pine-sim-fees")?.checked),
+                taker_fee_pct: parseFloat(document.getElementById("pine-taker-fee")?.value || "0.10"),
+                use_trailing: Boolean(document.getElementById("pine-use-trailing")?.checked),
+                trail_pct: parseFloat(document.getElementById("pine-trail-pct")?.value || "1.5"),
+                use_breakeven: Boolean(document.getElementById("pine-use-be")?.checked),
+                be_trigger_pct: parseFloat(document.getElementById("pine-be-trigger")?.value || "1.2"),
+                use_trailing_tp: Boolean(document.getElementById("pine-use-ttp")?.checked),
+                ttp_trigger_pct: parseFloat(document.getElementById("pine-ttp-trigger")?.value || "1.2"),
+                ttp_callback_pct: parseFloat(document.getElementById("pine-ttp-callback")?.value || "0.4"),
+                shadow_sim_enabled: Boolean(document.getElementById("pine-shadow-enabled")?.checked),
+                shadow_pine_use_filters: Boolean(document.getElementById("pine-shadow-filters")?.checked),
+                shadow_learn_ai: Boolean(document.getElementById("pine-shadow-learn")?.checked),
+                fast_len: parseInt(document.getElementById("pine-fast-len")?.value || "5", 10),
+                slow_len: parseInt(document.getElementById("pine-slow-len")?.value || "20", 10),
+                signal_len: parseInt(document.getElementById("pine-signal-len")?.value || "9", 10),
+                pred_look: parseInt(document.getElementById("pine-pred-look")?.value || "3", 10),
+                pivot_len: parseInt(document.getElementById("pine-pivot-len")?.value || "2", 10),
+                strict_buy_filter: Boolean(document.getElementById("pine-strict-filter")?.checked),
+                block_sideways_buy: Boolean(document.getElementById("pine-block-sideways")?.checked),
+                min_rel_volume: parseFloat(document.getElementById("pine-min-rel-vol")?.value || "0"),
+                use_anti_chase: Boolean(document.getElementById("pine-anti-chase")?.checked),
+                max_candle_pump_pct: parseFloat(document.getElementById("pine-max-pump")?.value || "0.9"),
+                max_ema9_dist_pct: parseFloat(document.getElementById("pine-max-ema-dist")?.value || "0.7"),
+                max_upper_wick_ratio: parseFloat(document.getElementById("pine-max-wick")?.value || "0.45"),
+                max_entry_slip_pct: parseFloat(document.getElementById("pine-max-slip")?.value || "0.35"),
+                ai_min_prob: parseFloat(document.getElementById("pine-ai-min-prob")?.value || "0.38"),
+            };
+
+            try {
+                const res = await fetch("/api/update-pine-settings", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                const js = await res.json();
+                if (js.status === "success") {
+                    const stEl = document.getElementById("pine-save-status");
+                    if (stEl) stEl.textContent = "Ulozene o " + new Date().toLocaleTimeString("sk-SK");
+                    currentFibChoice = js.pine_settings?.fib_choice || payload.fib_choice;
+                    renderHaFibChart();
+                    await refreshStatus();
+                    showToast("Nastavenia ulozene.", "ok");
+                } else {
+                    showToast(js.message || "Chyba ukladania.", "err");
+                }
+            } catch (e) {
+                showToast("Chyba: " + e, "err");
+            }
+        }
+
+        async function refreshStatus() {
+            try {
+                const res = await fetch("/api/status", { cache: "no-store" });
+                if (!res.ok) return;
+                const d = await res.json();
+
+                isBotActive = Boolean(d.is_bot_active);
+                currentTf = d.tf || currentTf;
+                maxParallel = Number(d.settings?.max_parallel || maxParallel);
+                maxBudgetCap = Number(d.settings?.max_budget_cap || maxBudgetCap);
+                compoundingEnabled = Boolean(d.settings?.compounding_enabled);
+                useBtcFilter = Boolean(d.settings?.use_btc_filter);
+                currentFibChoice = d.settings?.fib_choice || currentFibChoice;
+                latestScannerData = d.scanner || {};
+                latestActiveTrades = d.active_trades || {};
+                latestLogEntries = d.log_entries || [];
+
+                const balEl = document.getElementById("header-balance");
+                if (balEl) balEl.textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
+                const tfEl = document.getElementById("header-tf");
+                if (tfEl) tfEl.textContent = currentTf;
+                const fibEl = document.getElementById("header-fib");
+                if (fibEl) fibEl.textContent = currentFibChoice;
+                const slEl = document.getElementById("header-sl");
+                if (slEl) slEl.textContent = d.settings?.use_fixed_sl ? ("-" + Number(d.settings.fixed_sl_pct || 1.5).toFixed(1) + "%") : "OFF";
+
+                const ai = d.ai_state || {};
+                const aiRead = d.ai_readiness || {};
+                const hdrAi = document.getElementById("header-ai");
+                if (hdrAi) {
+                    hdrAi.textContent = (ai.samples_count || 0) >= 10 ? ("Presnost " + Number(ai.accuracy_train || 0).toFixed(1) + "% (" + (ai.samples_count || 0) + " vz.)") : "Priprava...";
+                }
+                const hdrLearned = document.getElementById("header-ai-learned");
+                if (hdrLearned) {
+                    const lCnt = Number(ai.live_learned_count || 0);
+                    const lWins = Number(ai.live_wins_count || 0);
+                    hdrLearned.textContent = lCnt + " obchodov (" + lWins + "W / " + Math.max(0, lCnt - lWins) + "L)";
+                }
+
+                const readPct = Number(aiRead.readiness_pct || 0);
+                const remTrades = Number(aiRead.remaining_trades_to_80 || 0);
+                const probTxt = ai.last_prob !== null && ai.last_prob !== undefined ? ((Number(ai.last_prob) * 100).toFixed(1) + "%") : "--";
+                const aiSumEl = document.getElementById("ai-learned-summary");
+                if (aiSumEl) {
+                    aiSumEl.textContent =
+                        "AI naucenie: " + readPct.toFixed(1) + "% / ciel 80% (chyba ~" + remTrades + " obchodov) | " +
+                        "Ulozene obchody: " + Number(ai.live_learned_count || 0) + " (" + Number(ai.live_wins_count || 0) + "W / " +
+                        Math.max(0, Number(ai.live_learned_count || 0) - Number(ai.live_wins_count || 0)) + "L) | Pravdepodobnost: " + probTxt;
+                }
+                const readBar = document.getElementById("ai-readiness-bar");
+                if (readBar) readBar.style.width = Math.min(100, Math.max(0, readPct)) + "%";
+
+                renderShadowTradesTable(d.shadow_simulator);
+                updateCenterAiLearningCard(d);
+
+                const botBtn = document.getElementById("bot-btn");
+                if (botBtn) {
+                    botBtn.textContent = isBotActive ? "ACTIVE" : "PAUSED";
+                    botBtn.className = "btn " + (isBotActive ? "btn-on" : "btn-off");
+                }
+                const btcBtn = document.getElementById("btc-btn");
+                if (btcBtn) {
+                    btcBtn.textContent = "BTC: " + (useBtcFilter ? "ON" : "OFF");
+                    btcBtn.className = "btn " + (useBtcFilter ? "btn-on" : "btn-off");
+                }
+                const compBtn = document.getElementById("compounding-btn");
+                if (compBtn) {
+                    compBtn.textContent = "COMPOUND: " + (compoundingEnabled ? "ON" : "OFF");
+                    compBtn.classList.toggle("btn-active-pill", compoundingEnabled);
+                }
+
+                document.querySelectorAll(".tf-btn").forEach((b) => {
+                    b.classList.toggle("btn-active-pill", String(b.dataset.tf || "").toUpperCase() === String(currentTf).toUpperCase());
+                });
+                document.querySelectorAll(".parallel-btn").forEach((b) => {
+                    b.classList.toggle("btn-active-pill", Number(b.dataset.val) === maxParallel);
+                });
+                document.querySelectorAll(".budget-btn").forEach((b) => {
+                    b.classList.toggle("btn-active-pill", Number(b.dataset.val) === maxBudgetCap);
+                });
+
+                const stageEl = document.getElementById("current-stage");
+                if (stageEl) stageEl.textContent = d.current_stage || "";
+                const updEl = document.getElementById("last-update-tag");
+                if (updEl) updEl.textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
+
+                const regBadge = document.getElementById("market-regime-badge");
+                if (regBadge) {
+                    const reg = String(d.market_regime || "BULL").toUpperCase();
+                    regBadge.textContent = d.is_sideways_market || reg === "SIDEWAYS" ? "BOCNY TRH" : (reg === "BEAR" ? "MEDVEDI TRH" : "BYCI TRH");
+                    regBadge.className = "regime-badge " + (d.is_sideways_market || reg === "SIDEWAYS" ? "regime-sideways" : (reg === "BEAR" ? "regime-bear" : "regime-bull"));
+                }
+
+                const st = d.stats || {};
+                const wrEl = document.getElementById("stat-winrate");
+                if (wrEl) wrEl.textContent = Number(st.win_rate || 0).toFixed(1) + "%";
+                const trEl = document.getElementById("stat-trades");
+                if (trEl) trEl.textContent = String(st.total_trades || 0);
+                const wlEl = document.getElementById("stat-winloss");
+                if (wlEl) wlEl.textContent = (st.wins || 0) + "W / " + (st.losses || 0) + "L";
+                const pnlEl = document.getElementById("stat-pnl");
+                const netPnl = Number(st.total_pnl || 0);
+                if (pnlEl) {
+                    pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
+                    pnlEl.className = "stat-value " + (netPnl >= 0 ? "text-green" : "text-red");
+                }
+                const pnlSub = document.getElementById("stat-pnl-sub");
+                if (pnlSub) {
+                    const gPnl = Number(st.gross_pnl || 0);
+                    const tFee = Number(st.total_fees || 0);
+                    pnlSub.textContent = "Hruby: " + (gPnl >= 0 ? "+" : "") + gPnl.toFixed(2) + " $ | Poplatky: -" + tFee.toFixed(2) + " $";
+                }
+
+                const activeKeys = Object.keys(latestActiveTrades);
+                const sellAllBtn = document.getElementById("sell-btn");
+                if (sellAllBtn) sellAllBtn.disabled = activeKeys.length === 0;
+                const posCountEl = document.getElementById("active-positions-count");
+                if (posCountEl) posCountEl.textContent = activeKeys.length + " / " + maxParallel;
+
+                const actBody = document.getElementById("active-trades-body");
+                if (actBody) {
+                    if (!activeKeys.length) {
+                        actBody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne otvorene pozicie.</td></tr>';
+                    } else {
+                        actBody.innerHTML = activeKeys.map((coin) => {
+                            const t = latestActiveTrades[coin];
+                            const netP = Number(t.live_pnl_pct || 0);
+                            const netU = Number(t.live_pnl_usdc || 0);
+                            const grU = Number(t.gross_pnl_usdc || 0);
+                            const feeU = Number(t.est_total_fee_usdc || 0);
+                            const cls = netU >= 0 ? "text-green" : "text-red";
+                            const sign = netU >= 0 ? "+" : "";
+                            const prot = [
+                                t.use_fixed_sl ? ("SL " + formatPriceSmart(t.fixed_sl_price)) : null,
+                                t.ttp_active && t.ttp_stop_price ? ("TTP " + formatPriceSmart(t.ttp_stop_price)) : null,
+                                t.trail_stop_price ? ("TS " + formatPriceSmart(t.trail_stop_price)) : null,
+                                t.be_active ? "BE" : null,
+                            ].filter(Boolean).join(" · ") || "--";
+                            return (
+                                "<tr>" +
+                                    "<td><b>" + (t.market_pair || coin + "-USDC") + "</b></td>" +
+                                    "<td>" + formatPriceSmart(t.entry_price) + "</td>" +
+                                    "<td>" + formatPriceSmart(t.current_price) + "</td>" +
+                                    "<td>" + Number(t.amount || 0).toFixed(4) + "</td>" +
+                                    "<td>" + Number(t.invested_usdc || 0).toFixed(2) + " $</td>" +
+                                    "<td>-" + feeU.toFixed(2) + " $</td>" +
+                                    "<td class='" + cls + "'>" + sign + netP.toFixed(2) + "% (" + sign + netU.toFixed(2) + " $)</td>" +
+                                    "<td>" + (grU >= 0 ? "+" : "") + grU.toFixed(2) + " $</td>" +
+                                    "<td>" + prot + "</td>" +
+                                    "<td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + coin + "\")'>SELL</button></td>" +
+                                "</tr>"
+                            );
+                        }).join("");
+                    }
+                }
+
+                renderScannerTable();
+                renderTop24GainersList();
+
+                const histBody = document.getElementById("history-body");
+                if (histBody) {
+                    const hist = Array.isArray(d.history) ? d.history : [];
+                    if (!hist.length) {
+                        histBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne uzavrete obchody.</td></tr>';
+                    } else {
+                        histBody.innerHTML = hist.slice(0, 40).map((h) => {
+                            const netU = Number(h.pnl_usdc || 0);
+                            const netP = Number(h.pnl_pct || 0);
+                            const grU = Number(h.gross_pnl_usdc || netU);
+                            const feeU = Number(h.fee_usdc || 0);
+                            const cls = netU >= 0 ? "text-green" : "text-red";
+                            const sign = netU >= 0 ? "+" : "";
+                            return (
+                                "<tr>" +
+                                    "<td>" + (h.time || "--") + "</td>" +
+                                    "<td><b>" + (h.symbol || "--") + "</b></td>" +
+                                    "<td>" + (h.reason || "--") + "</td>" +
+                                    "<td class='" + cls + "'>" + sign + netP.toFixed(2) + "% (" + sign + netU.toFixed(2) + " $)</td>" +
+                                    "<td>" + (grU >= 0 ? "+" : "") + grU.toFixed(2) + " $</td>" +
+                                    "<td>-" + feeU.toFixed(2) + " $</td>" +
+                                "</tr>"
+                            );
+                        }).join("");
+                    }
+                }
+
+                const retEl = document.getElementById("log-retention-info");
+                if (retEl) {
+                    retEl.textContent = "Retencia: 2h (" + Number(d.log_24h_count || 0) + " v 24h) · Cistenie: " + (d.last_log_prune || "--");
+                }
+                renderLogs();
+            } catch (_) {}
+        }
+
+        function updateCenterAiLearningCard(d) {
+            const sh = d.shadow_simulator || {};
+            const ai = d.ai_state || {};
+            const read = d.ai_readiness || {};
+            const total = Number(sh.total_trades || 0);
+            const openCnt = Number(sh.open_count || 0);
+            const wins = Number(sh.wins || 0);
+            const losses = Number(sh.losses || 0);
+            const wr = Number(sh.win_rate || 0);
+            const netPnl = Number(sh.net_pnl || 0);
+            const recent = Array.isArray(sh.recent_trades) ? sh.recent_trades : [];
+            const avgPct = total > 0
+                ? (recent.reduce((acc, item) => acc + Number(item.pnl_pct || 0), 0) / Math.min(total, Math.max(1, recent.length)))
+                : 0.0;
+
+            const tfPill = document.getElementById("ai-card-tf-pill");
+            if (tfPill) tfPill.textContent = d.tf || currentTf;
+
+            const totEl = document.getElementById("ai-card-shadow-total");
+            if (totEl) totEl.textContent = String(total);
+            const openEl = document.getElementById("ai-card-shadow-open");
+            if (openEl) openEl.textContent = "Otvorené: " + openCnt;
+
+            const wrEl = document.getElementById("ai-card-shadow-wr");
+            if (wrEl) wrEl.textContent = wr.toFixed(1) + "%";
+            const wlEl = document.getElementById("ai-card-shadow-wl");
+            if (wlEl) wlEl.textContent = wins + "W / " + losses + "L";
+
+            const avgEl = document.getElementById("ai-card-shadow-avg");
+            if (avgEl) {
+                avgEl.textContent = (avgPct >= 0 ? "+" : "") + avgPct.toFixed(2) + "%";
+                avgEl.className = "stat-value " + (avgPct >= 0 ? "text-green" : "text-red");
+            }
+            const pnlEl = document.getElementById("ai-card-shadow-pnl");
+            if (pnlEl) pnlEl.textContent = "Spolu: " + (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
+
+            const probEl = document.getElementById("ai-card-prob");
+            if (probEl) {
+                probEl.textContent = (ai.last_prob !== null && ai.last_prob !== undefined)
+                    ? ((Number(ai.last_prob) * 100).toFixed(1) + "%")
+                    : "--";
+            }
+            const modeEl = document.getElementById("ai-card-mode");
+            if (modeEl) modeEl.textContent = read.advisor_mode || "ZBIERA VZORY";
+
+            const memEl = document.getElementById("ai-card-memory");
+            if (memEl) memEl.textContent = Number(ai.live_learned_count || 0) + " / " + Number(ai.samples_count || 0) + " vz.";
+
+            const facEl = document.getElementById("ai-card-factors");
+            if (facEl) facEl.textContent = ai.last_factors || "--";
+
+            const rPct = Number(read.readiness_pct || 0);
+            const rBar = document.getElementById("ai-card-readiness-bar");
+            if (rBar) rBar.style.width = Math.min(100, Math.max(0, rPct)) + "%";
+            const rTxt = document.getElementById("ai-card-readiness-txt");
+            if (rTxt) rTxt.textContent = "Pripravenosť AI: " + rPct.toFixed(1) + "% / cieľ " + Number(read.target_pct || 80).toFixed(0) + "%";
+
+            const lastTrEl = document.getElementById("ai-card-last-trade");
+            if (lastTrEl) {
+                if (recent.length > 0) {
+                    const lt = recent[0];
+                    lastTrEl.textContent = "Posledný: " + (lt.symbol || "") + " (" + (Number(lt.pnl_pct || 0) >= 0 ? "+" : "") + Number(lt.pnl_pct || 0).toFixed(2) + "%)";
+                } else {
+                    lastTrEl.textContent = "Posledný shadow: --";
+                }
+            }
+        }
+
+        const canvasEl = document.getElementById("haFibCanvas");
+        if (canvasEl) {
+            canvasEl.addEventListener("mousemove", (ev) => {
+                if (!latestChartCandles.length) return;
+                const rect = canvasEl.getBoundingClientRect();
+                const padL = 10, padR = 64;
+                const plotW = Math.max(40, rect.width - padL - padR);
+                const relX = ev.clientX - rect.left - padL;
+                const stepX = plotW / Math.max(1, latestChartCandles.length);
+                const idx = Math.floor(relX / stepX);
+                if (idx >= 0 && idx < latestChartCandles.length) {
+                    hoverCandleIdx = idx;
+                    renderHaFibChart();
+                }
+            });
+            canvasEl.addEventListener("mouseleave", () => {
+                hoverCandleIdx = null;
+                renderHaFibChart();
+            });
+            window.addEventListener("resize", () => renderHaFibChart());
+            loadChartCandlesForCoin(selectedChartCoin);
+            setInterval(() => loadChartCandlesForCoin(selectedChartCoin), 15000);
+        }
+
+        refreshOkxTop24Volume(false);
+        refreshStatus();
+
+        setInterval(refreshStatus, 4000);
+        setInterval(() => refreshOkxTop24Volume(false), 25000);
     </script>
 </body>
 </html>
 """
 
 
-
-# --- VYLEPSENY KONZERVATIVNY 5M AI PORADCA + AUDIT VYSLEDKOV ---
-ADVISORY_AUDIT_FILE = (
-    os.path.join(os.path.dirname(STATE_FILE), "advisory_5m_audit.json")
-    if os.path.dirname(STATE_FILE)
-    else "advisory_5m_audit.json"
-)
-ADVISORY_AUDIT_HISTORY: list[dict] = []
-LAST_LOGGED_PICK_KEY: str = ""
-LAST_LOGGED_PICK_TS: float = 0.0
-
-TOP_5M_GAINERS_ADVISORY: dict = {
-    "status": "WAIT",
-    "headline": "5M AI PORADCA: Cakam na cisty 5m setup...",
-    "reason": "Inicializacia konzervativneho 5m skenera.",
-    "updated_at": "--",
-    "top_pick": None,
-    "candidates": [],
-    "audit_stats": {
-        "evaluated": 0,
-        "pending": 0,
-        "wins": 0,
-        "losses": 0,
-        "win_rate_pct": 0.0,
-        "avg_net_pnl_pct": 0.0,
-    },
-    "recent_audits": [],
-}
-
-
-def _load_advisory_audit():
-    global ADVISORY_AUDIT_HISTORY
-    try:
-        if os.path.exists(ADVISORY_AUDIT_FILE):
-            with open(ADVISORY_AUDIT_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                ADVISORY_AUDIT_HISTORY[:] = data[-300:]
-    except Exception:
-        pass
-
-
-def _save_advisory_audit():
-    try:
-        _ensure_parent_dir(ADVISORY_AUDIT_FILE)
-        tmp = f"{ADVISORY_AUDIT_FILE}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(ADVISORY_AUDIT_HISTORY[-300:], f, ensure_ascii=False, indent=2)
-        os.replace(tmp, ADVISORY_AUDIT_FILE)
-    except Exception:
-        pass
-
-
-_load_advisory_audit()
-
-
-def _compute_advisory_audit_stats() -> dict:
-    done = [x for x in ADVISORY_AUDIT_HISTORY if x.get("status") == "EVALUATED"]
-    pending = [x for x in ADVISORY_AUDIT_HISTORY if x.get("status") == "PENDING"]
-    wins = sum(1 for x in done if safe_float(x.get("net_pnl_pct"), 0.0) > 0)
-    losses = len(done) - wins
-    wr = round((wins / len(done)) * 100.0, 1) if done else 0.0
-    avg_pnl = (
-        round(sum(safe_float(x.get("net_pnl_pct"), 0.0) for x in done) / len(done), 2)
-        if done
-        else 0.0
-    )
-    return {
-        "evaluated": len(done),
-        "pending": len(pending),
-        "wins": wins,
-        "losses": losses,
-        "win_rate_pct": wr,
-        "avg_net_pnl_pct": avg_pnl,
-    }
-
-
-def _record_5m_pick_for_audit(pick: dict):
-    global LAST_LOGGED_PICK_KEY, LAST_LOGGED_PICK_TS
-    if not pick or safe_float(pick.get("last_price"), 0.0) <= 0:
-        return
-    now_ts = time.time()
-    pick_key = f"{pick.get('okxInstId')}:{round(safe_float(pick.get('score_5m')), 0)}"
-    if pick_key == LAST_LOGGED_PICK_KEY and (now_ts - LAST_LOGGED_PICK_TS) < 300.0:
-        return
-    LAST_LOGGED_PICK_KEY = pick_key
-    LAST_LOGGED_PICK_TS = now_ts
-
-    ADVISORY_AUDIT_HISTORY.append({
-        "id": f"pick_{int(now_ts)}_{pick.get('coin')}",
-        "created_ts": now_ts,
-        "created_time": get_sk_time_str(),
-        "eval_after_sec": 900,
-        "status": "PENDING",
-        "coin": pick.get("coin"),
-        "instId": pick.get("instId"),
-        "okxInstId": pick.get("okxInstId"),
-        "entry_price": safe_float(pick.get("last_price"), 0.0),
-        "chg_24h_pct": safe_float(pick.get("chg_24h_pct"), 0.0),
-        "score_5m": safe_float(pick.get("score_5m"), 0.0),
-        "ai_prob_pct": pick.get("ai_prob_pct"),
-        "reason": pick.get("reason", ""),
-        "exit_price": None,
-        "gross_pnl_pct": None,
-        "net_pnl_pct": None,
-        "is_win": None,
-    })
-    if len(ADVISORY_AUDIT_HISTORY) > 300:
-        del ADVISORY_AUDIT_HISTORY[:-300]
-    _save_advisory_audit()
-
-
-def _settle_pending_5m_audits_sync():
-    now_ts = time.time()
-    changed = False
-    fee_side = max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))
-    roundtrip_fee_pct = (fee_side * 2.0) if SETTINGS.get("simulate_fees", True) else 0.0
-
-    for item in ADVISORY_AUDIT_HISTORY:
-        if item.get("status") != "PENDING":
-            continue
-        created_ts = safe_float(item.get("created_ts"), now_ts)
-        wait_sec = safe_float(item.get("eval_after_sec"), 900.0)
-        if (now_ts - created_ts) < wait_sec:
-            continue
-
-        entry_p = safe_float(item.get("entry_price"), 0.0)
-        okx_inst = str(item.get("okxInstId") or "").strip()
-        if entry_p <= 0 or not okx_inst:
-            continue
-
-        t_res = okx_public_request_sync(f"/api/v5/market/ticker?instId={okx_inst}")
-        if t_res.get("code") == "0" and t_res.get("data"):
-            curr_p = safe_float(t_res["data"][0].get("last"), 0.0)
-            if curr_p > 0:
-                gross_pct = ((curr_p - entry_p) / entry_p) * 100.0
-                net_pct = gross_pct - roundtrip_fee_pct
-                item["status"] = "EVALUATED"
-                item["evaluated_time"] = get_sk_time_str()
-                item["exit_price"] = curr_p
-                item["gross_pnl_pct"] = round(gross_pct, 2)
-                item["net_pnl_pct"] = round(net_pct, 2)
-                item["is_win"] = net_pct > 0
-                changed = True
-
-    if changed:
-        _save_advisory_audit()
-
-
-def _evaluate_single_5m_gainer_candidate_sync(item: dict, rank_24h: int) -> dict:
-    coin = str(item.get("coin") or str(item.get("instId") or "").split("-")[0] or "").strip()
-    inst_id = str(item.get("instId") or f"{coin.upper()}-USDC").strip()
-    okx_inst = inst_id.replace("/", "-")
-    last_p = safe_float(item.get("last_price"), 0.0)
-    chg_24h = safe_float(item.get("chg_24h_pct"), 0.0)
-    vol_24h_m = safe_float(item.get("vol_24h_m"), 0.0)
-    range_24h = str(item.get("range_24h") or "--")
-
-    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_inst}&bar=5m&limit=90")
-    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
-        return {
-            "coin": coin, "instId": inst_id, "okxInstId": okx_inst, "rank_24h": rank_24h,
-            "last_price": last_p, "chg_24h_pct": round(chg_24h, 2), "vol_24h_m": round(vol_24h_m, 2),
-            "range_24h": range_24h, "score_5m": 0.0, "verdict": "WAIT",
-            "reason": "Nedostatok 5m dat", "ai_prob_pct": None,
-        }
-
-    candles = list(reversed(res["data"]))
-    closed = candles[:-1] if len(candles) > 30 else candles
-    pack = _build_series_and_signals(list(reversed(closed)), str(SETTINGS.get("mode_choice", "FIB")).upper())
-    if not pack:
-        return {
-            "coin": coin, "instId": inst_id, "okxInstId": okx_inst, "rank_24h": rank_24h,
-            "last_price": last_p, "chg_24h_pct": round(chg_24h, 2), "vol_24h_m": round(vol_24h_m, 2),
-            "range_24h": range_24h, "score_5m": 0.0, "verdict": "WAIT",
-            "reason": "Neuplna 5m seria", "ai_prob_pct": None,
-        }
-
-    n = pack["n"]
-    idx = n - 1
-    ha_closes = pack["ha_closes"]
-    ha_opens = pack["ha_opens"]
-    ha_highs = pack["ha_highs"]
-    ha_lows = pack["ha_lows"]
-    volumes = pack["volumes"]
-    osc = pack["oscillator"]
-    sig = pack["signal_line"]
-    ema9 = pack["close_ema_9"]
-    pred = pack["predicted_next"]
-    ema50 = pack["close_ema_50"]
-    ema21_series = calc_ema_series(ha_closes, 21)
-
-    cl_now = ha_closes[idx]
-    if last_p <= 0:
-        last_p = cl_now
-    ema9_now = ema9[idx] if (ema9 and ema9[idx] and ema9[idx] > 0) else cl_now
-    ema21_now = ema21_series[idx] if (ema21_series and ema21_series[idx] and ema21_series[idx] > 0) else ema9_now
-
-    dist_ema9_pct = ((cl_now - ema9_now) / ema9_now * 100.0) if ema9_now > 0 else 0.0
-    dist_ema21_pct = ((cl_now - ema21_now) / ema21_now * 100.0) if ema21_now > 0 else 0.0
-
-    last_raw = closed[-1]
-    raw_o = safe_float(last_raw[1], ha_opens[idx])
-    raw_h = safe_float(last_raw[2], ha_highs[idx])
-    raw_l = safe_float(last_raw[3], ha_lows[idx])
-    raw_c = safe_float(last_raw[4], cl_now)
-    candle_chg_pct = ((raw_c - raw_o) / raw_o * 100.0) if raw_o > 0 else 0.0
-    c_rng = max(1e-9, raw_h - raw_l)
-    upper_wick_ratio = max(0.0, raw_h - max(raw_o, raw_c)) / c_rng
-
-    vol_prev = volumes[max(0, idx - 14): idx]
-    avg_vol = (sum(vol_prev) / len(vol_prev)) if vol_prev else 1.0
-    rel_vol = (volumes[idx] / avg_vol) if avg_vol > 0 else 1.0
-
-    osc_bull = (osc[idx] > 0.0) and (osc[idx] > sig[idx]) and (pred[idx] > osc[idx])
-    ha_green = ha_closes[idx] > ha_opens[idx]
-    above_ema9 = cl_now > ema9_now
-    above_ema21 = cl_now > ema21_now
-
-    trap_reasons: list[str] = []
-    if dist_ema9_pct > 0.95:
-        trap_reasons.append(f"prilis vysoko nad EMA9 (+{dist_ema9_pct:.2f}%)")
-    if dist_ema21_pct > 1.80:
-        trap_reasons.append(f"natiahnute nad EMA21 (+{dist_ema21_pct:.2f}%)")
-    if candle_chg_pct > 1.25:
-        trap_reasons.append(f"skok 5m sviecky +{candle_chg_pct:.2f}%")
-    if upper_wick_ratio > 0.50:
-        trap_reasons.append(f"dlhy horny knot ({upper_wick_ratio*100:.0f}%)")
-    if chg_24h >= 35.0 and dist_ema9_pct > 0.45:
-        trap_reasons.append(f"uz velky 24h rast (+{chg_24h:.1f}%)")
-    if rel_vol < 0.75:
-        trap_reasons.append(f"slaby 5m objem ({rel_vol:.2f}x)")
-
-    feats = extract_ai_features(
-        idx, ha_closes, ha_opens, ha_highs, ha_lows, volumes, osc, sig, ema9, pred, ema50
-    )
-    ai_p = predict_ai_probability(feats)
-
-    score = 25.0
-    positives: list[str] = []
-
-    if osc_bull:
-        score += 24.0
-        positives.append("5m impulz + predikcia")
-    elif osc[idx] > 0.0 and osc[idx] > sig[idx]:
-        score += 12.0
-        positives.append("pozitivny 5m oscilator")
-
-    if above_ema9 and above_ema21:
-        score += 16.0
-        positives.append("nad EMA9 aj EMA21")
-    elif above_ema9:
-        score += 7.0
-        positives.append("nad EMA9")
-
-    if ha_green:
-        score += 10.0
-        positives.append("zelena HA")
-
-    if -0.10 <= dist_ema9_pct <= 0.75:
-        score += 12.0
-        positives.append(f"zdravy odstup EMA9 ({dist_ema9_pct:+.2f}%)")
-
-    if 0.85 <= rel_vol <= 3.2:
-        score += 9.0
-        positives.append(f"objem {rel_vol:.1f}x")
-
-    if ai_p is not None:
-        score += (ai_p - 0.5) * 16.0
-
-    score -= len(trap_reasons) * 14.0
-    score = round(max(0.0, min(99.0, score)), 1)
-
-    ai_ok = (ai_p is None) or (ai_p >= 0.45)
-    is_clean_pick = (
-        len(trap_reasons) == 0
-        and osc_bull
-        and above_ema9
-        and ha_green
-        and ai_ok
-        and score >= 70.0
-    )
-
-    if is_clean_pick:
-        verdict = "PICK"
-        reason_txt = ", ".join(positives[:3])
-    else:
-        verdict = "WAIT"
-        if trap_reasons:
-            reason_txt = f"Pasca/riziko: {trap_reasons[0]}"
-        elif not osc_bull:
-            reason_txt = "Caka na cisty 5m impulz a rastovu predikciu"
-        elif not ha_green:
-            reason_txt = "Posledna 5m HA sviecka nie je zelena"
-        else:
-            reason_txt = f"Skore {score:.0f}/70 (nedostatocna istota)"
-
-    return {
-        "coin": coin,
-        "instId": inst_id,
-        "okxInstId": okx_inst,
-        "rank_24h": rank_24h,
-        "last_price": last_p,
-        "chg_24h_pct": round(chg_24h, 2),
-        "vol_24h_m": round(vol_24h_m, 2),
-        "range_24h": range_24h,
-        "score_5m": score,
-        "verdict": verdict,
-        "reason": reason_txt,
-        "ai_prob_pct": round(ai_p * 100.0, 1) if ai_p is not None else None,
-    }
-
-
-def compute_5m_top_gainer_advisory_sync() -> dict:
-    global TOP_5M_GAINERS_ADVISORY
-    _settle_pending_5m_audits_sync()
-    pairs_list, _ = _fetch_okx_usdc_gainers_raw_sync()
-    top_slice = pairs_list[:10]
-    evaluated: list[dict] = []
-    for idx, item in enumerate(top_slice, start=1):
-        evaluated.append(_evaluate_single_5m_gainer_candidate_sync(item, idx))
-
-    picks = [c for c in evaluated if c.get("verdict") == "PICK"]
-    picks.sort(
-        key=lambda x: (safe_float(x.get("score_5m"), 0.0), safe_float(x.get("vol_24h_m"), 0.0)),
-        reverse=True,
-    )
-
-    evaluated_sorted = sorted(evaluated, key=lambda x: safe_float(x.get("score_5m"), 0.0), reverse=True)
-    best_overall = evaluated_sorted[0] if evaluated_sorted else None
-    audit_stats = _compute_advisory_audit_stats()
-
-    if picks:
-        best = picks[0]
-        _record_5m_pick_for_audit(best)
-        audit_stats = _compute_advisory_audit_stats()
-        wr_txt = (
-            f" · Audit 15m: {audit_stats['win_rate_pct']:.0f}% ({audit_stats['wins']}W/{audit_stats['losses']}L)"
-            if audit_stats["evaluated"] > 0
-            else ""
-        )
-        advisory = {
-            "status": "PICK",
-            "headline": f"KONZERVATIVNY TOP 1 (5M): {best['instId']} · Skore {best['score_5m']:.0f}/100{wr_txt}",
-            "reason": best.get("reason", "Cisty 5m setup bez prehriatia"),
-            "updated_at": get_sk_time_str(),
-            "top_pick": best,
-            "candidates": evaluated,
-            "audit_stats": audit_stats,
-            "recent_audits": ADVISORY_AUDIT_HISTORY[-8:][::-1],
-        }
-    else:
-        best_coin = best_overall["instId"] if best_overall else "USDC Top Gainers"
-        best_r = best_overall["reason"] if best_overall else "ziaden cisty 5m setup"
-        wr_txt = (
-            f" · Audit 15m: {audit_stats['win_rate_pct']:.0f}% ({audit_stats['wins']}W/{audit_stats['losses']}L)"
-            if audit_stats["evaluated"] > 0
-            else ""
-        )
-        advisory = {
-            "status": "WAIT",
-            "headline": f"WAIT (Ochrana proti vrcholom){wr_txt}",
-            "reason": f"Najblizsi {best_coin}: {best_r}",
-            "updated_at": get_sk_time_str(),
-            "top_pick": None,
-            "candidates": evaluated,
-            "audit_stats": audit_stats,
-            "recent_audits": ADVISORY_AUDIT_HISTORY[-8:][::-1],
-        }
-
-    TOP_5M_GAINERS_ADVISORY = advisory
-    return advisory
-
-
-@app.get("/api/5m-top-pick")
-async def api_5m_top_pick():
-    adv = await asyncio.to_thread(compute_5m_top_gainer_advisory_sync)
-    return JSONResponse({"status": "success", "advisory": adv})
-
-
-@app.get("/api/okx-top24-volume")
-async def api_okx_top24_volume():
-    def _fetch_okx_usdc_gainers_sync():
-        res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
-        pairs_out = []
-        is_live = False
-        if res.get("code") == "0" and res.get("data"):
-            is_live = True
-            snap_by_coin = {item["coin"].upper(): item for item in [
-                {"coin": "NES", "name": "Nesa", "volBase": "89.90K NES", "signal": "BUY"},
-                {"coin": "ACE", "name": "ACE", "volBase": "454.07K ACE", "signal": "BUY"},
-                {"coin": "SKY", "name": "Sky", "volBase": "989.43K SKY", "signal": "BUY"},
-                {"coin": "SPACE", "name": "Spacecoin", "volBase": "2.54M SPACE", "signal": "BUY"},
-                {"coin": "NIGHT", "name": "Midnight", "volBase": "4.74M NIGHT", "signal": "BUY"},
-                {"coin": "SENT", "name": "Sentient", "volBase": "1.69M SENT", "signal": "SCAN"},
-                {"coin": "xANT", "name": "Anthropic", "volBase": "5.41K xANT", "signal": "SCAN"},
-                {"coin": "YB", "name": "Yield Basis", "volBase": "22.24K YB", "signal": "SCAN"},
-                {"coin": "xSNDK", "name": "SanDisk", "volBase": "444.92 xSNDK", "signal": "SCAN"},
-                {"coin": "CFG", "name": "Centrifuge", "volBase": "83.40K CFG", "signal": "SCAN"},
-                {"coin": "WIN", "name": "WINkLink", "volBase": "4.36M WIN", "signal": "SCAN"},
-                {"coin": "AUCTION", "name": "AUCTION", "volBase": "457.05 AUCTION", "signal": "SCAN"},
-                {"coin": "BABY", "name": "Babylon", "volBase": "108.29K BABY", "signal": "SCAN"},
-                {"coin": "LQTY", "name": "Liquity", "volBase": "1.43K LQTY", "signal": "SCAN"},
-                {"coin": "xTSLA", "name": "Tesla", "volBase": "128.36 xTSLA", "signal": "SCAN"},
-            ]}
-            rows = []
-            for t in res["data"]:
-                inst = str(t.get("instId", "")).strip()
-                if not inst.endswith("-USDC"):
-                    continue
-                base_raw = inst[:-5]
-                last_p = safe_float(t.get("last"), 0.0)
-                open24 = safe_float(t.get("open24h"), 0.0)
-                high24 = safe_float(t.get("high24h"), 0.0)
-                low24 = safe_float(t.get("low24h"), 0.0)
-                vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
-                if last_p <= 0 or open24 <= 0 or vol_ccy < 25000.0:
-                    continue
-                chg_pct = ((last_p - open24) / open24) * 100.0
-                if chg_pct <= 0:
-                    continue
-                rows.append((chg_pct, vol_ccy, inst, base_raw, last_p, high24, low24))
-
-            rows.sort(key=lambda x: x[0], reverse=True)
-            for idx, (chg_pct, vol_ccy, inst, base_raw, last_p, high24, low24) in enumerate(rows[:15]):
-                meta = snap_by_coin.get(base_raw.upper())
-                disp_coin = meta["coin"] if meta else base_raw
-                fmt_p = lambda v: f"{v:.8f}" if (0 < v < 0.001) else (f"{v:.6f}" if v < 0.05 else (f"{v:.4f}" if v < 2 else f"{v:.2f}"))
-                rng_txt = f"{fmt_p(low24)} - {fmt_p(high24)}" if (high24 > 0 and low24 > 0) else "--"
-                pairs_out.append({
-                    "coin": disp_coin,
-                    "instId": inst,
-                    "last_price": last_p,
-                    "chg_24h_pct": round(chg_pct, 2),
-                    "range_24h": rng_txt,
-                    "vol_24h_m": round(vol_ccy / 1e6, 2),
-                    "vol_base": meta["volBase"] if meta else f"{vol_ccy/1e3:.1f}K {disp_coin}",
-                    "signal": "BUY" if idx < 5 else "SCAN",
-                })
-
-        if not pairs_out:
-            is_live = False
-            fallback_items = [
-                ("NES", "NES-USDC", 0.2839, 19.24, "0.2256 - 0.2925", 84.73, "89.90K NES", "BUY"),
-                ("ACE", "ACE-USDC", 0.05298, 13.54, "0.04442 - 0.05655", 6.25, "454.07K ACE", "BUY"),
-                ("SKY", "SKY-USDC", 0.05161, 11.86, "0.04499 - 0.05458", 1210.0, "989.43K SKY", "BUY"),
-                ("SPACE", "SPACE-USDC", 0.004543, 11.79, "0.004064 - 0.004677", 29.55, "2.54M SPACE", "BUY"),
-                ("NIGHT", "NIGHT-USDC", 0.053966, 10.16, "0.047892 - 0.055380", 902.45, "4.74M NIGHT", "BUY"),
-                ("SENT", "SENT-USDC", 0.02486, 9.13, "0.02203 - 0.02511", 178.70, "1.69M SENT", "SCAN"),
-                ("xANT", "XANT-USDC", 91.36, 6.78, "84.33 - 93.13", 48.39, "5.41K xANT", "SCAN"),
-                ("YB", "YB-USDC", 0.06104, 6.36, "0.05739 - 0.06348", 18.48, "22.24K YB", "SCAN"),
-                ("xSNDK", "XSNDK-USDC", 85.52, 5.26, "77.33 - 86.26", 20.98, "444.92 xSNDK", "SCAN"),
-                ("CFG", "CFG-USDC", 0.05963, 3.90, "0.05528 - 0.07290", 9.60, "83.40K CFG", "SCAN"),
-                ("WIN", "WIN-USDC", 0.00005520, 3.86, "0.00005264 - 0.00005571", 51.21, "4.36M WIN", "SCAN"),
-                ("AUCTION", "AUCTION-USDC", 2.614, 3.16, "2.534 - 2.736", 19.05, "457.05 AUCTION", "SCAN"),
-                ("BABY", "BABY-USDC", 0.009644, 3.02, "0.009361 - 0.009781", 49.94, "108.29K BABY", "SCAN"),
-                ("LQTY", "LQTY-USDC", 0.1324, 2.87, "0.1287 - 0.1324", 13.15, "1.43K LQTY", "SCAN"),
-                ("xTSLA", "XTSLA-USDC", 399.14, 2.38, "383.57 - 401.46", 50.89, "128.36 xTSLA", "SCAN"),
-            ]
-            for coin, inst, last_p, chg_pct, rng_txt, vol_m, vol_b, sig in fallback_items:
-                pairs_out.append({
-                    "coin": coin,
-                    "instId": inst,
-                    "last_price": last_p,
-                    "chg_24h_pct": chg_pct,
-                    "range_24h": rng_txt,
-                    "vol_24h_m": vol_m,
-                    "vol_base": vol_b,
-                    "signal": sig,
-                })
-        return pairs_out, is_live
-
-    pairs_list, is_live = await asyncio.to_thread(_fetch_okx_usdc_gainers_sync)
-    return JSONResponse({
-        "status": "success",
-        "is_live": is_live,
-        "updated_at": get_sk_time_str(),
-        "pairs": pairs_list,
-    })
-
-
-@app.get("/api/state")
-async def get_state():
-    _prune_old_logs()
-    balance = await fetch_account_capital("USDC", force_refresh=False)
-    stats = calculate_stats()
-    ai_readiness = compute_ai_readiness_info()
-    return JSONResponse({
-        "is_bot_active": IS_BOT_ACTIVE,
-        "balance": round(balance, 2),
-        "balance_ccy": ACTIVE_BALANCE_CCY,
-        "timeframe": CURRENT_TIMEFRAME,
-        "market_regime": MARKET_REGIME,
-        "is_sideways_market": IS_SIDEWAYS_MARKET,
-        "max_parallel": SETTINGS["max_parallel"],
-        "max_budget_cap": SETTINGS["max_budget_cap"],
-        "compounding_enabled": SETTINGS.get("compounding_enabled", False),
-        "use_btc_filter": SETTINGS.get("use_btc_filter", False),
-        "pine_settings": get_pine_settings_dict(),
-        "ai_state": {k: v for k, v in AI_STATE.items() if not str(k).startswith("_")},
-        "ai_readiness": ai_readiness,
-        "stage": CURRENT_STAGE,
-        "last_update": get_sk_time_str(),
-        "active_trades": ACTIVE_TRADES,
-        "history": CLOSED_TRADES_HISTORY[:50],
-        "scanner": MARKET_SCANNER_CACHE,
-        "stats": stats,
-        "logs": SYSTEM_LOGS[:120],
-        "log_entries": SYSTEM_LOG_ENTRIES[:120],
-        "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:400],
-        "last_log_prune": LAST_LOG_PRUNE_STR,
-    })
-
-
 @app.get("/", response_class=HTMLResponse)
-async def index():
-    html_clean = HTML_TEMPLATE_CONTENT.replace(
-        '        @app.get("/")\n        async def dashboard():\n            pass\n',
-        """
-        attachChartHover();
-        renderTop24VolumeList();
-        renderHaFibChart();
-        refreshOkxTop24Volume(false);
-        refresh5mTopPick();
-        updateState();
-        setInterval(renderHaFibChart, 900);
-        setInterval(updateState, 2500);
-        setInterval(() => refreshOkxTop24Volume(false), 30000);
-        setInterval(refresh5mTopPick, 20000);
-"""
-    )
-    template = Template(html_clean)
+async def dashboard():
+    template = Template(HTML_TEMPLATE_CONTENT)
     rendered = template.render(
         IS_BOT_ACTIVE=IS_BOT_ACTIVE,
         CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
         CURRENT_STAGE=CURRENT_STAGE,
         SETTINGS=SETTINGS,
+        TOP_LIQUID_SYMBOLS=TOP_LIQUID_SYMBOLS,
     )
     return HTMLResponse(content=rendered)
 
 
+@app.get("/api/shadow-trades")
+async def api_shadow_trades():
+    stats = calculate_shadow_stats()
+    stats["open_trades"] = SHADOW_OPEN_TRADES
+    stats["recent_trades"] = SHADOW_CLOSED_TRADES[:60]
+    return JSONResponse(stats)
+
+
+@app.get("/api/ai-simulator-status")
+async def api_ai_simulator_status():
+    stats = calculate_shadow_stats()
+    ai_clean = {k: v for k, v in AI_STATE.items() if not k.startswith("_")}
+    recent = SHADOW_CLOSED_TRADES[:60]
+    avg_pct = (
+        sum(safe_float(t.get("pnl_pct"), 0.0) for t in recent) / len(recent)
+        if recent
+        else 0.0
+    )
+    return JSONResponse({
+        "tf": CURRENT_TIMEFRAME,
+        "shadow": {
+            **stats,
+            "avg_pnl_pct": round(avg_pct, 2),
+            "open_trades": SHADOW_OPEN_TRADES,
+            "recent_trades": recent,
+        },
+        "ai_state": ai_clean,
+        "ai_readiness": compute_ai_readiness_info(),
+    })
+
+
+@app.get("/api/status")
+async def get_status():
+    _prune_old_logs()
+    balance = await fetch_account_capital("USDC")
+    ai_clean = {k: v for k, v in AI_STATE.items() if not k.startswith("_")}
+    shadow_info = calculate_shadow_stats()
+    shadow_info["recent_trades"] = SHADOW_CLOSED_TRADES[:40]
+    return JSONResponse({
+        "is_bot_active": IS_BOT_ACTIVE,
+        "tf": CURRENT_TIMEFRAME,
+        "current_stage": CURRENT_STAGE,
+        "market_regime": MARKET_REGIME,
+        "is_sideways_market": IS_SIDEWAYS_MARKET,
+        "balance": round(balance, 2),
+        "balance_ccy": ACTIVE_BALANCE_CCY,
+        "server_time": get_sk_time_str(),
+        "stats": calculate_stats(),
+        "shadow_simulator": shadow_info,
+        "ai_state": ai_clean,
+        "ai_readiness": compute_ai_readiness_info(),
+        "settings": get_pine_settings_dict(),
+        "active_trades": ACTIVE_TRADES,
+        "scanner": MARKET_SCANNER_CACHE,
+        "history": CLOSED_TRADES_HISTORY[:40],
+        "logs": SYSTEM_LOGS[:60],
+        "log_entries": SYSTEM_LOG_ENTRIES[:120],
+        "log_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
+        "last_log_prune": LAST_LOG_PRUNE_STR,
+    })
+
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
+    port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)
