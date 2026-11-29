@@ -80,7 +80,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + Fib 0.786 / 1.272 TTP)..."
+CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + Fib 0.50/0.618/0.786/1.272)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 LAST_SIDEWAYS_ALERT_TS = 0.0
@@ -133,9 +133,13 @@ SETTINGS = {
     "allow_live_yellow_buy": True,
     "require_t3_fast_flip_blue": True,
     "sell_on_blue_red_outline_candle": True,
-    # Fibonacci indikatory (Pivot + 0.786 nakup + 1.272 lock & TTP)
+    # Fibonacci hladiny podla Pine skriptu (Pivot high/low -> 0.50, 0.618, 0.786, 1.272)
     "fib_pivot_len": 2,
-    "fib_buy_level": 0.786,
+    "show_1272": True,
+    "show_050": True,
+    "show_0618": True,
+    "show_0786": True,
+    "fib_buy_level": 0.618,
     "fib_tp_level": 1.272,
     "require_fib_buy_cross": True,
     "require_next_buy_above_fib": True,
@@ -223,6 +227,69 @@ def _ensure_parent_dir(file_path: str):
         os.makedirs(parent, exist_ok=True)
 
 
+def save_persistent_data():
+    try:
+        _ensure_parent_dir(STATE_FILE)
+        _prune_old_logs()
+        payload = {
+            "settings": SETTINGS,
+            "active_trades": ACTIVE_TRADES,
+            "last_buy_prices": LAST_BUY_PRICE_BY_COIN,
+            "history": CLOSED_TRADES_HISTORY[:100],
+            "logs": SYSTEM_LOGS[:100],
+            "log_entries": SYSTEM_LOG_ENTRIES[:100],
+            "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:400],
+        }
+        tmp_path = f"{STATE_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, STATE_FILE)
+    except Exception:
+        pass
+
+
+def load_persistent_data():
+    global SETTINGS, ACTIVE_TRADES, LAST_BUY_PRICE_BY_COIN, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    try:
+        if not os.path.exists(STATE_FILE):
+            return
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict):
+            return
+        saved_settings = payload.get("settings")
+        if isinstance(saved_settings, dict):
+            for k, v in saved_settings.items():
+                if k in SETTINGS:
+                    SETTINGS[k] = v
+        saved_active = payload.get("active_trades")
+        if isinstance(saved_active, dict):
+            ACTIVE_TRADES.clear()
+            ACTIVE_TRADES.update(saved_active)
+        saved_last_buy = payload.get("last_buy_prices")
+        if isinstance(saved_last_buy, dict):
+            LAST_BUY_PRICE_BY_COIN.clear()
+            for k, v in saved_last_buy.items():
+                LAST_BUY_PRICE_BY_COIN[str(k).upper()] = safe_float(v, 0.0)
+        saved_history = payload.get("history")
+        if isinstance(saved_history, list):
+            CLOSED_TRADES_HISTORY[:] = saved_history[:200]
+        saved_log_24h = payload.get("log_entries_24h")
+        if isinstance(saved_log_24h, list):
+            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:1500]
+        saved_log_2h = payload.get("log_entries")
+        if isinstance(saved_log_2h, list):
+            SYSTEM_LOG_ENTRIES[:] = saved_log_2h[:500]
+        saved_logs_txt = payload.get("logs")
+        if isinstance(saved_logs_txt, list):
+            SYSTEM_LOGS[:] = saved_logs_txt[:200]
+        if not SYSTEM_LOGS and SYSTEM_LOG_ENTRIES:
+            SYSTEM_LOGS[:] = [e.get("line", "") for e in SYSTEM_LOG_ENTRIES[:200] if e.get("line")]
+        _prune_old_logs()
+    except Exception:
+        pass
+
+
 def log_event(msg: str, persist: bool = False):
     now_ts = time.time()
     ts = get_sk_time_str()
@@ -276,6 +343,138 @@ def send_telegram_msg(text: str, reply_markup: dict | None = None):
             pass
     except Exception:
         pass
+
+
+# --- BJORGUM & FIBONACCI INDIKATORY (DEFINOVANE PRED SKENERMI) ---
+
+def calc_ema_series(values: list[float], length: int) -> list[float]:
+    if not values:
+        return []
+    length = max(1, int(length))
+    alpha = 2.0 / (length + 1.0)
+    ema = [values[0]]
+    for val in values[1:]:
+        ema.append(val * alpha + ema[-1] * (1.0 - alpha))
+    return ema
+
+
+def calc_gd_series(values: list[float], length: int, alpha: float) -> list[float]:
+    e1 = calc_ema_series(values, length)
+    e2 = calc_ema_series(e1, length)
+    return [e1[i] * (1.0 + alpha) - e2[i] * alpha for i in range(len(values))]
+
+
+def calc_t3_series(values: list[float], length: int, alpha: float = 0.7) -> list[float]:
+    if not values:
+        return []
+    g1 = calc_gd_series(values, length, alpha)
+    g2 = calc_gd_series(g1, length, alpha)
+    return calc_gd_series(g2, length, alpha)
+
+
+def compute_heikin_ashi_series(candles_list: list) -> tuple[list[float], list[float], list[float], list[float]]:
+    ha_o, ha_h, ha_l, ha_c = [], [], [], []
+    for i, c in enumerate(candles_list):
+        o = safe_float(c[1])
+        h = safe_float(c[2])
+        l = safe_float(c[3])
+        cl = safe_float(c[4])
+        c_val = (o + h + l + cl) / 4.0
+        if i == 0:
+            o_val = (o + cl) / 2.0
+        else:
+            o_val = (ha_o[-1] + ha_c[-1]) / 2.0
+        h_val = max(h, o_val, c_val)
+        l_val = min(l, o_val, c_val)
+        ha_o.append(o_val)
+        ha_h.append(h_val)
+        ha_l.append(l_val)
+        ha_c.append(c_val)
+    return ha_o, ha_h, ha_l, ha_c
+
+
+def compute_pivot_fib_levels(
+    highs: list[float],
+    lows: list[float],
+    pivot_len: int,
+    buy_level: float = 0.618,
+    tp_level: float = 1.272,
+    show_1272: bool = True,
+    show_050: bool = True,
+    show_0618: bool = True,
+    show_0786: bool = True,
+) -> dict[str, float | None]:
+    """
+    Presny prepocet Pine skriptu:
+      ph = ta.pivothigh(high, pivotLen, pivotLen)
+      pl = ta.pivotlow(low, pivotLen, pivotLen)
+      fib050  = lastHigh - (lastHigh - lastLow) * 0.50
+      fib0618 = lastHigh - (lastHigh - lastLow) * 0.618
+      fib0786 = lastHigh - (lastHigh - lastLow) * 0.786
+      fib1272 = lastHigh + (lastHigh - lastLow) * 0.272
+    """
+    p_len = max(1, min(10, int(pivot_len)))
+    n = len(highs)
+    last_high: float | None = None
+    last_low: float | None = None
+
+    for i in range(n):
+        if i >= 2 * p_len:
+            p_idx = i - p_len
+            left_h = highs[p_idx - p_len: p_idx]
+            right_h = highs[p_idx + 1: p_idx + p_len + 1]
+            cand_h = highs[p_idx]
+            if left_h and right_h and all(cand_h > x for x in left_h) and all(cand_h >= x for x in right_h):
+                last_high = cand_h
+
+            left_l = lows[p_idx - p_len: p_idx]
+            right_l = lows[p_idx + 1: p_idx + p_len + 1]
+            cand_l = lows[p_idx]
+            if left_l and right_l and all(cand_l < x for x in left_l) and all(cand_l <= x for x in right_l):
+                last_low = cand_l
+
+    fib_050: float | None = None
+    fib_0618: float | None = None
+    fib_0786: float | None = None
+    fib_1272: float | None = None
+
+    if last_high is not None and last_low is not None and last_high > last_low:
+        diff = last_high - last_low
+        if show_050:
+            fib_050 = last_high - diff * 0.50
+        if show_0618:
+            fib_0618 = last_high - diff * 0.618
+        if show_0786:
+            fib_0786 = last_high - diff * 0.786
+        if show_1272:
+            fib_1272 = last_high + diff * 0.272
+
+    level_map = {
+        0.5: fib_050,
+        0.618: fib_0618,
+        0.786: fib_0786,
+    }
+    fib_buy = level_map.get(round(float(buy_level), 3))
+    if fib_buy is None and last_high is not None and last_low is not None and last_high > last_low:
+        fib_buy = last_high - (last_high - last_low) * float(buy_level)
+
+    if abs(float(tp_level) - 1.272) < 1e-6:
+        fib_tp = fib_1272
+    elif last_high is not None and last_low is not None and last_high > last_low:
+        fib_tp = last_high + (last_high - last_low) * max(0.0, float(tp_level) - 1.0)
+    else:
+        fib_tp = None
+
+    return {
+        "last_high": last_high,
+        "last_low": last_low,
+        "fib_050": fib_050,
+        "fib_0618": fib_0618,
+        "fib_0786": fib_0786,
+        "fib_1272": fib_1272,
+        "fib_buy": fib_buy,
+        "fib_tp": fib_tp,
+    }
 
 
 def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
@@ -699,13 +898,16 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
         slow_len = max(1, int(SETTINGS.get('t3_slow_len', 8)))
         alpha = max(0.05, min(0.99, safe_float(SETTINGS.get('t3_alpha'), 0.7)))
         pivot_len = max(1, min(10, int(SETTINGS.get('fib_pivot_len', 2))))
-        fib_buy_lvl = safe_float(SETTINGS.get('fib_buy_level'), 0.786)
+        fib_buy_lvl = safe_float(SETTINGS.get('fib_buy_level'), 0.618)
         fib_tp_lvl = max(1.01, safe_float(SETTINGS.get('fib_tp_level'), 1.272))
+
         for chg_pct, vol_24h, last_p, inst in top_candidates:
             coin_k = inst.split('-')[0]
             c_res = okx_public_request_sync(f'/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=80')
             ha_lbl = 'NEUTRAL'
             t3_dir_txt = 'T3 NEUTRAL'
+            fib_050_val = 0.0
+            fib_0618_val = 0.0
             fib_0786_val = 0.0
             fib_1272_val = 0.0
             t3_fast_val = 0.0
@@ -713,16 +915,27 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
             exec_sig = f'CAKAJ · {t3_dir_txt}'
             ai_score = 40.0
             risk_note = 'Zakladny skener'
+
             if c_res.get('code') == '0' and c_res.get('data') and len(c_res['data']) >= 25:
                 candles = list(reversed(c_res['data']))
                 closed = candles[:-1]
-                ha_o_c, ha_h_c, ha_l_c, ha_c_c = compute_heikin_ashi_series(closed)
-                ha_o_all, ha_h_all, ha_l_all, ha_c_all = compute_heikin_ashi_series(candles)
-                t3_fast_c = calc_t3_series(ha_c_c, fast_len, alpha)
-                t3_slow_c = calc_t3_series(ha_c_c, slow_len, alpha)
+                raw_h_c = [safe_float(c[2]) for c in closed]
+                raw_l_c = [safe_float(c[3]) for c in closed]
+                ha_o_c, _, _, ha_c_c = compute_heikin_ashi_series(closed)
+                ha_o_all, _, _, ha_c_all = compute_heikin_ashi_series(candles)
                 t3_fast_all = calc_t3_series(ha_c_all, fast_len, alpha)
                 t3_slow_all = calc_t3_series(ha_c_all, slow_len, alpha)
-                _, _, f_buy, f_tp = compute_pivot_fib_levels(ha_h_c, ha_l_c, pivot_len, fib_buy_lvl, fib_tp_lvl)
+                fib_levels = compute_pivot_fib_levels(
+                    raw_h_c,
+                    raw_l_c,
+                    pivot_len,
+                    buy_level=fib_buy_lvl,
+                    tp_level=fib_tp_lvl,
+                    show_1272=bool(SETTINGS.get('show_1272', True)),
+                    show_050=bool(SETTINGS.get('show_050', True)),
+                    show_0618=bool(SETTINGS.get('show_0618', True)),
+                    show_0786=bool(SETTINGS.get('show_0786', True)),
+                )
                 idx_l = len(candles) - 1
                 idx_c = len(closed) - 1
                 c_live = ha_c_all[idx_l]
@@ -730,11 +943,16 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 is_red_live = c_live < o_live
                 is_blue_live = c_live >= o_live
                 t3_fast_val = t3_fast_all[idx_l]
-                fib_0786_val = f_buy if f_buy is not None else 0.0
-                fib_1272_val = f_tp if f_tp is not None else 0.0
+                fib_050_val = safe_float(fib_levels.get('fib_050'), 0.0)
+                fib_0618_val = safe_float(fib_levels.get('fib_0618'), 0.0)
+                fib_0786_val = safe_float(fib_levels.get('fib_0786'), 0.0)
+                fib_1272_val = safe_float(fib_levels.get('fib_1272'), 0.0)
+                ref_buy_lvl = safe_float(fib_levels.get('fib_buy'), fib_0618_val or fib_0786_val)
+
                 t3_both_down = (idx_l >= 1) and (t3_fast_all[idx_l] < t3_fast_all[idx_l - 1]) and (t3_slow_all[idx_l] < t3_slow_all[idx_l - 1])
                 t3_fast_up = (idx_l >= 1) and (t3_fast_all[idx_l] > t3_fast_all[idx_l - 1])
                 is_yellow_live = (not is_red_live) and (c_live > t3_slow_all[idx_l]) and (t3_fast_all[idx_l] <= t3_slow_all[idx_l] or (idx_c >= 1 and ha_c_c[idx_c - 1] < ha_o_c[idx_c - 1]))
+
                 if is_red_live:
                     ha_lbl = 'CERVENA HA'
                 elif is_yellow_live:
@@ -742,6 +960,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 elif is_blue_live:
                     ha_lbl = 'MODRA HA'
                 t3_dir_txt = 'T3 DOLU (R+S)' if t3_both_down else ('T3 FAST MODRA' if t3_fast_up else 'T3 KLESA')
+
                 score = 50.0
                 if vol_24h >= 2000000:
                     score += 10.0
@@ -761,29 +980,31 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                     score -= 25.0
                 elif t3_fast_up:
                     score += 14.0
-                near_fib = (fib_0786_val > 0 and abs(c_live - fib_0786_val) / fib_0786_val <= 0.02)
-                above_fib = (fib_0786_val > 0 and c_live >= fib_0786_val)
+                near_fib = (ref_buy_lvl > 0 and abs(c_live - ref_buy_lvl) / ref_buy_lvl <= 0.02)
+                above_fib = (ref_buy_lvl > 0 and c_live >= ref_buy_lvl)
                 if near_fib and above_fib:
                     score += 14.0
                 elif near_fib:
                     score += 6.0
                 ai_score = max(0.0, min(99.0, round(score, 1)))
+
                 if is_red_live or t3_both_down:
                     status_color = 'red'
                     exec_sig = 'BLOK (CERVENA HA)' if is_red_live else 'BLOK (T3 DOLU)'
                     risk_note = 'Riziko: klesajuci pohyb'
                 elif (is_yellow_live or is_blue_live) and t3_fast_up and above_fib:
                     status_color = 'green'
-                    exec_sig = 'AI TOP SAFE · BUY SETUP'
-                    risk_note = 'Bezpecny odraz nad 0.786'
+                    exec_sig = f'AI TOP SAFE · BUY ({fib_buy_lvl})'
+                    risk_note = f'Bezpecny odraz nad {fib_buy_lvl}'
                 elif near_fib or is_yellow_live:
                     status_color = 'yellow'
-                    exec_sig = f'PRIPRAVA (0.786) · {t3_dir_txt}'
-                    risk_note = 'Sleduje sa 0.786 / obrat'
+                    exec_sig = f'PRIPRAVA ({fib_buy_lvl}) · {t3_dir_txt}'
+                    risk_note = f'Sleduje sa {fib_buy_lvl} / obrat'
                 else:
                     status_color = 'muted'
                     exec_sig = f'CAKAJ · {t3_dir_txt}'
                     risk_note = 'Caka na potvrdenie'
+
             entry = {
                 'symbol': inst,
                 'coin': coin_k,
@@ -791,6 +1012,8 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 'vol_24h_m': round(vol_24h / 1e6, 2),
                 'price': round(last_p, 5),
                 't3_fast': round(t3_fast_val, 5),
+                'fib_050': round(fib_050_val, 5),
+                'fib_0618': round(fib_0618_val, 5),
                 'fib_0786': round(fib_0786_val, 5),
                 'fib_1272': round(fib_1272_val, 5),
                 'ha_state': ha_lbl,
@@ -806,6 +1029,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
             if eff_score > best_score:
                 best_score = eff_score
                 best_pick = dict(entry)
+
         TOP_GAINER_SCANNER_CACHE.clear()
         TOP_GAINER_SCANNER_CACHE.update(new_cache)
         if best_pick:
@@ -838,146 +1062,6 @@ def calculate_stats() -> dict:
         "total_fees": round(total_fees, 2),
         "win_rate": round(win_rate, 1),
     }
-
-
-def save_persistent_data():
-    try:
-        _ensure_parent_dir(STATE_FILE)
-        _prune_old_logs()
-        payload = {
-            "settings": SETTINGS,
-            "active_trades": ACTIVE_TRADES,
-            "last_buy_prices": LAST_BUY_PRICE_BY_COIN,
-            "history": CLOSED_TRADES_HISTORY[:100],
-            "logs": SYSTEM_LOGS[:100],
-            "log_entries": SYSTEM_LOG_ENTRIES[:100],
-            "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:400],
-        }
-        tmp_path = f"{STATE_FILE}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, STATE_FILE)
-    except Exception:
-        pass
-
-
-def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_BUY_PRICE_BY_COIN, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
-    try:
-        if not os.path.exists(STATE_FILE):
-            return
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-        if not isinstance(payload, dict):
-            return
-        saved_settings = payload.get("settings")
-        if isinstance(saved_settings, dict):
-            for k, v in saved_settings.items():
-                if k in SETTINGS:
-                    SETTINGS[k] = v
-        saved_active = payload.get("active_trades")
-        if isinstance(saved_active, dict):
-            ACTIVE_TRADES.clear()
-            ACTIVE_TRADES.update(saved_active)
-        saved_last_buy = payload.get("last_buy_prices")
-        if isinstance(saved_last_buy, dict):
-            LAST_BUY_PRICE_BY_COIN.clear()
-            for k, v in saved_last_buy.items():
-                LAST_BUY_PRICE_BY_COIN[str(k).upper()] = safe_float(v, 0.0)
-        saved_history = payload.get("history")
-        if isinstance(saved_history, list):
-            CLOSED_TRADES_HISTORY[:] = saved_history[:200]
-        saved_log_24h = payload.get("log_entries_24h")
-        if isinstance(saved_log_24h, list):
-            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:1500]
-        saved_log_2h = payload.get("log_entries")
-        if isinstance(saved_log_2h, list):
-            SYSTEM_LOG_ENTRIES[:] = saved_log_2h[:500]
-        saved_logs_txt = payload.get("logs")
-        if isinstance(saved_logs_txt, list):
-            SYSTEM_LOGS[:] = saved_logs_txt[:200]
-        if not SYSTEM_LOGS and SYSTEM_LOG_ENTRIES:
-            SYSTEM_LOGS[:] = [e.get("line", "") for e in SYSTEM_LOG_ENTRIES[:200] if e.get("line")]
-        _prune_old_logs()
-    except Exception:
-        pass
-
-
-# --- BJORGUM & FIBONACCI INDIKATORY ---
-
-def calc_ema_series(values: list[float], length: int) -> list[float]:
-    if not values:
-        return []
-    length = max(1, int(length))
-    alpha = 2.0 / (length + 1.0)
-    ema = [values[0]]
-    for val in values[1:]:
-        ema.append(val * alpha + ema[-1] * (1.0 - alpha))
-    return ema
-
-
-def calc_gd_series(values: list[float], length: int, alpha: float) -> list[float]:
-    e1 = calc_ema_series(values, length)
-    e2 = calc_ema_series(e1, length)
-    return [e1[i] * (1.0 + alpha) - e2[i] * alpha for i in range(len(values))]
-
-
-def calc_t3_series(values: list[float], length: int, alpha: float = 0.7) -> list[float]:
-    if not values:
-        return []
-    g1 = calc_gd_series(values, length, alpha)
-    g2 = calc_gd_series(g1, length, alpha)
-    return calc_gd_series(g2, length, alpha)
-
-
-def compute_heikin_ashi_series(candles_list: list) -> tuple[list[float], list[float], list[float], list[float]]:
-    ha_o, ha_h, ha_l, ha_c = [], [], [], []
-    for i, c in enumerate(candles_list):
-        o = safe_float(c[1])
-        h = safe_float(c[2])
-        l = safe_float(c[3])
-        cl = safe_float(c[4])
-        c_val = (o + h + l + cl) / 4.0
-        if i == 0:
-            o_val = (o + cl) / 2.0
-        else:
-            o_val = (ha_o[-1] + ha_c[-1]) / 2.0
-        h_val = max(h, o_val, c_val)
-        l_val = min(l, o_val, c_val)
-        ha_o.append(o_val)
-        ha_h.append(h_val)
-        ha_l.append(l_val)
-        ha_c.append(c_val)
-    return ha_o, ha_h, ha_l, ha_c
-
-
-def compute_pivot_fib_levels(ha_highs: list[float], ha_lows: list[float], pivot_len: int, buy_level: float = 0.786, tp_level: float = 1.272) -> tuple[float | None, float | None, float | None, float | None]:
-    p_len = max(1, min(10, int(pivot_len)))
-    n = len(ha_highs)
-    last_high = None
-    last_low = None
-    for i in range(n):
-        if i >= 2 * p_len:
-            p_idx = i - p_len
-            left_h = ha_highs[p_idx - p_len: p_idx]
-            right_h = ha_highs[p_idx + 1: p_idx + p_len + 1]
-            cand_h = ha_highs[p_idx]
-            if left_h and right_h and all(cand_h > x for x in left_h) and all(cand_h >= x for x in right_h):
-                last_high = cand_h
-
-            left_l = ha_lows[p_idx - p_len: p_idx]
-            right_l = ha_lows[p_idx + 1: p_idx + p_len + 1]
-            cand_l = ha_lows[p_idx]
-            if left_l and right_l and all(cand_l < x for x in left_l) and all(cand_l <= x for x in right_l):
-                last_low = cand_l
-
-    fib_buy = None
-    fib_tp = None
-    if last_high is not None and last_low is not None and last_high > last_low:
-        rng = last_high - last_low
-        fib_buy = last_high - rng * float(buy_level)
-        fib_tp = last_high + rng * max(0.0, float(tp_level) - 1.0)
-    return last_high, last_low, fib_buy, fib_tp
 
 
 def get_market_regime_and_sideways_sync(bar_tf: str = "15m") -> tuple[str, bool]:
@@ -1076,11 +1160,7 @@ async def update_top_liquid_symbols():
 
 def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     """
-    Vyhodnoti strategiu Bjorgum + Fibonacci:
-      - Zakaz nakupu na cervenej HA sviecke (ha_c < ha_o)
-      - Zakaz nakupu, ked su T3 Fast aj T3 Slow cervene (klesaju) a idu smerom dolu
-      - Povoleny nakup aj pocas zivej zltej sviecky (s modrym lemom), ak je cena nad hladinou 0.786
-      - Predaj pri obrate na modru sviecku s cervenym ohranicenim / knotom alebo pri Fib 1.272 + TTP
+    Vyhodnoti strategiu Bjorgum + Fibonacci hladiny (0.50, 0.618, 0.786, 1.272 z pivot high/low).
     """
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
@@ -1089,8 +1169,9 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
             MARKET_SCANNER_CACHE[coin_key] = {
-                "symbol": symbol, "price": 0.0, "t3_fast": 0.0, "fib_0786": 0.0,
-                "fib_1272": 0.0, "ha_state": "--", "status_color": "muted",
+                "symbol": symbol, "price": 0.0, "t3_fast": 0.0,
+                "fib_050": 0.0, "fib_0618": 0.0, "fib_0786": 0.0, "fib_1272": 0.0,
+                "ha_state": "--", "status_color": "muted",
                 "exec_signal": "CAKAJ", "signal": "CHYBA DAT", "is_green": False,
                 "live_bar_ts": ""
             }
@@ -1104,7 +1185,11 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         if len(closed) < 20:
             return {"buy": False, "sell": False, "sell_reason": "", "fib_buy": None, "fib_tp": None, "last_closed_price": 0.0, "block_reason": "", "live_bar_ts": live_bar_ts}
 
-        # Series na uzatvorenych svieckach (pre stabilny trend, T3 smer a pivoty)
+        raw_h_c = [safe_float(c[2]) for c in closed]
+        raw_l_c = [safe_float(c[3]) for c in closed]
+        raw_h_all = [safe_float(c[2]) for c in candles]
+        raw_l_all = [safe_float(c[3]) for c in candles]
+
         ha_o_c, ha_h_c, ha_l_c, ha_c_c = compute_heikin_ashi_series(closed)
         fast_len = max(1, int(SETTINGS.get("t3_fast_len", 5)))
         slow_len = max(1, int(SETTINGS.get("t3_slow_len", 8)))
@@ -1114,31 +1199,44 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         t3_slow_c = calc_t3_series(ha_c_c, slow_len, alpha)
 
         pivot_len = max(1, min(10, int(SETTINGS.get("fib_pivot_len", 2))))
-        fib_buy_lvl = safe_float(SETTINGS.get("fib_buy_level"), 0.786)
+        fib_buy_lvl = safe_float(SETTINGS.get("fib_buy_level"), 0.618)
         fib_tp_lvl = max(1.01, safe_float(SETTINGS.get("fib_tp_level"), 1.272))
+        show_1272 = bool(SETTINGS.get("show_1272", True))
+        show_050 = bool(SETTINGS.get("show_050", True))
+        show_0618 = bool(SETTINGS.get("show_0618", True))
+        show_0786 = bool(SETTINGS.get("show_0786", True))
 
-        _, _, fib_buy_closed, fib_tp_closed = compute_pivot_fib_levels(ha_h_c, ha_l_c, pivot_len, fib_buy_lvl, fib_tp_lvl)
+        fib_closed = compute_pivot_fib_levels(
+            raw_h_c, raw_l_c, pivot_len,
+            buy_level=fib_buy_lvl, tp_level=fib_tp_lvl,
+            show_1272=show_1272, show_050=show_050, show_0618=show_0618, show_0786=show_0786,
+        )
 
-        # Series vratane aktualnej (zivej) sviecky pre live vyhodnotenie zltej sviecky nad 0.786
         ha_o_all, ha_h_all, ha_l_all, ha_c_all = compute_heikin_ashi_series(candles)
         t3_fast_all = calc_t3_series(ha_c_all, fast_len, alpha)
         t3_slow_all = calc_t3_series(ha_c_all, slow_len, alpha)
-        _, _, fib_buy_all, fib_tp_all = compute_pivot_fib_levels(ha_h_all, ha_l_all, pivot_len, fib_buy_lvl, fib_tp_lvl)
+        fib_all = compute_pivot_fib_levels(
+            raw_h_all, raw_l_all, pivot_len,
+            buy_level=fib_buy_lvl, tp_level=fib_tp_lvl,
+            show_1272=show_1272, show_050=show_050, show_0618=show_0618, show_0786=show_0786,
+        )
 
-        fib_buy = fib_buy_closed if fib_buy_closed is not None else fib_buy_all
-        fib_tp = fib_tp_closed if fib_tp_closed is not None else fib_tp_all
+        fib_050 = fib_closed["fib_050"] if fib_closed["fib_050"] is not None else fib_all["fib_050"]
+        fib_0618 = fib_closed["fib_0618"] if fib_closed["fib_0618"] is not None else fib_all["fib_0618"]
+        fib_0786 = fib_closed["fib_0786"] if fib_closed["fib_0786"] is not None else fib_all["fib_0786"]
+        fib_1272 = fib_closed["fib_1272"] if fib_closed["fib_1272"] is not None else fib_all["fib_1272"]
+        fib_buy = fib_closed["fib_buy"] if fib_closed["fib_buy"] is not None else fib_all["fib_buy"]
+        fib_tp = fib_closed["fib_tp"] if fib_closed["fib_tp"] is not None else fib_all["fib_tp"]
 
         idx_c = len(closed) - 1
         idx_l = len(candles) - 1
 
-        # Stav na poslednej uzatvorenej sviecke
         c_closed = ha_c_c[idx_c]
         o_closed = ha_o_c[idx_c]
         h_closed = ha_h_c[idx_c]
         l_closed = ha_l_c[idx_c]
         is_red_ha_closed = c_closed < o_closed
 
-        # Stav na zivej sviecke
         c_live = ha_c_all[idx_l]
         o_live = ha_o_all[idx_l]
         h_live = ha_h_all[idx_l]
@@ -1146,7 +1244,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         is_red_ha_live = c_live < o_live
         is_blue_ha_live = c_live >= o_live
 
-        # Smer T3 Fast a T3 Slow (klesajuci = smerom dolu)
         t3_fast_down_closed = (idx_c >= 1) and (t3_fast_c[idx_c] < t3_fast_c[idx_c - 1])
         t3_slow_down_closed = (idx_c >= 1) and (t3_slow_c[idx_c] < t3_slow_c[idx_c - 1])
         t3_both_down_closed = t3_fast_down_closed and t3_slow_down_closed
@@ -1155,7 +1252,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         t3_slow_down_live = (idx_l >= 1) and (t3_slow_all[idx_l] < t3_slow_all[idx_l - 1])
         t3_both_down_live = t3_fast_down_live and t3_slow_down_live
 
-        # Zmena T3 Fast z cervenej (klesajucej) na modru (rastucu)
         t3_fast_blue_closed = (idx_c >= 1) and (t3_fast_c[idx_c] > t3_fast_c[idx_c - 1])
         t3_fast_red_prev_closed = (idx_c >= 2) and (t3_fast_c[idx_c - 1] <= t3_fast_c[idx_c - 2])
         t3_fast_flip_closed = t3_fast_blue_closed and t3_fast_red_prev_closed
@@ -1171,7 +1267,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             t3_fast_cond_closed = not t3_fast_down_closed
             t3_fast_cond_live = not t3_fast_down_live
 
-        # Zlta sviecka s modrym lemom (bullish reversal / odraz nad T3 Slow)
         is_yellow_ha_closed = (not is_red_ha_closed) and (c_closed > t3_slow_c[idx_c]) and (t3_fast_c[idx_c] <= t3_slow_c[idx_c] or (idx_c >= 1 and ha_c_c[idx_c - 1] < ha_o_c[idx_c - 1]))
         was_yellow_prev_closed = (idx_c >= 1) and (ha_c_c[idx_c - 1] >= ha_o_c[idx_c - 1]) and (ha_c_c[idx_c - 1] > t3_slow_c[idx_c - 1]) and (t3_fast_c[idx_c - 1] <= t3_slow_c[idx_c - 1])
 
@@ -1184,7 +1279,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             yellow_cond_closed = not is_red_ha_closed
             yellow_cond_live = not is_red_ha_live
 
-        # Pretinanie / poloha voci Fib 0.786
         fib_ok_closed = True
         fib_ok_live_above = True
         if fib_buy is not None and fib_buy > 0:
@@ -1194,13 +1288,11 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
                 fib_ok_closed = (l_closed <= fib_buy <= h_closed) or (prev_cl < fib_buy <= c_closed) or (prev_low < fib_buy and c_closed >= fib_buy)
             else:
                 fib_ok_closed = c_closed >= fib_buy
-            # Pre live nakup pocas zltej sviecky musi byt cena nad hladinou 0.786
             fib_ok_live_above = (c_live >= fib_buy) and ((l_live <= fib_buy * 1.003) or (l_closed <= fib_buy * 1.003) or fib_ok_closed)
         else:
             fib_ok_closed = False
             fib_ok_live_above = False
 
-        # Modra sviecka s cervenym ohranicenim a cervenym knotom (predajny signal pri obrate)
         raw_h = safe_float(closed[idx_c][2])
         raw_l = safe_float(closed[idx_c][3])
         raw_o = safe_float(closed[idx_c][1])
@@ -1220,7 +1312,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         is_live_entry = False
         block_reason = ""
 
-        # Najprv tvrde zakazy (cervena HA sviecka + T3 Fast aj Slow cervene smerom dolu)
         hard_red_ha = bool(SETTINGS.get("forbid_red_ha_buy", True)) and (is_red_ha_live or is_red_ha_closed)
         hard_t3_down = bool(SETTINGS.get("forbid_t3_both_down", True)) and (t3_both_down_live or t3_both_down_closed)
 
@@ -1296,7 +1387,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             status_color = "red" if blue_red_outline_exit else "cyan"
             sig_code = "SELL" if blue_red_outline_exit else "HOLD"
         elif final_buy:
-            exec_sig = ("NAKUP LIVE (ZLTA > 0.786)" if is_live_entry else "NAKUPIT (T3+ZLTA+0.786)")
+            exec_sig = (f"NAKUP LIVE (ZLTA > {fib_buy_lvl})" if is_live_entry else f"NAKUPIT (T3+ZLTA+{fib_buy_lvl})")
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -1304,17 +1395,19 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             status_color = "red"
             sig_code = "BLOK"
         else:
-            near_0786 = (fib_buy is not None and fib_buy > 0 and abs(c_live - fib_buy) / fib_buy <= 0.015)
-            exec_sig = f"PRIPRAVA (0.786) · {t3_dir_txt}" if near_0786 else f"CAKAJ · {t3_dir_txt}"
-            status_color = "yellow" if near_0786 else "muted"
-            sig_code = "READY" if near_0786 else "WAIT"
+            near_buy = (fib_buy is not None and fib_buy > 0 and abs(c_live - fib_buy) / fib_buy <= 0.015)
+            exec_sig = f"PRIPRAVA ({fib_buy_lvl}) · {t3_dir_txt}" if near_buy else f"CAKAJ · {t3_dir_txt}"
+            status_color = "yellow" if near_buy else "muted"
+            sig_code = "READY" if near_buy else "WAIT"
 
         MARKET_SCANNER_CACHE[coin_key] = {
             "symbol": symbol,
             "price": round(c_live, 5),
             "t3_fast": round(t3_fast_all[idx_l], 5),
-            "fib_0786": round(fib_buy, 5) if fib_buy is not None else 0.0,
-            "fib_1272": round(fib_tp, 5) if fib_tp is not None else 0.0,
+            "fib_050": round(fib_050, 5) if fib_050 is not None else 0.0,
+            "fib_0618": round(fib_0618, 5) if fib_0618 is not None else 0.0,
+            "fib_0786": round(fib_0786, 5) if fib_0786 is not None else 0.0,
+            "fib_1272": round(fib_1272, 5) if fib_1272 is not None else 0.0,
             "ha_state": ha_lbl,
             "t3_dir": t3_dir_txt,
             "status_color": status_color,
@@ -1473,12 +1566,12 @@ async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, 
         tp_info = f" | Fib 1.272 TTP: {fib_tp_val:.4f}" if fib_tp_val else ""
         sl_info = f" | SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [Bjorgum+Fib0.786] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [Bjorgum+Fib{SETTINGS.get('fib_buy_level', 0.618)}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{tp_info}{sl_info}",
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [Bjorgum + Fib 0.786 · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>NAKUP [Bjorgum + Fib {SETTINGS.get('fib_buy_level', 0.618)} · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
@@ -1594,7 +1687,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Bjorgum + Fib 0.786/1.272 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Bjorgum + Fib 0.50/0.618/0.786/1.272 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1707,7 +1800,7 @@ async def positions_exit_monitor_loop():
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME, LAST_SIDEWAYS_ALERT_TS
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Bjorgum + Fib 0.786/1.272).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Bjorgum + Fib 0.50/0.618/0.786/1.272).")
     while True:
         try:
             _prune_old_logs()
@@ -1776,13 +1869,13 @@ async def lifespan(app: FastAPI):
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum T3 + Fib 0.786/1.272) spusteny | Stav: {STATE_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum T3 + Fib 0.50/0.618/0.786/1.272) spusteny | Stav: {STATE_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum + Fib 0.786/1.272) pripraveny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum + Fib 0.50/0.618/0.786/1.272) pripraveny!")
     try:
         yield
     finally:
@@ -1950,6 +2043,10 @@ async def update_strategy_settings(request: Request):
         SETTINGS["sell_on_blue_red_outline_candle"] = bool(p.get("sell_on_blue_red_outline_candle", SETTINGS["sell_on_blue_red_outline_candle"]))
 
         SETTINGS["fib_pivot_len"] = max(1, min(10, int(p.get("fib_pivot_len", SETTINGS["fib_pivot_len"]))))
+        SETTINGS["show_1272"] = bool(p.get("show_1272", SETTINGS["show_1272"]))
+        SETTINGS["show_050"] = bool(p.get("show_050", SETTINGS["show_050"]))
+        SETTINGS["show_0618"] = bool(p.get("show_0618", SETTINGS["show_0618"]))
+        SETTINGS["show_0786"] = bool(p.get("show_0786", SETTINGS["show_0786"]))
         SETTINGS["fib_buy_level"] = max(0.1, min(1.0, float(p.get("fib_buy_level", SETTINGS["fib_buy_level"]))))
         SETTINGS["fib_tp_level"] = max(1.01, min(5.0, float(p.get("fib_tp_level", SETTINGS["fib_tp_level"]))))
         SETTINGS["require_fib_buy_cross"] = bool(p.get("require_fib_buy_cross", SETTINGS["require_fib_buy_cross"]))
@@ -2276,17 +2373,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="setting-row"><label for="s-t3-flip">T3 Fast zmena cervena -&gt; modra</label><input type="checkbox" id="s-t3-flip" class="setting-checkbox" {% if SETTINGS.require_t3_fast_flip_blue %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-t3-both-down">Zakaz ked T3 Fast+Slow dolu</label><input type="checkbox" id="s-t3-both-down" class="setting-checkbox" {% if SETTINGS.forbid_t3_both_down %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-ha-yellow">HA zlta s modrym lemom</label><input type="checkbox" id="s-ha-yellow" class="setting-checkbox" {% if SETTINGS.require_yellow_ha_buy %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-live-yellow">Kup pocas zivej zltej (&gt; 0.786)</label><input type="checkbox" id="s-live-yellow" class="setting-checkbox" {% if SETTINGS.allow_live_yellow_buy %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-live-yellow">Kup pocas zivej zltej (&gt; Fib)</label><input type="checkbox" id="s-live-yellow" class="setting-checkbox" {% if SETTINGS.allow_live_yellow_buy %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-no-red-ha">Zakaz kupy na cervenej HA</label><input type="checkbox" id="s-no-red-ha" class="setting-checkbox" {% if SETTINGS.forbid_red_ha_buy %}checked{% endif %}></div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">2. Fibonacci (0.786 Vstup / 1.272 TTP)</div>
+                        <div class="settings-group-title">2. Fibonacci Hladiny (0.50 / 0.618 / 0.786 / 1.272)</div>
                         <div class="setting-row"><label for="s-fib-pivot">Pivot dlzka</label><input type="number" id="s-fib-pivot" class="setting-input" value="{{ SETTINGS.fib_pivot_len }}"></div>
+                        <div class="setting-row"><label for="s-show-1272">Fib 1.272</label><input type="checkbox" id="s-show-1272" class="setting-checkbox" {% if SETTINGS.show_1272 %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-show-050">Fib 0.50</label><input type="checkbox" id="s-show-050" class="setting-checkbox" {% if SETTINGS.show_050 %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-show-0618">Fib 0.618</label><input type="checkbox" id="s-show-0618" class="setting-checkbox" {% if SETTINGS.show_0618 %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-show-0786">Fib 0.786</label><input type="checkbox" id="s-show-0786" class="setting-checkbox" {% if SETTINGS.show_0786 %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-fib-buy">Nakupna Fib hladina</label><input type="number" id="s-fib-buy" class="setting-input" step="0.001" value="{{ SETTINGS.fib_buy_level }}"></div>
                         <div class="setting-row"><label for="s-fib-tp">TP / TTP Fib hladina</label><input type="number" id="s-fib-tp" class="setting-input" step="0.001" value="{{ SETTINGS.fib_tp_level }}"></div>
-                        <div class="setting-row"><label for="s-fib-cross">Pretinanie / dotyk Fib 0.786</label><input type="checkbox" id="s-fib-cross" class="setting-checkbox" {% if SETTINGS.require_fib_buy_cross %}checked{% endif %}></div>
-                        <div class="setting-row"><label for="s-next-above-fib">Dalsi nakup len nad Fib</label><input type="checkbox" id="s-next-above-fib" class="setting-checkbox" {% if SETTINGS.require_next_buy_above_fib %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-lock-1272">Uzamknut na Fib 1.272 + TTP</label><input type="checkbox" id="s-lock-1272" class="setting-checkbox" {% if SETTINGS.lock_at_fib_1272 %}checked{% endif %}></div>
                     </div>
 
@@ -2305,6 +2404,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="settings-group-title">4. Fixny SL &amp; Ochrana proti vrcholu</div>
                         <div class="setting-row"><label for="s-use-sl">Fixny SL zapnuty</label><input type="checkbox" id="s-use-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-sl-pct">Fixny SL (%)</label><input type="number" id="s-sl-pct" class="setting-input" step="0.1" value="{{ SETTINGS.fixed_sl_pct }}"></div>
+                        <div class="setting-row"><label for="s-fib-cross">Pretinanie / dotyk Fib</label><input type="checkbox" id="s-fib-cross" class="setting-checkbox" {% if SETTINGS.require_fib_buy_cross %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-next-above-fib">Dalsi nakup len nad Fib</label><input type="checkbox" id="s-next-above-fib" class="setting-checkbox" {% if SETTINGS.require_next_buy_above_fib %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-anti-top">Ochrana proti nakupu na vrchole</label><input type="checkbox" id="s-anti-top" class="setting-checkbox" {% if SETTINGS.use_anti_top %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-max-pump">Max rast sviecky (%)</label><input type="number" id="s-max-pump" class="setting-input" step="0.05" value="{{ SETTINGS.max_candle_pump_pct }}"></div>
                         <div class="setting-row"><label for="s-max-wick">Max horny knot (0.1-0.95)</label><input type="number" id="s-max-wick" class="setting-input" step="0.05" value="{{ SETTINGS.max_upper_wick_ratio }}"></div>
@@ -2330,18 +2431,18 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Skener parov (0.786 + Zlta/Modry lem + T3 smer)</span></div>
+            <div class="section-header"><span class="section-title">Skener parov (Fib 0.50 / 0.618 / 0.786 / 1.272 + Zlta/Modry lem + T3 smer)</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>Cena</th><th>T3 Fast</th><th>Fib 0.786</th><th>Fib 1.272</th><th>HA / T3 Stav</th><th>Signal</th></tr></thead>
-                    <tbody id="scanner-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
+                    <thead><tr><th>Par</th><th>Cena</th><th>0.50</th><th>0.618</th><th>0.786</th><th>1.272</th><th>HA / T3 Stav</th><th>Signal</th></tr></thead>
+                    <tbody id="scanner-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
                 </table>
             </div>
         </section>
 
         <section>
             <div class="section-header">
-                <span class="section-title">AI Top Gainer Scanner (OKX Spot · 0.786 + Zlta/Modry lem + T3 smer)</span>
+                <span class="section-title">AI Top Gainer Scanner (OKX Spot · Fib 0.50/0.618/0.786/1.272 + Zlta/Modry lem + T3 smer)</span>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span id="ai-gainer-pick" class="badge badge-cyan">AI Najbezpecnejsi: --</span>
                     <button class="btn btn-mini btn-on" onclick="scanTopGainersNow()">SKENOVAT TOP GAINERS</button>
@@ -2349,8 +2450,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>24h Rast</th><th>Cena</th><th>Fib 0.786</th><th>Fib 1.272</th><th>AI Score</th><th>HA / T3 Stav</th><th>Signal</th></tr></thead>
-                    <tbody id="top-gainers-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Cakam na AI Top Gainer sken...</td></tr></tbody>
+                    <thead><tr><th>Par</th><th>24h Rast</th><th>Cena</th><th>0.618</th><th>0.786</th><th>1.272</th><th>AI Score</th><th>HA / T3 Stav</th><th>Signal</th></tr></thead>
+                    <tbody id="top-gainers-body"><tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Cakam na AI Top Gainer sken...</td></tr></tbody>
                 </table>
             </div>
         </section>
@@ -2501,6 +2602,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 allow_live_yellow_buy: document.getElementById("s-live-yellow").checked,
                 forbid_red_ha_buy: document.getElementById("s-no-red-ha").checked,
                 fib_pivot_len: parseInt(document.getElementById("s-fib-pivot").value, 10),
+                show_1272: document.getElementById("s-show-1272").checked,
+                show_050: document.getElementById("s-show-050").checked,
+                show_0618: document.getElementById("s-show-0618").checked,
+                show_0786: document.getElementById("s-show-0786").checked,
                 fib_buy_level: parseFloat(document.getElementById("s-fib-buy").value),
                 fib_tp_level: parseFloat(document.getElementById("s-fib-tp").value),
                 require_fib_buy_cross: document.getElementById("s-fib-cross").checked,
@@ -2528,6 +2633,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
+                document.getElementById("header-fib").textContent = (js.settings.fib_buy_level) + " / " + (js.settings.fib_tp_level);
                 document.getElementById("settings-status").textContent = "Ulozene o " + new Date().toLocaleTimeString("sk-SK");
                 showToast("Nastavenia ulozene.");
                 refreshStatus();
@@ -2592,7 +2698,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(x.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(x.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class='" + rowCls + "'><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.t3_fast || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td><span class='" + haBadge + "'>" + (x.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (x.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (x.exec_signal || x.signal) + "</span></td></tr>";
+                        return "<tr class='" + rowCls + "'><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.fib_050 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td><span class='" + haBadge + "'>" + (x.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (x.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (x.exec_signal || x.signal) + "</span></td></tr>";
                     }).join("");
                 }
 
@@ -2616,7 +2722,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(g.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(g.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class='" + rowCls + "'><td><b>" + g.symbol + "</b></td><td class='text-green'>+" + Number(g.gain_24h_pct || 0).toFixed(2) + "%</td><td>" + Number(g.price || 0).toFixed(4) + "</td><td>" + Number(g.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(g.fib_1272 || 0).toFixed(4) + "</td><td><b>" + Number(g.ai_score || 0).toFixed(1) + "</b></td><td><span class='" + haBadge + "'>" + (g.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (g.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (g.exec_signal || "") + "</span></td></tr>";
+                        return "<tr class='" + rowCls + "'><td><b>" + g.symbol + "</b></td><td class='text-green'>+" + Number(g.gain_24h_pct || 0).toFixed(2) + "%</td><td>" + Number(g.price || 0).toFixed(4) + "</td><td>" + Number(g.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(g.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(g.fib_1272 || 0).toFixed(4) + "</td><td><b>" + Number(g.ai_score || 0).toFixed(1) + "</b></td><td><span class='" + haBadge + "'>" + (g.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (g.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (g.exec_signal || "") + "</span></td></tr>";
                     }).join("");
                 }
 
