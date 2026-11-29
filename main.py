@@ -18,19 +18,16 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from jinja2 import Template
 import uvicorn
 
-# --- OKX KLUCE & BEZPECNOST ---
+# --- OKX KLUCE & BEZPECNOST (NACITAVAJU SA Z ENV PREMENNYCH) ---
 
-OKX_API_KEY = os.getenv("OKX_API_KEY", "54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb").strip()
-OKX_SECRET = os.getenv("OKX_SECRET", "FBD5C8332D88E3ED5662470CA9C3E813").strip()
-OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "Novyzeland111/").strip()
-
-_DEFAULT_TG_TOKEN = "8870933918:AAEil9AyvlDninZkml_2SmfU695hwCZYJXQ"
-_DEFAULT_TG_CHAT_ID = "9130979784"
+OKX_API_KEY = os.getenv("OKX_API_KEY", "").strip()
+OKX_SECRET = os.getenv("OKX_SECRET", "").strip()
+OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "").strip()
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
 
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", _DEFAULT_TG_TOKEN).strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", _DEFAULT_TG_CHAT_ID).strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
 # Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA
@@ -462,13 +459,6 @@ def compute_pivot_fib_levels(
     show_0618: bool = True,
     show_0786: bool = True,
 ) -> dict[str, float | None]:
-    """
-    Presne kopiruje Pine Script logiku (nOVY FIB.txt):
-    ph = ta.pivothigh(high, pivotLen, pivotLen)
-    pl = ta.pivotlow(low, pivotLen, pivotLen)
-    Pri kazdom potvrdenom pivote prepisuje lastHigh a lastLow,
-    a vzdy pocita ciste hladiny z lastHigh a lastLow (bez blokovania vstupu, ak je nejake zobrazenie vypnute).
-    """
     p_len = max(1, min(10, int(pivot_len)))
     n = len(highs)
     last_high: float | None = None
@@ -1307,7 +1297,6 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             show_1272=show_1272, show_050=show_050, show_0618=show_0618, show_0786=show_0786,
         )
 
-        # Pouzivame presne zhodne hodnoty ako v Pine Scripte (nOVY FIB.txt) z uzavretých sviečok
         fib_050 = fib_closed["fib_050"] if fib_closed["fib_050"] is not None else fib_all["fib_050"]
         fib_0618 = fib_closed["fib_0618"] if fib_closed["fib_0618"] is not None else fib_all["fib_0618"]
         fib_0786 = fib_closed["fib_0786"] if fib_closed["fib_0786"] is not None else fib_all["fib_0786"]
@@ -2464,13 +2453,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="control-ribbon">
                 <div class="ribbon-group">
                     <span class="ribbon-label">TF</span>
-                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf("3m")">3M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf("5m")">5M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf("8m")">8M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf("15m")">15M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf("30m")">30M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf("1h")">1H</button>
-                    <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf("4h")">4H</button>
+                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf('3m')">3M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf('5m')">5M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf('8m')">8M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf('15m')">15M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf('30m')">30M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf('1h')">1H</button>
+                    <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf('4h')">4H</button>
                 </div>
                 <div class="ribbon-group">
                     <span class="ribbon-label">Paralelne</span>
@@ -2629,6 +2618,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeTfUi = "{{ CURRENT_TIMEFRAME|upper }}";
         let activeParallelUi = {{ SETTINGS.max_parallel|int }};
         let activeBudgetUi = {{ SETTINGS.max_budget_cap|int }};
+
+        function escapeHtml(val) {
+            return String(val ?? "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
 
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
@@ -2815,7 +2813,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = "<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>";
+                    actBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
                 } else {
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
@@ -2823,7 +2821,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
                         const stTxt = (t.fib_1272_locked ? "1.272 UZAMKNUTE + TTP" : (t.ttp_active ? "TTP" : (t.be_active ? "BE" : "AKTIVNE")));
-                        return "<tr><td><b>" + t.market_pair + "</b></td><td>" + Number(t.entry_price).toFixed(4) + "</td><td>" + Number(t.current_price).toFixed(4) + "</td><td>" + (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : "--") + "</td><td class="" + cls + "">" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>" + stTxt + "</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin("" + c + "")">SELL</button></td></tr>";
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : '--') + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>' + escapeHtml(stTxt) + '</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
 
@@ -2844,7 +2842,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(x.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(x.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class="" + rowCls + ""><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.fib_050 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td><span class="" + haBadge + "">" + (x.ha_state || "--") + "</span> <span class="badge badge-muted">" + (x.t3_dir || "") + "</span></td><td><span class="" + badgeCls + "">" + (x.exec_signal || x.signal) + "</span></td></tr>";
+                        return '<tr class="' + rowCls + '"><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(4) + '</td><td>' + Number(x.fib_050 || 0).toFixed(4) + '</td><td>' + Number(x.fib_0618 || 0).toFixed(4) + '</td><td>' + Number(x.fib_0786 || 0).toFixed(4) + '</td><td>' + Number(x.fib_1272 || 0).toFixed(4) + '</td><td><span class="' + haBadge + '">' + escapeHtml(x.ha_state || "--") + '</span> <span class="badge badge-muted">' + escapeHtml(x.t3_dir || "") + '</span></td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
                     }).join("");
                 }
 
@@ -2868,7 +2866,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(g.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(g.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class="" + rowCls + ""><td><b>" + g.symbol + "</b></td><td class="text-green">+" + Number(g.gain_24h_pct || 0).toFixed(2) + "%</td><td>" + Number(g.price || 0).toFixed(4) + "</td><td>" + Number(g.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(g.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(g.fib_1272 || 0).toFixed(4) + "</td><td><b>" + Number(g.ai_score || 0).toFixed(1) + "</b></td><td><span class="" + haBadge + "">" + (g.ha_state || "--") + "</span> <span class="badge badge-muted">" + (g.t3_dir || "") + "</span></td><td><span class="" + badgeCls + "">" + (g.exec_signal || "") + "</span></td></tr>";
+                        return '<tr class="' + rowCls + '"><td><b>' + escapeHtml(g.symbol) + '</b></td><td class="text-green">+' + Number(g.gain_24h_pct || 0).toFixed(2) + '%</td><td>' + Number(g.price || 0).toFixed(4) + '</td><td>' + Number(g.fib_0618 || 0).toFixed(4) + '</td><td>' + Number(g.fib_0786 || 0).toFixed(4) + '</td><td>' + Number(g.fib_1272 || 0).toFixed(4) + '</td><td><b>' + Number(g.ai_score || 0).toFixed(1) + '</b></td><td><span class="' + haBadge + '">' + escapeHtml(g.ha_state || "--") + '</span> <span class="badge badge-muted">' + escapeHtml(g.t3_dir || "") + '</span></td><td><span class="' + badgeCls + '">' + escapeHtml(g.exec_signal || "") + '</span></td></tr>';
                     }).join("");
                 }
 
@@ -2878,14 +2876,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     hBody.innerHTML = hist.slice(0, 30).map((h) => {
                         const u = Number(h.pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        return "<tr><td>" + h.time + "</td><td><b>" + h.symbol + "</b></td><td>" + h.reason + "</td><td class="" + cls + "">" + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>-" + Number(h.fee_usdc || 0).toFixed(2) + " $</td></tr>";
+                        return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
                     }).join("");
                 }
 
                 const logs = d.logs || [];
                 const lBox = document.getElementById("logs-container");
-                if (logs.length) lBox.innerHTML = logs.slice(0, 80).map((l) => "<div>" + l + "</div>").join("");
-            } catch (_) {}
+                if (logs.length) lBox.innerHTML = logs.slice(0, 80).map((l) => '<div>' + escapeHtml(l) + '</div>').join("");
+            } catch (err) {
+                console.error("refreshStatus error:", err);
+            }
         }
         syncControlHighlights();
         refreshStatus();
