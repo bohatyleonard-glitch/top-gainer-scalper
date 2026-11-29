@@ -133,7 +133,7 @@ SETTINGS = {
     "require_t3_fast_flip_blue": True,
     "sell_on_blue_red_outline_candle": True,
     "sell_on_live_blue_red_outline": True,
-    "blue_red_wick_ratio_min": 0.12,
+    "blue_red_wick_ratio_min": 0.08,
     "blue_red_require_t3_or_rev": False,
     "fib_pivot_len": 2,
     "show_1272": True,
@@ -401,8 +401,20 @@ def evaluate_blue_red_outline_signal(
     t3_slow_curr: float,
     wick_ratio_min: float = 0.12,
     require_t3_or_rev: bool = False,
+    prev_ha_o: float | None = None,
+    prev_ha_c: float | None = None,
+    consecutive_blue_count: int = 0,
 ) -> tuple[bool, bool]:
+    """
+    Detekuje modru Heikin-Ashi sviecku s cervenym okrajom / obratovym znakom.
+    Na grafe (Bjorgum Reversal / HA + T3): po zltych reverznych svieckach nasleduju
+    modre sviecky (ha_c >= ha_o) a ked sa objavi modra sviecka s cervenym okrajom /
+    hornym knotom / medvedim uzavretim / obratom T3 Fast, ma sa okamzite predat.
+    """
     is_blue_ha = ha_c_val >= ha_o_val
+    if not is_blue_ha:
+        return False, False
+
     body_top = max(raw_o_val, raw_c_val)
     body_bot = min(raw_o_val, raw_c_val)
     upper_wick = max(0.0, raw_h_val - body_top)
@@ -415,13 +427,19 @@ def evaluate_blue_red_outline_signal(
     below_t3_slow_above_fast = (ha_c_val < t3_slow_curr) and (t3_fast_curr >= t3_slow_curr)
     raw_bear_close = raw_c_val < raw_o_val
     doji_or_weak_body = body_to_range_ratio <= 0.18 and (upper_wick > 0.0 or lower_wick > 0.0)
+    # Ak ide o dalsiu modru sviecku v serii (napr. 2+ po sebe iduce modre sviecky po zltych)
+    # a sviecka uz nie je cisto cisty silny impulz bez knôtu/poklesu
+    follow_up_blue_after_streak = (consecutive_blue_count >= 2) and (
+        upper_wick > 0.0 or raw_bear_close or t3_fast_dropping or (prev_ha_c is not None and ha_c_val < prev_ha_c)
+    )
 
-    has_red_outline_visual = is_blue_ha and (
+    has_red_outline_visual = (
         (upper_wick_ratio >= wick_ratio_min)
         or raw_bear_close
         or t3_fast_dropping
         or below_t3_slow_above_fast
         or doji_or_weak_body
+        or follow_up_blue_after_streak
     )
 
     if not has_red_outline_visual:
@@ -432,14 +450,13 @@ def evaluate_blue_red_outline_signal(
             t3_fast_dropping
             or below_t3_slow_above_fast
             or raw_bear_close
-            or (upper_wick_ratio >= max(wick_ratio_min, 0.22))
+            or follow_up_blue_after_streak
+            or (upper_wick_ratio >= max(wick_ratio_min, 0.20))
         )
     else:
         triggered = True
 
     return triggered, has_red_outline_visual
-
-
 def compute_pivot_fib_levels(
     highs: list[float],
     lows: list[float],
@@ -992,6 +1009,12 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 is_yellow_live = (not is_red_live) and (c_live > t3_slow_all[idx_l]) and (t3_fast_all[idx_l] <= t3_slow_all[idx_l] or (idx_c >= 1 and ha_c_c[idx_c - 1] < ha_o_c[idx_c - 1]))
 
                 live_c = candles[idx_l]
+                streak_blue_tg = 0
+                for k_idx in range(idx_l, -1, -1):
+                    if ha_c_all[k_idx] >= ha_o_all[k_idx]:
+                        streak_blue_tg += 1
+                    else:
+                        break
                 _, has_red_out_live = evaluate_blue_red_outline_signal(
                     ha_o_val=o_live,
                     ha_c_val=c_live,
@@ -1004,6 +1027,9 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                     t3_slow_curr=t3_slow_all[idx_l],
                     wick_ratio_min=safe_float(SETTINGS.get("blue_red_wick_ratio_min"), 0.12),
                     require_t3_or_rev=bool(SETTINGS.get("blue_red_require_t3_or_rev", False)),
+                    prev_ha_o=(ha_o_all[idx_l - 1] if idx_l >= 1 else None),
+                    prev_ha_c=(ha_c_all[idx_l - 1] if idx_l >= 1 else None),
+                    consecutive_blue_count=streak_blue_tg,
                 )
 
                 if is_red_live:
@@ -1357,6 +1383,20 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         sell_blue_red_enabled = bool(SETTINGS.get("sell_on_blue_red_outline_candle", True))
         sell_live_blue_red_enabled = bool(SETTINGS.get("sell_on_live_blue_red_outline", True))
 
+        streak_blue_closed = 0
+        for k_idx in range(idx_c, -1, -1):
+            if ha_c_c[k_idx] >= ha_o_c[k_idx]:
+                streak_blue_closed += 1
+            else:
+                break
+
+        streak_blue_live = 0
+        for k_idx in range(idx_l, -1, -1):
+            if ha_c_all[k_idx] >= ha_o_all[k_idx]:
+                streak_blue_live += 1
+            else:
+                break
+
         closed_triggered, closed_visual_outline = evaluate_blue_red_outline_signal(
             ha_o_val=o_closed,
             ha_c_val=c_closed,
@@ -1369,6 +1409,9 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             t3_slow_curr=t3_slow_c[idx_c],
             wick_ratio_min=wick_ratio_min,
             require_t3_or_rev=req_t3_or_rev,
+            prev_ha_o=(ha_o_c[idx_c - 1] if idx_c >= 1 else None),
+            prev_ha_c=(ha_c_c[idx_c - 1] if idx_c >= 1 else None),
+            consecutive_blue_count=streak_blue_closed,
         )
 
         live_triggered, live_visual_outline = evaluate_blue_red_outline_signal(
@@ -1383,6 +1426,9 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             t3_slow_curr=t3_slow_all[idx_l],
             wick_ratio_min=wick_ratio_min,
             require_t3_or_rev=req_t3_or_rev,
+            prev_ha_o=(ha_o_all[idx_l - 1] if idx_l >= 1 else None),
+            prev_ha_c=(ha_c_all[idx_l - 1] if idx_l >= 1 else None),
+            consecutive_blue_count=streak_blue_live,
         )
 
         blue_red_outline_exit = sell_blue_red_enabled and (
@@ -1873,7 +1919,9 @@ async def positions_exit_monitor_loop():
 
                 sig = await evaluate_bjorgum_fib_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                 if sig.get("sell", False):
-                    await close_trade_position(coin, sig.get("sell_reason") or "Modra sviecka s cervenym okrajom/knotom")
+                    sell_rsn = sig.get("sell_reason") or "Modra sviecka s cervenym okrajom/knotom"
+                    log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam okamzity predaj.")
+                    await close_trade_position(coin, sell_rsn)
                     continue
 
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
