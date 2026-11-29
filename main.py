@@ -80,7 +80,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + Fib 0.50/0.618/0.786/1.272)..."
+CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum T3 + HA + TV Fib 0.50/0.618/0.786/1.272)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 LAST_SIDEWAYS_ALERT_TS = 0.0
@@ -140,7 +140,7 @@ SETTINGS = {
     "show_050": True,
     "show_0618": True,
     "show_0786": True,
-    "fib_buy_level": 0.618,
+    "fib_buy_level": 0.786,
     "fib_tp_level": 1.272,
     "require_fib_buy_cross": True,
     "require_next_buy_above_fib": True,
@@ -405,12 +405,6 @@ def evaluate_blue_red_outline_signal(
     prev_ha_c: float | None = None,
     consecutive_blue_count: int = 0,
 ) -> tuple[bool, bool]:
-    """
-    Detekuje modru Heikin-Ashi sviecku s cervenym okrajom / obratovym znakom.
-    Na grafe (Bjorgum Reversal / HA + T3): po zltych reverznych svieckach nasleduju
-    modre sviecky (ha_c >= ha_o) a ked sa objavi modra sviecka s cervenym okrajom /
-    hornym knotom / medvedim uzavretim / obratom T3 Fast, ma sa okamzite predat.
-    """
     is_blue_ha = ha_c_val >= ha_o_val
     if not is_blue_ha:
         return False, False
@@ -427,8 +421,6 @@ def evaluate_blue_red_outline_signal(
     below_t3_slow_above_fast = (ha_c_val < t3_slow_curr) and (t3_fast_curr >= t3_slow_curr)
     raw_bear_close = raw_c_val < raw_o_val
     doji_or_weak_body = body_to_range_ratio <= 0.18 and (upper_wick > 0.0 or lower_wick > 0.0)
-    # Ak ide o dalsiu modru sviecku v serii (napr. 2+ po sebe iduce modre sviecky po zltych)
-    # a sviecka uz nie je cisto cisty silny impulz bez knôtu/poklesu
     follow_up_blue_after_streak = (consecutive_blue_count >= 2) and (
         upper_wick > 0.0 or raw_bear_close or t3_fast_dropping or (prev_ha_c is not None and ha_c_val < prev_ha_c)
     )
@@ -457,17 +449,26 @@ def evaluate_blue_red_outline_signal(
         triggered = True
 
     return triggered, has_red_outline_visual
+
+
 def compute_pivot_fib_levels(
     highs: list[float],
     lows: list[float],
     pivot_len: int,
-    buy_level: float = 0.618,
+    buy_level: float = 0.786,
     tp_level: float = 1.272,
     show_1272: bool = True,
     show_050: bool = True,
     show_0618: bool = True,
     show_0786: bool = True,
 ) -> dict[str, float | None]:
+    """
+    Presne kopiruje Pine Script logiku (nOVY FIB.txt):
+    ph = ta.pivothigh(high, pivotLen, pivotLen)
+    pl = ta.pivotlow(low, pivotLen, pivotLen)
+    Pri kazdom potvrdenom pivote prepisuje lastHigh a lastLow,
+    a vzdy pocita ciste hladiny z lastHigh a lastLow (bez blokovania vstupu, ak je nejake zobrazenie vypnute).
+    """
     p_len = max(1, min(10, int(pivot_len)))
     n = len(highs)
     last_high: float | None = None
@@ -488,33 +489,34 @@ def compute_pivot_fib_levels(
             if left_l and right_l and all(cand_l < x for x in left_l) and all(cand_l <= x for x in right_l):
                 last_low = cand_l
 
-    fib_050: float | None = None
-    fib_0618: float | None = None
-    fib_0786: float | None = None
-    fib_1272: float | None = None
+    raw_050: float | None = None
+    raw_0618: float | None = None
+    raw_0786: float | None = None
+    raw_1272: float | None = None
 
     if last_high is not None and last_low is not None and last_high > last_low:
         diff = last_high - last_low
-        if show_050:
-            fib_050 = last_high - diff * 0.50
-        if show_0618:
-            fib_0618 = last_high - diff * 0.618
-        if show_0786:
-            fib_0786 = last_high - diff * 0.786
-        if show_1272:
-            fib_1272 = last_high + diff * 0.272
+        raw_050 = last_high - diff * 0.50
+        raw_0618 = last_high - diff * 0.618
+        raw_0786 = last_high - diff * 0.786
+        raw_1272 = last_high + diff * 0.272
+
+    fib_050 = raw_050 if show_050 else None
+    fib_0618 = raw_0618 if show_0618 else None
+    fib_0786 = raw_0786 if show_0786 else None
+    fib_1272 = raw_1272 if show_1272 else None
 
     level_map = {
-        0.5: fib_050,
-        0.618: fib_0618,
-        0.786: fib_0786,
+        0.5: raw_050,
+        0.618: raw_0618,
+        0.786: raw_0786,
     }
     fib_buy = level_map.get(round(float(buy_level), 3))
     if fib_buy is None and last_high is not None and last_low is not None and last_high > last_low:
         fib_buy = last_high - (last_high - last_low) * float(buy_level)
 
     if abs(float(tp_level) - 1.272) < 1e-6:
-        fib_tp = fib_1272
+        fib_tp = raw_1272
     elif last_high is not None and last_low is not None and last_high > last_low:
         fib_tp = last_high + (last_high - last_low) * max(0.0, float(tp_level) - 1.0)
     else:
@@ -527,6 +529,10 @@ def compute_pivot_fib_levels(
         "fib_0618": fib_0618,
         "fib_0786": fib_0786,
         "fib_1272": fib_1272,
+        "raw_050": raw_050,
+        "raw_0618": raw_0618,
+        "raw_0786": raw_0786,
+        "raw_1272": raw_1272,
         "fib_buy": fib_buy,
         "fib_tp": fib_tp,
     }
@@ -614,8 +620,8 @@ def okx_public_request_sync(path_and_query: str) -> dict:
 
     if bar_val in _CUSTOM_BAR_AGGREGATION and parsed_url.path.endswith("/api/v5/market/candles"):
         src_bar, factor = _CUSTOM_BAR_AGGREGATION[bar_val]
-        orig_limit = int(qs.get("limit", ["120"])[0] or "120")
-        need_limit = min(300, max(60, orig_limit * factor + factor))
+        orig_limit = int(qs.get("limit", ["300"])[0] or "300")
+        need_limit = min(300, max(120, orig_limit * factor + factor))
         new_q = dict(qs)
         new_q["bar"] = [src_bar]
         new_q["limit"] = [str(need_limit)]
@@ -861,26 +867,26 @@ def record_closed_trade(
 
 def calculate_shadow_stats() -> dict:
     total = len(SHADOW_HISTORY)
-    wins = sum(1 for t in SHADOW_HISTORY if safe_float(t.get('pnl_usdc')) > 0)
+    wins = sum(1 for t in SHADOW_HISTORY if safe_float(t.get("pnl_usdc")) > 0)
     losses = total - wins
-    total_pnl = sum(safe_float(t.get('pnl_usdc')) for t in SHADOW_HISTORY)
+    total_pnl = sum(safe_float(t.get("pnl_usdc")) for t in SHADOW_HISTORY)
     win_rate = (wins / total * 100.0) if total > 0 else 0.0
     return {
-        'total_trades': total,
-        'wins': wins,
-        'losses': losses,
-        'total_pnl': round(total_pnl, 2),
-        'win_rate': round(win_rate, 1),
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "total_pnl": round(total_pnl, 2),
+        "win_rate": round(win_rate, 1),
     }
 
 
 def record_shadow_trade(symbol: str, pnl_pct: float, pnl_usdc: float, reason: str):
     SHADOW_HISTORY.insert(0, {
-        'time': get_sk_time_str(),
-        'symbol': symbol,
-        'pnl_pct': round(pnl_pct, 2),
-        'pnl_usdc': round(pnl_usdc, 2),
-        'reason': reason,
+        "time": get_sk_time_str(),
+        "symbol": symbol,
+        "pnl_pct": round(pnl_pct, 2),
+        "pnl_usdc": round(pnl_usdc, 2),
+        "reason": reason,
     })
     if len(SHADOW_HISTORY) > 100:
         del SHADOW_HISTORY[100:]
@@ -890,53 +896,53 @@ def update_shadow_trades_from_scanner():
     if not SHADOW_MODE_ENABLED:
         return
     for coin_key, sc in list(MARKET_SCANNER_CACHE.items()):
-        cur_p = safe_float(sc.get('price'), 0.0)
-        sym = str(sc.get('symbol') or f'{coin_key}-USDC')
+        cur_p = safe_float(sc.get("price"), 0.0)
+        sym = str(sc.get("symbol") or f"{coin_key}-USDC")
         if cur_p <= 0:
             continue
         if coin_key in SHADOW_TRADES:
             st = SHADOW_TRADES[coin_key]
-            ent_p = safe_float(st.get('entry_price'), cur_p)
-            hi_p = max(safe_float(st.get('highest_price'), ent_p), cur_p)
-            st['current_price'] = cur_p
-            st['highest_price'] = hi_p
+            ent_p = safe_float(st.get("entry_price"), cur_p)
+            hi_p = max(safe_float(st.get("highest_price"), ent_p), cur_p)
+            st["current_price"] = cur_p
+            st["highest_price"] = hi_p
             pnl_pct = ((cur_p - ent_p) / ent_p * 100.0) if ent_p > 0 else 0.0
-            inv = safe_float(st.get('invested_usdc'), 100.0)
+            inv = safe_float(st.get("invested_usdc"), 100.0)
             pnl_u = inv * (pnl_pct / 100.0)
-            st['live_pnl_pct'] = round(pnl_pct, 2)
-            st['live_pnl_usdc'] = round(pnl_u, 2)
-            if str(sc.get('signal', '')) == 'SELL' or pnl_pct <= -2.5 or pnl_pct >= 5.0:
-                reason_txt = sc.get('exec_signal') or ('Shadow TP/SL' if pnl_pct >= 0 else 'Shadow Stop')
+            st["live_pnl_pct"] = round(pnl_pct, 2)
+            st["live_pnl_usdc"] = round(pnl_u, 2)
+            if str(sc.get("signal", "")) == "SELL" or pnl_pct <= -2.5 or pnl_pct >= 5.0:
+                reason_txt = sc.get("exec_signal") or ("Shadow TP/SL" if pnl_pct >= 0 else "Shadow Stop")
                 record_shadow_trade(sym, pnl_pct, pnl_u, str(reason_txt))
                 del SHADOW_TRADES[coin_key]
         else:
-            if str(sc.get('signal', '')) == 'BUY' and len(SHADOW_TRADES) < int(SETTINGS.get('max_parallel', 4)):
+            if str(sc.get("signal", "")) == "BUY" and len(SHADOW_TRADES) < int(SETTINGS.get("max_parallel", 4)):
                 SHADOW_TRADES[coin_key] = {
-                    'market_pair': sym,
-                    'entry_price': cur_p,
-                    'current_price': cur_p,
-                    'highest_price': cur_p,
-                    'invested_usdc': 100.0,
-                    'live_pnl_pct': 0.0,
-                    'live_pnl_usdc': 0.0,
-                    'bought_at': get_sk_time_str(),
+                    "market_pair": sym,
+                    "entry_price": cur_p,
+                    "current_price": cur_p,
+                    "highest_price": cur_p,
+                    "invested_usdc": 100.0,
+                    "live_pnl_pct": 0.0,
+                    "live_pnl_usdc": 0.0,
+                    "bought_at": get_sk_time_str(),
                 }
 
 
-def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
+def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
     global TOP_GAINER_SCANNER_CACHE, TOP_GAINER_PICK, LAST_TOP_GAINER_SCAN_STR
     try:
-        t_res = okx_public_request_sync('/api/v5/market/tickers?instType=SPOT')
-        if t_res.get('code') != '0' or not t_res.get('data'):
+        t_res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
+        if t_res.get("code") != "0" or not t_res.get("data"):
             return TOP_GAINER_PICK
         gainers = []
-        for t in t_res['data']:
-            inst = str(t.get('instId', ''))
-            if not inst.endswith('-USDC') or inst in EXCLUDED_SYMBOLS:
+        for t in t_res["data"]:
+            inst = str(t.get("instId", ""))
+            if not inst.endswith("-USDC") or inst in EXCLUDED_SYMBOLS:
                 continue
-            last_p = safe_float(t.get('last'), 0.0)
-            open_24h = safe_float(t.get('open24h'), 0.0)
-            vol_24h = safe_float(t.get('volCcy24h'), 0.0)
+            last_p = safe_float(t.get("last"), 0.0)
+            open_24h = safe_float(t.get("open24h"), 0.0)
+            vol_24h = safe_float(t.get("volCcy24h"), 0.0)
             if last_p <= 0 or open_24h <= 0 or vol_24h < 250000.0:
                 continue
             chg_pct = ((last_p - open_24h) / open_24h) * 100.0
@@ -949,30 +955,30 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
         new_cache: dict[str, dict] = {}
         best_pick: dict | None = None
         best_score = -1.0
-        fast_len = max(1, int(SETTINGS.get('t3_fast_len', 5)))
-        slow_len = max(1, int(SETTINGS.get('t3_slow_len', 8)))
-        alpha = max(0.05, min(0.99, safe_float(SETTINGS.get('t3_alpha'), 0.7)))
-        pivot_len = max(1, min(10, int(SETTINGS.get('fib_pivot_len', 2))))
-        fib_buy_lvl = safe_float(SETTINGS.get('fib_buy_level'), 0.618)
-        fib_tp_lvl = max(1.01, safe_float(SETTINGS.get('fib_tp_level'), 1.272))
+        fast_len = max(1, int(SETTINGS.get("t3_fast_len", 5)))
+        slow_len = max(1, int(SETTINGS.get("t3_slow_len", 8)))
+        alpha = max(0.05, min(0.99, safe_float(SETTINGS.get("t3_alpha"), 0.7)))
+        pivot_len = max(1, min(10, int(SETTINGS.get("fib_pivot_len", 2))))
+        fib_buy_lvl = safe_float(SETTINGS.get("fib_buy_level"), 0.786)
+        fib_tp_lvl = max(1.01, safe_float(SETTINGS.get("fib_tp_level"), 1.272))
 
         for chg_pct, vol_24h, last_p, inst in top_candidates:
-            coin_k = inst.split('-')[0]
-            c_res = okx_public_request_sync(f'/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=80')
-            ha_lbl = 'NEUTRAL'
-            t3_dir_txt = 'T3 NEUTRAL'
+            coin_k = inst.split("-")[0]
+            c_res = okx_public_request_sync(f"/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=300")
+            ha_lbl = "NEUTRAL"
+            t3_dir_txt = "T3 NEUTRAL"
             fib_050_val = 0.0
             fib_0618_val = 0.0
             fib_0786_val = 0.0
             fib_1272_val = 0.0
             t3_fast_val = 0.0
-            status_color = 'muted'
-            exec_sig = f'CAKAJ · {t3_dir_txt}'
+            status_color = "muted"
+            exec_sig = f"CAKAJ · {t3_dir_txt}"
             ai_score = 40.0
-            risk_note = 'Zakladny skener'
+            risk_note = "Zakladny skener"
 
-            if c_res.get('code') == '0' and c_res.get('data') and len(c_res['data']) >= 25:
-                candles = list(reversed(c_res['data']))
+            if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= 25:
+                candles = list(reversed(c_res["data"]))
                 closed = candles[:-1]
                 raw_h_c = [safe_float(c[2]) for c in closed]
                 raw_l_c = [safe_float(c[3]) for c in closed]
@@ -986,10 +992,10 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                     pivot_len,
                     buy_level=fib_buy_lvl,
                     tp_level=fib_tp_lvl,
-                    show_1272=bool(SETTINGS.get('show_1272', True)),
-                    show_050=bool(SETTINGS.get('show_050', True)),
-                    show_0618=bool(SETTINGS.get('show_0618', True)),
-                    show_0786=bool(SETTINGS.get('show_0786', True)),
+                    show_1272=bool(SETTINGS.get("show_1272", True)),
+                    show_050=bool(SETTINGS.get("show_050", True)),
+                    show_0618=bool(SETTINGS.get("show_0618", True)),
+                    show_0786=bool(SETTINGS.get("show_0786", True)),
                 )
                 idx_l = len(candles) - 1
                 idx_c = len(closed) - 1
@@ -998,11 +1004,11 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 is_red_live = c_live < o_live
                 is_blue_live = c_live >= o_live
                 t3_fast_val = t3_fast_all[idx_l]
-                fib_050_val = safe_float(fib_levels.get('fib_050'), 0.0)
-                fib_0618_val = safe_float(fib_levels.get('fib_0618'), 0.0)
-                fib_0786_val = safe_float(fib_levels.get('fib_0786'), 0.0)
-                fib_1272_val = safe_float(fib_levels.get('fib_1272'), 0.0)
-                ref_buy_lvl = safe_float(fib_levels.get('fib_buy'), fib_0618_val or fib_0786_val)
+                fib_050_val = safe_float(fib_levels.get("fib_050"), 0.0)
+                fib_0618_val = safe_float(fib_levels.get("fib_0618"), 0.0)
+                fib_0786_val = safe_float(fib_levels.get("fib_0786"), 0.0)
+                fib_1272_val = safe_float(fib_levels.get("fib_1272"), 0.0)
+                ref_buy_lvl = safe_float(fib_levels.get("fib_buy"), safe_float(fib_levels.get("raw_0786"), fib_0786_val or fib_0618_val))
 
                 t3_both_down = (idx_l >= 1) and (t3_fast_all[idx_l] < t3_fast_all[idx_l - 1]) and (t3_slow_all[idx_l] < t3_slow_all[idx_l - 1])
                 t3_fast_up = (idx_l >= 1) and (t3_fast_all[idx_l] > t3_fast_all[idx_l - 1])
@@ -1033,14 +1039,14 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 )
 
                 if is_red_live:
-                    ha_lbl = 'CERVENA HA'
+                    ha_lbl = "CERVENA HA"
                 elif is_yellow_live:
-                    ha_lbl = 'ZLTA + MODRY LEM'
+                    ha_lbl = "ZLTA + MODRY LEM"
                 elif is_blue_live and has_red_out_live:
-                    ha_lbl = 'MODRA + CERV. LEM'
+                    ha_lbl = "MODRA + CERV. LEM"
                 elif is_blue_live:
-                    ha_lbl = 'MODRA HA'
-                t3_dir_txt = 'T3 DOLU (R+S)' if t3_both_down else ('T3 FAST MODRA' if t3_fast_up else 'T3 KLESA')
+                    ha_lbl = "MODRA HA"
+                t3_dir_txt = "T3 DOLU (R+S)" if t3_both_down else ("T3 FAST MODRA" if t3_fast_up else "T3 KLESA")
 
                 score = 50.0
                 if vol_24h >= 2000000:
@@ -1072,42 +1078,42 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
                 ai_score = max(0.0, min(99.0, round(score, 1)))
 
                 if is_red_live or t3_both_down:
-                    status_color = 'red'
-                    exec_sig = 'BLOK (CERVENA HA)' if is_red_live else 'BLOK (T3 DOLU)'
-                    risk_note = 'Riziko: klesajuci pohyb'
+                    status_color = "red"
+                    exec_sig = "BLOK (CERVENA HA)" if is_red_live else "BLOK (T3 DOLU)"
+                    risk_note = "Riziko: klesajuci pohyb"
                 elif (is_yellow_live or is_blue_live) and t3_fast_up and above_fib and not has_red_out_live:
-                    status_color = 'green'
-                    exec_sig = f'AI TOP SAFE · BUY ({fib_buy_lvl})'
-                    risk_note = f'Bezpecny odraz nad {fib_buy_lvl}'
+                    status_color = "green"
+                    exec_sig = f"AI TOP SAFE · BUY ({fib_buy_lvl})"
+                    risk_note = f"Bezpecny odraz nad {fib_buy_lvl}"
                 elif near_fib or is_yellow_live:
-                    status_color = 'yellow'
-                    exec_sig = f'PRIPRAVA ({fib_buy_lvl}) · {t3_dir_txt}'
-                    risk_note = f'Sleduje sa {fib_buy_lvl} / obrat'
+                    status_color = "yellow"
+                    exec_sig = f"PRIPRAVA ({fib_buy_lvl}) · {t3_dir_txt}"
+                    risk_note = f"Sleduje sa {fib_buy_lvl} / obrat"
                 else:
-                    status_color = 'muted'
-                    exec_sig = f'CAKAJ · {t3_dir_txt}'
-                    risk_note = 'Caka na potvrdenie'
+                    status_color = "muted"
+                    exec_sig = f"CAKAJ · {t3_dir_txt}"
+                    risk_note = "Caka na potvrdenie"
 
             entry = {
-                'symbol': inst,
-                'coin': coin_k,
-                'gain_24h_pct': round(chg_pct, 2),
-                'vol_24h_m': round(vol_24h / 1e6, 2),
-                'price': round(last_p, 5),
-                't3_fast': round(t3_fast_val, 5),
-                'fib_050': round(fib_050_val, 5),
-                'fib_0618': round(fib_0618_val, 5),
-                'fib_0786': round(fib_0786_val, 5),
-                'fib_1272': round(fib_1272_val, 5),
-                'ha_state': ha_lbl,
-                't3_dir': t3_dir_txt,
-                'ai_score': ai_score,
-                'status_color': status_color,
-                'exec_signal': exec_sig,
-                'risk_note': risk_note,
+                "symbol": inst,
+                "coin": coin_k,
+                "gain_24h_pct": round(chg_pct, 2),
+                "vol_24h_m": round(vol_24h / 1e6, 2),
+                "price": round(last_p, 5),
+                "t3_fast": round(t3_fast_val, 5),
+                "fib_050": round(fib_050_val, 5),
+                "fib_0618": round(fib_0618_val, 5),
+                "fib_0786": round(fib_0786_val, 5),
+                "fib_1272": round(fib_1272_val, 5),
+                "ha_state": ha_lbl,
+                "t3_dir": t3_dir_txt,
+                "ai_score": ai_score,
+                "status_color": status_color,
+                "exec_signal": exec_sig,
+                "risk_note": risk_note,
             }
             new_cache[coin_k] = entry
-            is_safe_candidate = ('CERVENA' not in ha_lbl) and ('T3 DOLU' not in t3_dir_txt)
+            is_safe_candidate = ("CERVENA" not in ha_lbl) and ("T3 DOLU" not in t3_dir_txt)
             eff_score = ai_score + (15.0 if is_safe_candidate else -35.0)
             if eff_score > best_score:
                 best_score = eff_score
@@ -1120,11 +1126,11 @@ def scan_top_gainers_ai_sync(bar_tf: str = '15m') -> dict:
         LAST_TOP_GAINER_SCAN_STR = get_sk_time_str()
         return TOP_GAINER_PICK
     except Exception as e:
-        log_event(f'Chyba v AI Top Gainer skeneri: {e}')
+        log_event(f"Chyba v AI Top Gainer skeneri: {e}")
         return TOP_GAINER_PICK
 
 
-async def scan_top_gainers_ai(bar_tf: str = '15m') -> dict:
+async def scan_top_gainers_ai(bar_tf: str = "15m") -> dict:
     return await asyncio.to_thread(scan_top_gainers_ai_sync, bar_tf)
 
 
@@ -1150,7 +1156,7 @@ def calculate_stats() -> dict:
 def get_market_regime_and_sideways_sync(bar_tf: str = "15m") -> tuple[str, bool]:
     try:
         tf_clean = str(bar_tf).lower().strip()
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId=BTC-USDC&bar={tf_clean}&limit=50")
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId=BTC-USDC&bar={tf_clean}&limit=60")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
             return "BULL", False
         candles = list(reversed(res["data"]))[:-1]
@@ -1197,7 +1203,7 @@ def check_btc_health_sync() -> bool:
     if not SETTINGS.get("use_btc_filter", False):
         return True
     try:
-        res = okx_public_request_sync("/api/v5/market/candles?instId=BTC-USDC&bar=15m&limit=30")
+        res = okx_public_request_sync("/api/v5/market/candles?instId=BTC-USDC&bar=15m&limit=40")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 20:
             return True
         closes = [safe_float(c[4]) for c in reversed(res["data"]) if safe_float(c[4]) > 0]
@@ -1246,7 +1252,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
     coin_key = symbol.split("-")[0]
 
     try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120")
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol, "price": 0.0, "t3_fast": 0.0,
@@ -1279,7 +1285,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
         t3_slow_c = calc_t3_series(ha_c_c, slow_len, alpha)
 
         pivot_len = max(1, min(10, int(SETTINGS.get("fib_pivot_len", 2))))
-        fib_buy_lvl = safe_float(SETTINGS.get("fib_buy_level"), 0.618)
+        fib_buy_lvl = safe_float(SETTINGS.get("fib_buy_level"), 0.786)
         fib_tp_lvl = max(1.01, safe_float(SETTINGS.get("fib_tp_level"), 1.272))
         show_1272 = bool(SETTINGS.get("show_1272", True))
         show_050 = bool(SETTINGS.get("show_050", True))
@@ -1301,6 +1307,7 @@ def evaluate_bjorgum_fib_strategy_sync(symbol: str, bar_tf: str = "15m", exit_on
             show_1272=show_1272, show_050=show_050, show_0618=show_0618, show_0786=show_0786,
         )
 
+        # Pouzivame presne zhodne hodnoty ako v Pine Scripte (nOVY FIB.txt) z uzavretých sviečok
         fib_050 = fib_closed["fib_050"] if fib_closed["fib_050"] is not None else fib_all["fib_050"]
         fib_0618 = fib_closed["fib_0618"] if fib_closed["fib_0618"] is not None else fib_all["fib_0618"]
         fib_0786 = fib_closed["fib_0786"] if fib_closed["fib_0786"] is not None else fib_all["fib_0786"]
@@ -1568,7 +1575,7 @@ async def evaluate_bjorgum_fib_strategy(symbol: str, bar_tf: str = "15m", exit_o
     return await asyncio.to_thread(evaluate_bjorgum_fib_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
-async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, fib_tp: float | None = None, signal_close_price: float = 0.0, live_bar_ts: str = ""): 
+async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, fib_tp: float | None = None, signal_close_price: float = 0.0, live_bar_ts: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_BUY_PRICE_BY_COIN
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1698,12 +1705,12 @@ async def execute_autonomous_buy(okx_symbol: str, fib_buy: float | None = None, 
         tp_info = f" | Fib 1.272 TTP: {fib_tp_val:.4f}" if fib_tp_val else ""
         sl_info = f" | SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [Bjorgum+Fib{SETTINGS.get('fib_buy_level', 0.618)}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [Bjorgum+Fib{SETTINGS.get('fib_buy_level', 0.786)}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{tp_info}{sl_info}",
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [Bjorgum + Fib {SETTINGS.get('fib_buy_level', 0.618)} · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>NAKUP [Bjorgum + Fib {SETTINGS.get('fib_buy_level', 0.786)} · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
@@ -1819,7 +1826,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Bjorgum + Fib 0.50/0.618/0.786/1.272 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Bjorgum + TV Fib 0.50/0.618/0.786/1.272 · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1934,7 +1941,7 @@ async def positions_exit_monitor_loop():
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME, LAST_SIDEWAYS_ALERT_TS
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Bjorgum + Fib 0.50/0.618/0.786/1.272).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Bjorgum + TV Fib 0.50/0.618/0.786/1.272).")
     while True:
         try:
             _prune_old_logs()
@@ -2003,13 +2010,13 @@ async def lifespan(app: FastAPI):
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum T3 + Fib 0.50/0.618/0.786/1.272) spusteny | Stav: {STATE_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum T3 + TV Fib 0.50/0.618/0.786/1.272) spusteny | Stav: {STATE_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum + Fib 0.50/0.618/0.786/1.272) pripraveny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum + TV Fib 0.50/0.618/0.786/1.272) pripraveny!")
     try:
         yield
     finally:
@@ -2114,41 +2121,41 @@ async def set_tf(tf_val: str):
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
 
 
-@app.post('/api/toggle-shadow')
+@app.post("/api/toggle-shadow")
 async def toggle_shadow():
     global SHADOW_MODE_ENABLED
     SHADOW_MODE_ENABLED = not SHADOW_MODE_ENABLED
-    state_txt = 'ZAPNUTY' if SHADOW_MODE_ENABLED else 'VYPNUTY'
-    log_event(f'Shadow ( imaginarny ) rezim: {state_txt}', persist=True)
-    return JSONResponse({'status': 'success', 'shadow_mode': SHADOW_MODE_ENABLED})
+    state_txt = "ZAPNUTY" if SHADOW_MODE_ENABLED else "VYPNUTY"
+    log_event(f"Shadow ( imaginarny ) rezim: {state_txt}", persist=True)
+    return JSONResponse({"status": "success", "shadow_mode": SHADOW_MODE_ENABLED})
 
 
-@app.post('/api/scan-top-gainers')
+@app.post("/api/scan-top-gainers")
 async def api_scan_top_gainers():
     pick = await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
-    return JSONResponse({'status': 'success', 'pick': pick, 'top_gainers': TOP_GAINER_SCANNER_CACHE})
+    return JSONResponse({"status": "success", "pick": pick, "top_gainers": TOP_GAINER_SCANNER_CACHE})
 
 
-@app.post('/api/clear-stuck-trades')
+@app.post("/api/clear-stuck-trades")
 async def api_clear_stuck_trades():
     async with trade_lock:
         cnt = len(ACTIVE_TRADES)
         ACTIVE_TRADES.clear()
         SHADOW_TRADES.clear()
         save_persistent_data()
-        log_event(f'Vycistene zaseknute otvorene pozicie ({cnt}x).', persist=True)
-        return JSONResponse({'status': 'success', 'cleared': cnt})
+        log_event(f"Vycistene zaseknute otvorene pozicie ({cnt}x).", persist=True)
+        return JSONResponse({"status": "success", "cleared": cnt})
 
 
-@app.post('/api/clear-history')
+@app.post("/api/clear-history")
 async def api_clear_history():
     async with trade_lock:
         cnt = len(CLOSED_TRADES_HISTORY)
         CLOSED_TRADES_HISTORY.clear()
         SHADOW_HISTORY.clear()
         save_persistent_data()
-        log_event(f'Vycistena historia obchodov ({cnt} zaznamov).', persist=True)
-        return JSONResponse({'status': 'success', 'cleared': cnt})
+        log_event(f"Vycistena historia obchodov ({cnt} zaznamov).", persist=True)
+        return JSONResponse({"status": "success", "cleared": cnt})
 
 
 @app.post("/api/clear-logs")
@@ -2349,8 +2356,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             --accent-amber-dim: rgba(245, 158, 11, 0.16);
             --accent-cyan: #22d3ee;
             --accent-cyan-dim: rgba(34, 211, 238, 0.16);
-            --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            --font-mono: 'JetBrains Mono', monospace;
+            --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+            --font-mono: "JetBrains Mono", monospace;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html, body {
@@ -2457,13 +2464,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="control-ribbon">
                 <div class="ribbon-group">
                     <span class="ribbon-label">TF</span>
-                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf('3m')">3M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf('5m')">5M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf('8m')">8M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf('15m')">15M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf('30m')">30M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf('1h')">1H</button>
-                    <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf('4h')">4H</button>
+                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf("3m")">3M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf("5m")">5M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf("8m")">8M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf("15m")">15M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf("30m")">30M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf("1h")">1H</button>
+                    <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf("4h")">4H</button>
                 </div>
                 <div class="ribbon-group">
                     <span class="ribbon-label">Paralelne</span>
@@ -2808,7 +2815,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
+                    actBody.innerHTML = "<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>";
                 } else {
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
@@ -2816,7 +2823,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
                         const stTxt = (t.fib_1272_locked ? "1.272 UZAMKNUTE + TTP" : (t.ttp_active ? "TTP" : (t.be_active ? "BE" : "AKTIVNE")));
-                        return "<tr><td><b>" + t.market_pair + "</b></td><td>" + Number(t.entry_price).toFixed(4) + "</td><td>" + Number(t.current_price).toFixed(4) + "</td><td>" + (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : "--") + "</td><td class='" + cls + "'>" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>" + stTxt + "</td><td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + c + "\")'>SELL</button></td></tr>";
+                        return "<tr><td><b>" + t.market_pair + "</b></td><td>" + Number(t.entry_price).toFixed(4) + "</td><td>" + Number(t.current_price).toFixed(4) + "</td><td>" + (t.fib_tp_level ? Number(t.fib_tp_level).toFixed(4) : "--") + "</td><td class="" + cls + "">" + (u >= 0 ? "+" : "") + p.toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>" + stTxt + "</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin("" + c + "")">SELL</button></td></tr>";
                     }).join("");
                 }
 
@@ -2837,7 +2844,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(x.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(x.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class='" + rowCls + "'><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.fib_050 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td><span class='" + haBadge + "'>" + (x.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (x.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (x.exec_signal || x.signal) + "</span></td></tr>";
+                        return "<tr class="" + rowCls + ""><td><b>" + x.symbol + "</b></td><td>" + Number(x.price || 0).toFixed(4) + "</td><td>" + Number(x.fib_050 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(x.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(x.fib_1272 || 0).toFixed(4) + "</td><td><span class="" + haBadge + "">" + (x.ha_state || "--") + "</span> <span class="badge badge-muted">" + (x.t3_dir || "") + "</span></td><td><span class="" + badgeCls + "">" + (x.exec_signal || x.signal) + "</span></td></tr>";
                     }).join("");
                 }
 
@@ -2861,7 +2868,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const haBadge = String(g.ha_state || "").includes("CERVENA") ? "badge badge-red" : (String(g.ha_state || "").includes("ZLTA") ? "badge badge-yellow" : "badge badge-cyan");
-                        return "<tr class='" + rowCls + "'><td><b>" + g.symbol + "</b></td><td class='text-green'>+" + Number(g.gain_24h_pct || 0).toFixed(2) + "%</td><td>" + Number(g.price || 0).toFixed(4) + "</td><td>" + Number(g.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(g.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(g.fib_1272 || 0).toFixed(4) + "</td><td><b>" + Number(g.ai_score || 0).toFixed(1) + "</b></td><td><span class='" + haBadge + "'>" + (g.ha_state || "--") + "</span> <span class='badge badge-muted'>" + (g.t3_dir || "") + "</span></td><td><span class='" + badgeCls + "'>" + (g.exec_signal || "") + "</span></td></tr>";
+                        return "<tr class="" + rowCls + ""><td><b>" + g.symbol + "</b></td><td class="text-green">+" + Number(g.gain_24h_pct || 0).toFixed(2) + "%</td><td>" + Number(g.price || 0).toFixed(4) + "</td><td>" + Number(g.fib_0618 || 0).toFixed(4) + "</td><td>" + Number(g.fib_0786 || 0).toFixed(4) + "</td><td>" + Number(g.fib_1272 || 0).toFixed(4) + "</td><td><b>" + Number(g.ai_score || 0).toFixed(1) + "</b></td><td><span class="" + haBadge + "">" + (g.ha_state || "--") + "</span> <span class="badge badge-muted">" + (g.t3_dir || "") + "</span></td><td><span class="" + badgeCls + "">" + (g.exec_signal || "") + "</span></td></tr>";
                     }).join("");
                 }
 
@@ -2871,7 +2878,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     hBody.innerHTML = hist.slice(0, 30).map((h) => {
                         const u = Number(h.pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        return "<tr><td>" + h.time + "</td><td><b>" + h.symbol + "</b></td><td>" + h.reason + "</td><td class='" + cls + "'>" + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>-" + Number(h.fee_usdc || 0).toFixed(2) + " $</td></tr>";
+                        return "<tr><td>" + h.time + "</td><td><b>" + h.symbol + "</b></td><td>" + h.reason + "</td><td class="" + cls + "">" + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + "% (" + (u >= 0 ? "+" : "") + u.toFixed(2) + " $)</td><td>-" + Number(h.fee_usdc || 0).toFixed(2) + " $</td></tr>";
                     }).join("");
                 }
 
