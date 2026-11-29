@@ -24,7 +24,7 @@ OKX_API_KEY = os.getenv("OKX_API_KEY", "54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb").s
 OKX_SECRET = os.getenv("OKX_SECRET", "FBD5C8332D88E3ED5662470CA9C3E813").strip()
 OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "Novyzeland111/").strip()
 
-_DEFAULT_TG_TOKEN = "8870933918:AAEil9AyvlDninZkml_2SmfU695hwCZYJXQ"
+_DEFAULT_TG_TOKEN = "9158932827:AAHvZT_gQrVH6dk54BRx8_mxTFtkBud0tUI"
 _DEFAULT_TG_CHAT_ID = "9130979784"
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
@@ -39,7 +39,6 @@ OKX_DEMO_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com"
 # Verejne trhove data (grafy/sviecky, tickery, instrumenty) -> OKX Live
 OKX_PUBLIC_URL = os.getenv("OKX_PUBLIC_URL", "https://www.okx.com").strip().rstrip("/")
 OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
-
 
 def _resolve_state_file_path() -> str:
     custom_path = os.getenv("BOT_STATE_FILE", "").strip()
@@ -75,20 +74,7 @@ def _resolve_ai_memory_path() -> str:
     return "ai_memory.json"
 
 
-def _resolve_shadow_trades_path() -> str:
-    custom_path = os.getenv("SHADOW_TRADES_FILE", "").strip()
-    if custom_path:
-        return custom_path
-    state_dir = os.path.dirname(STATE_FILE)
-    if state_dir and os.path.isdir(state_dir):
-        return os.path.join(state_dir, "shadow_pine_trades.json")
-    if os.path.isdir("/var/data"):
-        return "/var/data/shadow_pine_trades.json"
-    return "shadow_pine_trades.json"
-
-
 AI_MEMORY_FILE = _resolve_ai_memory_path()
-SHADOW_TRADES_FILE = _resolve_shadow_trades_path()
 ALLOWED_TIMEFRAMES = ["5m", "8m", "10m", "15m", "20m", "30m", "45m", "2h", "4h"]
 ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
 
@@ -99,7 +85,7 @@ EXCLUDED_SYMBOLS = {
     "ZEC-USDC", "ENA-USDC", "LIT-USDC", "CT-USDC",
     "XMSTR-USDC", "XSOXL-USDC", "XANT-USDC",
     "HYPE-USDC", "TAO-USDC", "XRP-USDC",
-    "XNVDA-USDC", "RENDER-USDC", "XVID-USDC", "PEPE-USDC",
+    "XNVDA-USDC", "RENDER-USDC", "XVID-USDC","PEPE-USDC",
     "XSKHY-USDC",
 }
 DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
@@ -142,11 +128,6 @@ SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
-# --- IMAGINARNY ("SHADOW") PINE SIMULATOR ---
-SHADOW_OPEN_TRADES: dict[str, dict] = {}
-SHADOW_CLOSED_TRADES: list[dict] = []
-SHADOW_LAST_PROCESSED_BAR_TS: dict[str, str] = {}
-
 SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
@@ -154,7 +135,7 @@ SETTINGS = {
     "use_btc_filter": False,
     "reentry_cooldown_sec": 120,
     "require_sell_before_rebuy": False,
-    "mode_choice": "ALL_GREEN",
+    "mode_choice": "FIB",
     "require_green_ha_buy": False,
     "require_bull_tf_buy": False,
     "strict_buy_filter": False,
@@ -176,7 +157,7 @@ SETTINGS = {
     "ttp_trigger_pct": 1.2,
     "ttp_callback_pct": 0.4,
     "use_ha_exit": True,
-    "ha_exit_consecutive": 2,
+    "ha_exit_consecutive": 1,
     "sell_on_osc_reversal": False,
     "block_sideways_buy": False,
     "min_rel_volume": 0.0,
@@ -189,9 +170,6 @@ SETTINGS = {
     "ai_min_prob": 0.38,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    "shadow_sim_enabled": True,
-    "shadow_learn_ai": True,
-    "shadow_pine_use_filters": True,
 }
 
 AI_STATE = {
@@ -240,7 +218,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
             break
     if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
         cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "SIGNAL 'BUY'", "SIGNAL 'SELL'", "SHADOW"]):
+    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "SIGNAL 'BUY'", "SIGNAL 'SELL'"]):
         cat = "TRADE"
     elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA"]):
         cat = "FILTER"
@@ -704,422 +682,6 @@ def calculate_stats() -> dict:
     }
 
 
-def calculate_shadow_stats() -> dict:
-    total = len(SHADOW_CLOSED_TRADES)
-    wins = sum(1 for t in SHADOW_CLOSED_TRADES if safe_float(t.get("pnl_usdc")) > 0)
-    losses = total - wins
-    net_pnl = sum(safe_float(t.get("pnl_usdc")) for t in SHADOW_CLOSED_TRADES)
-    gross_pnl = sum(safe_float(t.get("gross_pnl_usdc"), safe_float(t.get("pnl_usdc"))) for t in SHADOW_CLOSED_TRADES)
-    fees = sum(safe_float(t.get("fee_usdc"), 0.0) for t in SHADOW_CLOSED_TRADES)
-    win_rate = (wins / total * 100.0) if total > 0 else 0.0
-    return {
-        "enabled": bool(SETTINGS.get("shadow_sim_enabled", True)),
-        "learn_ai": bool(SETTINGS.get("shadow_learn_ai", True)),
-        "open_count": len(SHADOW_OPEN_TRADES),
-        "total_trades": total,
-        "wins": wins,
-        "losses": losses,
-        "win_rate": round(win_rate, 1),
-        "net_pnl": round(net_pnl, 2),
-        "gross_pnl": round(gross_pnl, 2),
-        "total_fees": round(fees, 2),
-        "file": SHADOW_TRADES_FILE,
-    }
-
-
-def save_shadow_trades():
-    try:
-        _ensure_parent_dir(SHADOW_TRADES_FILE)
-        payload = {
-            "saved_at": get_sk_time_str(),
-            "stats": calculate_shadow_stats(),
-            "open_trades": SHADOW_OPEN_TRADES,
-            "closed_trades": SHADOW_CLOSED_TRADES[:300],
-        }
-        tmp_path = f"{SHADOW_TRADES_FILE}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, SHADOW_TRADES_FILE)
-    except Exception:
-        pass
-
-
-def load_shadow_trades():
-    global SHADOW_OPEN_TRADES, SHADOW_CLOSED_TRADES
-    try:
-        if not os.path.exists(SHADOW_TRADES_FILE):
-            return
-        with open(SHADOW_TRADES_FILE, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-        if not isinstance(payload, dict):
-            return
-        open_t = payload.get("open_trades")
-        if isinstance(open_t, dict):
-            SHADOW_OPEN_TRADES.clear()
-            SHADOW_OPEN_TRADES.update(open_t)
-        closed_t = payload.get("closed_trades")
-        if isinstance(closed_t, list):
-            SHADOW_CLOSED_TRADES[:] = closed_t[:300]
-    except Exception:
-        pass
-
-
-def _eval_pine_shadow_filters(
-    idx: int,
-    closed_candles: list,
-    ha_closes: list,
-    ha_opens: list,
-    ha_highs: list,
-    ha_lows: list,
-    volumes: list,
-    close_ema_9: list,
-    oscillator: list,
-    signal_line: list,
-    bar_tf: str,
-) -> tuple[bool, str]:
-    ha_is_green = ha_closes[idx] > ha_opens[idx]
-    cl_i = ha_closes[idx]
-    ema9_i = close_ema_9[idx] if idx < len(close_ema_9) and close_ema_9[idx] else cl_i
-
-    if bool(SETTINGS.get("require_green_ha_buy", False)) and not ha_is_green:
-        return False, "HA sviecka nie je zelena"
-
-    if bool(SETTINGS.get("require_bull_tf_buy", False)):
-        if IS_SIDEWAYS_MARKET or str(MARKET_REGIME).upper() != "BULL":
-            return False, f"Trh nie je BYCI ({MARKET_REGIME})"
-
-    if bool(SETTINGS.get("block_sideways_buy", False)) and IS_SIDEWAYS_MARKET:
-        return False, "Bocny trh (SIDEWAYS)"
-
-    if bool(SETTINGS.get("strict_buy_filter", False)):
-        above_prev_high = (idx == 0) or (cl_i > ha_highs[idx - 1])
-        if not (ha_is_green and (cl_i > ema9_i) and above_prev_high):
-            return False, "Prisny filter (HA/EMA9/High)"
-
-    min_rel_vol = float(SETTINGS.get("min_rel_volume", 0.0))
-    if min_rel_vol > 0:
-        vol_win = volumes[max(0, idx - 14): idx]
-        avg_v = (sum(vol_win) / len(vol_win)) if vol_win else 0.0
-        rel_v = (volumes[idx] / avg_v) if avg_v > 0 else 1.0
-        if rel_v < min_rel_vol:
-            return False, f"Nizky objem ({rel_v:.2f}x < {min_rel_vol:.2f}x)"
-
-    if bool(SETTINGS.get("use_anti_chase", False)) and idx < len(closed_candles):
-        last_raw = closed_candles[idx]
-        raw_o = safe_float(last_raw[1])
-        raw_h = safe_float(last_raw[2])
-        raw_l = safe_float(last_raw[3])
-        raw_c = safe_float(last_raw[4])
-        candle_pump_pct = ((raw_c - raw_o) / raw_o * 100.0) if raw_o > 0 else 0.0
-        dist_ema9_pct = ((raw_c - ema9_i) / ema9_i * 100.0) if ema9_i > 0 else 0.0
-        c_range = max(1e-9, raw_h - raw_l)
-        upper_wick = max(0.0, raw_h - max(raw_o, raw_c))
-        wick_ratio = upper_wick / c_range
-
-        max_pump = float(SETTINGS.get("max_candle_pump_pct", 0.9))
-        max_ema_dist = float(SETTINGS.get("max_ema9_dist_pct", 0.7))
-        max_wick = float(SETTINGS.get("max_upper_wick_ratio", 0.45))
-
-        if candle_pump_pct > max_pump:
-            return False, f"Anti-Top rast +{candle_pump_pct:.2f}%"
-        if dist_ema9_pct > max_ema_dist:
-            return False, f"Anti-Top EMA9 +{dist_ema9_pct:.2f}%"
-        if wick_ratio > max_wick:
-            return False, f"Anti-Top knot {wick_ratio*100:.0f}%"
-
-    return True, "OK"
-
-
-def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
-    if not SETTINGS.get("shadow_sim_enabled", True):
-        return
-    if symbol in EXCLUDED_SYMBOLS:
-        return
-
-    coin_key = symbol.split("-")[0]
-    res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120")
-    if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
-        return
-
-    candles = list(reversed(res["data"]))
-    closed_candles = candles[:-1]
-    n = len(closed_candles)
-    if n < 30:
-        return
-
-    latest_bar_ts = str(closed_candles[-1][0])
-    prev_bar_ts = SHADOW_LAST_PROCESSED_BAR_TS.get(coin_key)
-    if prev_bar_ts == latest_bar_ts and coin_key not in SHADOW_OPEN_TRADES:
-        return
-
-    ha_closes, ha_opens, ha_highs, ha_lows, volumes = [], [], [], [], []
-    for i, c in enumerate(closed_candles):
-        o, h, l, cl, v = safe_float(c[1]), safe_float(c[2]), safe_float(c[3]), safe_float(c[4]), safe_float(c[5])
-        ha_cl = (o + h + l + cl) / 4.0
-        ha_op = (o + cl) / 2.0 if i == 0 else (ha_opens[-1] + ha_closes[-1]) / 2.0
-        ha_hi = max(h, ha_op, ha_cl)
-        ha_lo = min(l, ha_op, ha_cl)
-        ha_closes.append(ha_cl)
-        ha_opens.append(ha_op)
-        ha_highs.append(ha_hi)
-        ha_lows.append(ha_lo)
-        volumes.append(v)
-
-    fast_len = max(1, int(SETTINGS.get("fast_len", 5)))
-    slow_len = max(1, int(SETTINGS.get("slow_len", 20)))
-    signal_len = max(1, int(SETTINGS.get("signal_len", 9)))
-    pred_look = max(1, min(10, int(SETTINGS.get("pred_look", 3))))
-    pivot_len = max(1, min(10, int(SETTINGS.get("pivot_len", 2))))
-    fib_choice = str(SETTINGS.get("fib_choice", "0.786"))
-    mode_choice = str(SETTINGS.get("mode_choice", "ALL_GREEN")).upper()
-    use_filters = bool(SETTINGS.get("shadow_pine_use_filters", True))
-
-    use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
-    fixed_sl_pct = float(SETTINGS.get("fixed_sl_pct", 1.5))
-    use_fixed_tp = bool(SETTINGS.get("use_fixed_tp", False))
-    fixed_tp_pct = float(SETTINGS.get("fixed_tp_pct", 1.2))
-    use_trailing = bool(SETTINGS.get("use_trailing", True))
-    trail_pct = float(SETTINGS.get("trail_pct", 1.5))
-    use_breakeven = bool(SETTINGS.get("use_breakeven", True))
-    be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 0.35))
-    use_trailing_tp = bool(SETTINGS.get("use_trailing_tp", True))
-    ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 0.8))
-    ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.2))
-    use_ha_exit = bool(SETTINGS.get("use_ha_exit", True))
-    ha_exit_consecutive = max(1, min(3, int(SETTINGS.get("ha_exit_consecutive", 2))))
-    sell_on_osc_reversal = bool(SETTINGS.get("sell_on_osc_reversal", False))
-
-    vol_dirs = [volumes[i] if ha_closes[i] > ha_opens[i] else -volumes[i] for i in range(n)]
-    fast_ma = calc_ema_series(vol_dirs, fast_len)
-    slow_ma = calc_ema_series(vol_dirs, slow_len)
-    oscillator = [fast_ma[i] - slow_ma[i] for i in range(n)]
-    signal_line = calc_ema_series(oscillator, signal_len)
-    close_ema_9 = calc_ema_series(ha_closes, 9)
-    close_ema_50 = calc_ema_series(ha_closes, 50)
-    lr0 = calc_linreg_series(oscillator, pred_look, 0)
-    lr1 = calc_linreg_series(oscillator, pred_look, pred_look if pred_look > 1 else 1)
-    raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
-    smooth_slope = calc_wma_series(raw_slope, 3)
-    predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
-
-    last_high = None
-    last_low = None
-    for i in range(n):
-        if i >= 2 * pivot_len:
-            p_idx = i - pivot_len
-            left_h = ha_highs[p_idx - pivot_len: p_idx]
-            right_h = ha_highs[p_idx + 1: p_idx + pivot_len + 1]
-            cand_h = ha_highs[p_idx]
-            if all(cand_h > x for x in left_h) and all(cand_h >= x for x in right_h):
-                last_high = cand_h
-            left_l = ha_lows[p_idx - pivot_len: p_idx]
-            right_l = ha_lows[p_idx + 1: p_idx + pivot_len + 1]
-            cand_l = ha_lows[p_idx]
-            if all(cand_l < x for x in left_l) and all(cand_l <= x for x in right_l):
-                last_low = cand_l
-
-    fib_target = None
-    if last_high is not None and last_low is not None:
-        rng_fib = last_high - last_low
-        fib_ratio = 0.786
-        if fib_choice == "0.50":
-            fib_ratio = 0.50
-        elif fib_choice == "0.618":
-            fib_ratio = 0.618
-        fib_target = last_high - rng_fib * fib_ratio
-
-    idx = n - 1
-    osc_i = oscillator[idx]
-    sig_i = signal_line[idx]
-    pred_i = predicted_next[idx]
-    cl_i = ha_closes[idx]
-    ema9_i = close_ema_9[idx]
-    ha_is_green = ha_closes[idx] > ha_opens[idx]
-    ha_is_red = ha_closes[idx] < ha_opens[idx]
-
-    cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
-    cond_volume_crossover = (idx > 0) and (oscillator[idx - 1] <= signal_line[idx - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-    cond_ema9 = cl_i > ema9_i
-
-    fib_touch = (fib_target is not None) and (cl_i > fib_target if exact_fib_close_rule else (ha_lows[idx] <= fib_target))
-
-    if mode_choice == "BREAKOUT":
-        pine_buy_signal = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
-    elif mode_choice == "FIB":
-        pine_buy_signal = cond_volume_bullish and fib_touch
-    else:
-        pine_buy_signal = cond_volume_bullish and (cond_volume_crossover or cond_ema9)
-
-    filter_ok = True
-    filter_reason = "OFF"
-    if use_filters:
-        filter_ok, filter_reason = _eval_pine_shadow_filters(
-            idx, closed_candles, ha_closes, ha_opens, ha_highs, ha_lows, volumes, close_ema_9, oscillator, signal_line, bar_tf
-        )
-        if filter_ok and bool(SETTINGS.get("use_ai_filter", False)):
-            readiness_info = compute_ai_readiness_info()
-            if readiness_info.get("is_mature_for_filter", False):
-                feats_check = extract_ai_features(
-                    idx, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next, close_ema_50
-                )
-                p_ai = predict_ai_probability(feats_check)
-                min_p = float(SETTINGS.get("ai_min_prob", 0.38))
-                if p_ai is not None and p_ai < min_p:
-                    filter_ok = False
-                    filter_reason = f"AI {p_ai*100:.1f}% < {min_p*100:.1f}%"
-
-    shadow_buy_signal = pine_buy_signal and filter_ok
-
-    ha_exit_triggered = False
-    if use_ha_exit:
-        if ha_exit_consecutive == 1:
-            ha_exit_triggered = ha_is_red
-        elif ha_exit_consecutive == 2:
-            ha_exit_triggered = (idx >= 1) and ha_is_red and (ha_closes[idx - 1] < ha_opens[idx - 1])
-        else:
-            ha_exit_triggered = (idx >= 2) and ha_is_red and (ha_closes[idx - 1] < ha_opens[idx - 1]) and (ha_closes[idx - 2] < ha_opens[idx - 2])
-
-    osc_cross_down = (
-        sell_on_osc_reversal
-        and idx > 0
-        and (
-            ((oscillator[idx - 1] >= signal_line[idx - 1]) and (osc_i < sig_i))
-            or ((oscillator[idx - 1] >= 0.0) and (osc_i < 0.0))
-        )
-    )
-
-    state_changed = False
-
-    if coin_key in SHADOW_OPEN_TRADES and prev_bar_ts != latest_bar_ts:
-        sh = SHADOW_OPEN_TRADES[coin_key]
-        entry_p = safe_float(sh.get("entry_price"), cl_i)
-        highest_p = max(safe_float(sh.get("highest_price"), entry_p), ha_highs[idx], cl_i)
-        sh["highest_price"] = highest_p
-        sh["current_price"] = cl_i
-
-        if use_breakeven and not sh.get("be_active", False):
-            if cl_i >= entry_p * (1.0 + be_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + be_trigger_pct / 100.0):
-                sh["be_active"] = True
-
-        if use_trailing_tp:
-            if not sh.get("ttp_active", False) and (cl_i >= entry_p * (1.0 + ttp_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + ttp_trigger_pct / 100.0)):
-                sh["ttp_active"] = True
-                sh["ttp_stop_price"] = highest_p * (1.0 - ttp_callback_pct / 100.0)
-            elif sh.get("ttp_active", False):
-                sh["ttp_stop_price"] = highest_p * (1.0 - ttp_callback_pct / 100.0)
-
-        trail_stop = highest_p * (1.0 - trail_pct / 100.0)
-        if use_breakeven and sh.get("be_active", False):
-            trail_stop = max(trail_stop, entry_p)
-        sh["trail_stop_price"] = trail_stop
-
-        exit_reason = None
-        if use_fixed_sl and cl_i <= entry_p * (1.0 - fixed_sl_pct / 100.0):
-            exit_reason = f"Shadow Fixny SL (-{fixed_sl_pct}%)"
-        elif use_fixed_tp and cl_i >= entry_p * (1.0 + fixed_tp_pct / 100.0) and not use_trailing_tp:
-            exit_reason = f"Shadow Fixny TP (+{fixed_tp_pct}%)"
-        elif use_trailing_tp and sh.get("ttp_active", False) and sh.get("ttp_stop_price") is not None and cl_i <= safe_float(sh.get("ttp_stop_price")):
-            exit_reason = f"Shadow Pine SELL (Trailing TP -{ttp_callback_pct}%)"
-        elif use_trailing and cl_i < trail_stop:
-            exit_reason = f"Shadow Pine SELL (Trailing Stop -{trail_pct}%)"
-        elif ha_exit_triggered:
-            exit_reason = f"Shadow Pine SELL (HA Exit {ha_exit_consecutive}x)"
-        elif osc_cross_down:
-            exit_reason = "Shadow Pine SELL (Obrat oscilatora)"
-
-        if exit_reason:
-            notional = safe_float(sh.get("notional_usdc"), 100.0)
-            gross_pct = ((cl_i - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
-            gross_usdc = notional * (gross_pct / 100.0)
-            exit_val = max(0.0, notional + gross_usdc)
-            _, _, fee_usdc = calc_simulated_fee_metrics(notional, exit_val)
-            net_usdc = gross_usdc - fee_usdc
-            net_pct = (net_usdc / notional * 100.0) if notional > 0 else 0.0
-
-            closed_rec = {
-                "time": get_sk_time_str(),
-                "symbol": symbol,
-                "tf": bar_tf.upper(),
-                "mode": mode_choice,
-                "entry_price": round(entry_p, 6),
-                "exit_price": round(cl_i, 6),
-                "pnl_pct": round(net_pct, 2),
-                "pnl_usdc": round(net_usdc, 2),
-                "gross_pnl_pct": round(gross_pct, 2),
-                "gross_pnl_usdc": round(gross_usdc, 2),
-                "fee_usdc": round(fee_usdc, 4),
-                "reason": exit_reason,
-                "is_win": net_usdc > 0,
-                "entry_features": sh.get("entry_features"),
-            }
-            SHADOW_CLOSED_TRADES.insert(0, closed_rec)
-            if len(SHADOW_CLOSED_TRADES) > 300:
-                del SHADOW_CLOSED_TRADES[300:]
-            del SHADOW_OPEN_TRADES[coin_key]
-            state_changed = True
-
-            if SETTINGS.get("shadow_learn_ai", True) and sh.get("entry_features"):
-                learn_from_closed_trade(
-                    sh.get("entry_features"),
-                    net_usdc,
-                    trade_style="SHADOW_PINE",
-                    pnl_pct=net_pct,
-                    persist=False,
-                )
-            s_stats = calculate_shadow_stats()
-            log_event(
-                f"SHADOW Pine uzavrety {symbol} [{bar_tf.upper()}] ({exit_reason}) | "
-                f"Net PnL: {net_pct:+.2f}% ({net_usdc:+.2f}$) | Shadow WR: {s_stats['win_rate']:.1f}% ({s_stats['wins']}W/{s_stats['losses']}L)",
-                persist=False,
-            )
-
-    if prev_bar_ts != latest_bar_ts:
-        SHADOW_LAST_PROCESSED_BAR_TS[coin_key] = latest_bar_ts
-        if pine_buy_signal and not filter_ok and use_filters:
-            log_block_throttled(f"SHADOW_{symbol}", f"Shadow BUY odfiltrovany: {filter_reason}", cooldown_sec=180.0)
-        if shadow_buy_signal and coin_key not in SHADOW_OPEN_TRADES and cl_i > 0:
-            feats = extract_ai_features(
-                idx,
-                ha_closes,
-                ha_opens,
-                ha_highs,
-                ha_lows,
-                volumes,
-                oscillator,
-                signal_line,
-                close_ema_9,
-                predicted_next,
-                close_ema_50,
-            )
-            SHADOW_OPEN_TRADES[coin_key] = {
-                "symbol": symbol,
-                "tf": bar_tf.upper(),
-                "mode": mode_choice,
-                "filters_active": use_filters,
-                "entry_price": cl_i,
-                "current_price": cl_i,
-                "highest_price": cl_i,
-                "notional_usdc": 100.0,
-                "be_active": False,
-                "ttp_active": False,
-                "ttp_stop_price": None,
-                "trail_stop_price": None,
-                "opened_at": get_sk_time_str(),
-                "ha_green_at_entry": ha_is_green,
-                "entry_features": feats,
-            }
-            state_changed = True
-            f_lbl = "Filtre ZAP" if use_filters else "Cisty Pine"
-            log_event(f"SHADOW Pine vstup {symbol} [{bar_tf.upper()} · {mode_choice} · {f_lbl}] @ {cl_i:.4f}", persist=False)
-
-    if state_changed:
-        save_shadow_trades()
-
-
-async def run_shadow_pine_simulator_for_symbol(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
-    await asyncio.to_thread(run_shadow_pine_simulator_for_symbol_sync, symbol, bar_tf, exact_fib_close_rule)
-
-
 PATTERN_MEMORY: dict[str, dict] = {}
 LEARNING_READINESS_TARGET_PCT = 80.0
 READINESS_FULL_TRADES_BENCHMARK = 200
@@ -1329,7 +891,6 @@ def load_ai_memory():
 def save_ai_model():
     save_ai_memory()
     save_persistent_data()
-    save_shadow_trades()
 
 
 def save_persistent_data():
@@ -1351,7 +912,6 @@ def save_persistent_data():
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, STATE_FILE)
         save_ai_memory()
-        save_shadow_trades()
     except Exception:
         pass
 
@@ -1359,7 +919,6 @@ def save_persistent_data():
 def load_persistent_data():
     global SETTINGS, AI_STATE, ACTIVE_TRADES, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     load_ai_memory()
-    load_shadow_trades()
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -1792,7 +1351,7 @@ def _collect_symbol_training_samples_sync(symbol: str, bar_tf: str, target_gain_
         cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
         cond_vol_cross = (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
         cond_ema9 = cl_i > ema9_i
-        fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
+        fib_touch = (fib_target is not None) and (cl_i > fib_target)
         if mode_choice == "BREAKOUT":
             is_sig = cond_vol_cross or (cond_vol_bull and cond_ema9)
         elif mode_choice == "FIB":
@@ -2136,7 +1695,7 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
             cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
             cond_volume_crossover = (i > 0) and (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
             cond_ema9 = cl_i > ema9_i
-            fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
+            fib_touch = (fib_target is not None) and (cl_i > fib_target)
 
             breakout_trigger = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
             fib_trigger_cond = cond_volume_bullish and fib_touch
@@ -2551,7 +2110,6 @@ async def autonomous_scanner_loop():
                 if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
                     continue
 
-                await run_shadow_pine_simulator_for_symbol(symbol, bar_tf=tf_str, exact_fib_close_rule=True)
                 sig = await evaluate_pine_strategy(symbol, bar_tf=tf_str, bull_ok_override=(bull_ok, bull_reason))
 
                 if sig.get("sell", False) or sig.get("pine_sell_signal", False):
@@ -3037,7 +2595,7 @@ async def lifespan(app: FastAPI):
     else:
         save_ai_memory()
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Fixny SL: {'ON' if SETTINGS.get('use_fixed_sl') else 'OFF'}) spusteny | AI pamat: {AI_MEMORY_FILE} | Shadow: {SHADOW_TRADES_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Rezim: {SETTINGS.get('mode_choice')} · Fixny SL: {'ON' if SETTINGS.get('use_fixed_sl') else 'OFF'}) spusteny | AI pamat: {AI_MEMORY_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(fixed_stoploss_monitor_loop())
@@ -3094,9 +2652,6 @@ def get_pine_settings_dict():
         "ai_min_prob": SETTINGS["ai_min_prob"],
         "simulate_fees": SETTINGS.get("simulate_fees", True),
         "taker_fee_pct": SETTINGS.get("taker_fee_pct", 0.10),
-        "shadow_sim_enabled": SETTINGS.get("shadow_sim_enabled", True),
-        "shadow_learn_ai": SETTINGS.get("shadow_learn_ai", True),
-        "shadow_pine_use_filters": SETTINGS.get("shadow_pine_use_filters", True),
     }
 
 
@@ -3217,12 +2772,10 @@ async def api_train_ai():
 
 @app.post("/api/clean-reset-learning")
 async def api_clean_reset_learning():
-    global CLOSED_TRADES_HISTORY, AI_LEARNED_TRADES, PATTERN_MEMORY, AI_STATE, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS, SHADOW_OPEN_TRADES, SHADOW_CLOSED_TRADES
+    global CLOSED_TRADES_HISTORY, AI_LEARNED_TRADES, PATTERN_MEMORY, AI_STATE, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     CLOSED_TRADES_HISTORY.clear()
     AI_LEARNED_TRADES.clear()
     PATTERN_MEMORY.clear()
-    SHADOW_OPEN_TRADES.clear()
-    SHADOW_CLOSED_TRADES.clear()
     SYSTEM_LOG_ENTRIES.clear()
     SYSTEM_LOG_24H_ENTRIES.clear()
     SYSTEM_LOGS.clear()
@@ -3245,7 +2798,7 @@ async def api_clean_reset_learning():
     save_persistent_data()
     seed_sym = TOP_LIQUID_SYMBOLS[0] if TOP_LIQUID_SYMBOLS else "SOL-USDC"
     await train_ai_model_from_candles(seed_sym, bar_tf=CURRENT_TIMEFRAME.lower(), force=True)
-    log_event("Cisty reset AI pamate, vzorov, shadow obchodov a historie vykonany pre novy zber vzoriek.", persist=True)
+    log_event("Cisty reset AI pamate, vzorov a historie obchodov vykonany pre novy zber vzoriek.", persist=True)
     return JSONResponse({"status": "success", "ai_readiness": compute_ai_readiness_info()})
 
 
@@ -3317,19 +2870,13 @@ async def update_pine_settings(request: Request):
         SETTINGS["simulate_fees"] = bool(payload.get("simulate_fees", SETTINGS.get("simulate_fees", True)))
         if "taker_fee_pct" in payload and payload["taker_fee_pct"] is not None:
             SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(payload.get("taker_fee_pct", SETTINGS.get("taker_fee_pct", 0.10)))))
-        if "shadow_sim_enabled" in payload:
-            SETTINGS["shadow_sim_enabled"] = bool(payload.get("shadow_sim_enabled"))
-        if "shadow_learn_ai" in payload:
-            SETTINGS["shadow_learn_ai"] = bool(payload.get("shadow_learn_ai"))
-        if "shadow_pine_use_filters" in payload:
-            SETTINGS["shadow_pine_use_filters"] = bool(payload.get("shadow_pine_use_filters"))
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
         sl_log = f"-{SETTINGS['fixed_sl_pct']}% (ZAP)" if SETTINGS["use_fixed_sl"] else "VYP"
         log_event(
             f"Nastavenia aktualizovane: Rezim={mode_val} (Fib={fib_val}), ZelenaHA={SETTINGS['require_green_ha_buy']}, "
-            f"LenBULL={SETTINGS['require_bull_tf_buy']}, HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL={sl_log}, Shadow={SETTINGS['shadow_sim_enabled']}",
+            f"LenBULL={SETTINGS['require_bull_tf_buy']}, HAExit={SETTINGS['use_ha_exit']}({SETTINGS['ha_exit_consecutive']}x), FixSL={sl_log}",
             persist=True,
         )
         return JSONResponse({"status": "success", "pine_settings": get_pine_settings_dict()})
@@ -3479,1746 +3026,1074 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX MATRIX_SCALPER_v1_BOT + AI · Quantum Neural Grid</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>APEX MATRIX_SCALPER_v1_BOT + AI</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-void: #02040a;
-            --bg-panel: rgba(7, 12, 24, 0.88);
-            --bg-elevated: rgba(12, 20, 38, 0.94);
-            --bg-input: rgba(4, 8, 17, 0.92);
-            --border-subtle: rgba(56, 189, 248, 0.16);
-            --border-strong: rgba(56, 189, 248, 0.36);
-            --text-primary: #f1f5f9;
-            --text-secondary: #94a3b8;
-            --text-muted: #64748b;
+            --bg-color: #000000;
+            --card-bg: #08090c;
+            --border-color: #1a1d24;
+            --border-hover: #2b303c;
+            --text-main: #f3f4f6;
+            --text-muted: #7b8598;
             --accent-white: #ffffff;
-            --accent-emerald: #10b981;
-            --accent-emerald-dim: rgba(16, 185, 129, 0.14);
-            --accent-crimson: #f43f5e;
-            --accent-crimson-dim: rgba(244, 63, 94, 0.14);
-            --accent-amber: #f59e0b;
-            --accent-amber-dim: rgba(245, 158, 11, 0.16);
-            --accent-cyan: #22d3ee;
-            --accent-cyan-dim: rgba(34, 211, 238, 0.15);
-            --accent-violet: #a855f7;
-            --accent-violet-dim: rgba(168, 85, 247, 0.15);
-            --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            --font-mono: 'JetBrains Mono', monospace;
+            --green: #10b981;
+            --red: #ef4444;
+            --yellow: #f59e0b;
         }
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        html, body {
-            background-color: var(--bg-void);
-            background-image:
-                radial-gradient(circle at 18% 0%, rgba(34, 211, 238, 0.09), transparent 45%),
-                radial-gradient(circle at 82% 8%, rgba(168, 85, 247, 0.08), transparent 45%),
-                linear-gradient(to right, rgba(34, 211, 238, 0.032) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(34, 211, 238, 0.032) 1px, transparent 1px);
-            background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
-            color: var(--text-primary);
-            font-family: var(--font-sans);
-            min-height: 100vh;
-            padding: 16px 20px 40px;
-            -webkit-font-smoothing: antialiased;
-        }
-        .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-        .container { max-width: 1460px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-
-        .quantum-panel {
-            background: var(--bg-panel);
-            backdrop-filter: blur(14px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            position: relative;
-            overflow: hidden;
-        }
-        .quantum-panel::before {
-            content: "";
-            position: absolute; top: 0; left: 0; right: 0; height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.45), rgba(168, 85, 247, 0.35), transparent);
-            pointer-events: none;
-        }
-
-        .desk-header { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
-        .header-top { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 14px; }
-        .brand-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .quantum-badge {
-            display: inline-flex; align-items: center; gap: 6px;
-            padding: 3px 9px; border-radius: 999px;
-            background: var(--accent-cyan-dim); border: 1px solid rgba(34, 211, 238, 0.4);
-            font-family: var(--font-mono); font-size: 0.63rem; font-weight: 700;
-            color: var(--accent-cyan); letter-spacing: 0.08em; text-transform: uppercase;
-        }
-        .quantum-badge-dot {
-            width: 6px; height: 6px; border-radius: 50%;
-            background: var(--accent-cyan); box-shadow: 0 0 8px var(--accent-cyan);
-        }
-        .brand h1 { font-size: 1.15rem; font-weight: 800; color: var(--accent-white); letter-spacing: -0.02em; font-family: var(--font-mono); }
-        .telemetry-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: 0.7rem; color: var(--text-secondary); font-family: var(--font-mono); }
-        .telemetry-item { display: inline-flex; align-items: center; gap: 5px; }
-        .telemetry-val { color: var(--accent-amber); font-weight: 600; }
-        .telemetry-val-cyan { color: var(--accent-cyan); font-weight: 600; }
-
-        .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-        .btn {
-            background: var(--bg-input); border: 1px solid var(--border-subtle); color: var(--text-primary);
-            padding: 6px 11px; font-size: 0.68rem; font-weight: 600; font-family: var(--font-mono);
-            cursor: pointer; border-radius: 6px; transition: all 0.15s ease;
-            text-transform: uppercase; letter-spacing: 0.04em; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-        }
-        .btn:hover { border-color: var(--accent-cyan); background: var(--bg-elevated); color: var(--accent-white); }
-        .btn-on { border-color: rgba(16, 185, 129, 0.55); color: var(--accent-emerald); background: var(--accent-emerald-dim); }
-        .btn-on:hover { background: rgba(16, 185, 129, 0.22); border-color: var(--accent-emerald); }
-        .btn-off { border-color: rgba(100, 116, 139, 0.35); color: var(--text-muted); }
-        .btn-active-pill { border-color: var(--accent-cyan) !important; color: var(--accent-cyan) !important; background: var(--accent-cyan-dim) !important; font-weight: 700 !important; }
-        .btn-sell { background: linear-gradient(135deg, #f43f5e, #e11d48); color: #ffffff; font-weight: 700; border-color: rgba(244, 63, 94, 0.6); }
-        .btn-sell:hover { filter: brightness(1.08); }
-        .btn-sell:disabled { opacity: 0.28; cursor: not-allowed; background: var(--bg-input); color: var(--text-muted); border-color: var(--border-subtle); filter: none; }
-
-        .control-ribbon {
-            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-            gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);
-        }
-        .ribbon-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-        .ribbon-label {
-            font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-            letter-spacing: 0.07em; color: var(--text-muted); margin-right: 4px; font-family: var(--font-mono);
-        }
-        .btn-mini { padding: 4px 8px; font-size: 0.65rem; }
-        .custom-buy-box {
-            display: inline-flex; align-items: center; gap: 4px;
-            border: 1px solid var(--border-strong); padding: 2px 4px 2px 8px;
-            border-radius: 6px; background: var(--bg-input);
-        }
-        .custom-buy-input {
-            background: transparent; border: none; color: var(--accent-white);
-            font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600;
-            width: 58px; outline: none; text-transform: uppercase;
-        }
-        .custom-buy-input::placeholder { color: var(--text-muted); }
-
-        .status-bar {
-            padding: 9px 14px;
-            display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-        }
-        .status-left { display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 0.73rem; font-weight: 600; color: var(--accent-amber); }
-        .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald); box-shadow: 0 0 10px var(--accent-emerald); animation: pulseGlow 2s infinite; }
-        @keyframes pulseGlow { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(0.85); } }
-        .status-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .update-tag { font-family: var(--font-mono); font-size: 0.66rem; color: var(--text-muted); }
-        .regime-badge {
-            display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
-            border-radius: 5px; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700;
-            letter-spacing: 0.05em; border: 1px solid var(--border-strong);
-        }
-        .regime-bull { color: var(--accent-emerald); background: var(--accent-emerald-dim); border-color: rgba(16, 185, 129, 0.45); }
-        .regime-bear { color: var(--accent-crimson); background: var(--accent-crimson-dim); border-color: rgba(244, 63, 94, 0.45); }
-        .regime-sideways { color: var(--accent-amber); background: var(--accent-amber-dim); border-color: rgba(245, 158, 11, 0.55); }
-
-        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-        .stat-card { padding: 13px 16px; }
-        .stat-label { font-size: 0.64rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.07em; }
-        .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
-        .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
-
-        .visual-desk-grid { display: grid; grid-template-columns: 1.48fr 1.22fr; gap: 12px; }
-        .visual-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-        .visual-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-        .visual-title {
-            font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700;
-            color: var(--accent-white); text-transform: uppercase; letter-spacing: 0.06em;
-            display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-        }
-        .live-pill {
-            font-size: 0.58rem; padding: 2px 7px; border-radius: 999px;
-            background: var(--accent-emerald-dim); color: var(--accent-emerald);
-            border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700;
-        }
-        .cyan-pill {
-            font-size: 0.58rem; padding: 2px 7px; border-radius: 999px;
-            background: var(--accent-cyan-dim); color: var(--accent-cyan);
-            border: 1px solid rgba(34, 211, 238, 0.35); font-weight: 700;
-        }
-        .violet-pill {
-            font-size: 0.58rem; padding: 2px 7px; border-radius: 999px;
-            background: var(--accent-violet-dim); color: #d8b4fe;
-            border: 1px solid rgba(168, 85, 247, 0.38); font-weight: 700;
-        }
-
-        .chart-canvas-wrap {
-            position: relative; width: 100%; height: 252px;
-            background: #03060f; border: 1px solid var(--border-subtle); border-radius: 7px; overflow: hidden;
-        }
-        canvas.desk-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
-        .chart-crosshair-readout {
-            position: absolute; top: 8px; left: 10px;
-            background: rgba(4, 8, 18, 0.85); border: 1px solid var(--border-subtle);
-            border-radius: 5px; padding: 3px 8px; font-family: var(--font-mono); font-size: 0.62rem;
-            color: var(--text-secondary); pointer-events: none;
-        }
-        .chart-legend {
-            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
-            gap: 8px; font-family: var(--font-mono); font-size: 0.63rem; color: var(--text-secondary);
-        }
-        .legend-items { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
-        .legend-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block; margin-right: 4px; }
-
-        .vol-scanner-layout { display: grid; grid-template-columns: 146px 1fr; gap: 12px; align-items: stretch; min-height: 252px; }
-        .radar-column { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 8px; }
-        .radar-stage {
-            position: relative; width: 142px; height: 142px;
-            border-radius: 50%; background: radial-gradient(circle, rgba(34,211,238,0.14) 0%, rgba(168,85,247,0.05) 55%, #03060f 76%);
-            border: 1px solid rgba(34, 211, 238, 0.32); overflow: hidden;
-        }
-        .radar-ring {
-            position: absolute; border: 1px dashed rgba(34, 211, 238, 0.14); border-radius: 50%;
-            top: 50%; left: 50%; transform: translate(-50%, -50%);
-        }
-        .radar-ring.r1 { width: 46px; height: 46px; }
-        .radar-ring.r2 { width: 94px; height: 94px; }
-        .radar-ring.r3 { width: 136px; height: 136px; }
-        .radar-cross-h { position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: rgba(34,211,238,0.08); }
-        .radar-cross-v { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: rgba(34,211,238,0.08); }
-        .radar-sweep {
-            position: absolute; inset: 0; border-radius: 50%;
-            background: conic-gradient(from 0deg, rgba(34, 211, 238, 0.42) 0deg, rgba(168, 85, 247, 0.12) 55deg, transparent 105deg);
-            animation: radarSpin 3.4s linear infinite;
-        }
-        @keyframes radarSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-        .radar-blip {
-            position: absolute; width: 7px; height: 7px; border-radius: 50%;
-            transform: translate(-50%, -50%); animation: blipPulse 2.1s infinite ease-in-out;
-        }
-        .blip-buy { background: var(--accent-emerald); box-shadow: 0 0 10px var(--accent-emerald); }
-        .blip-scan { background: var(--accent-cyan); box-shadow: 0 0 8px var(--accent-cyan); }
-        .blip-warn { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
-        @keyframes blipPulse {
-            0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.95; }
-            50% { transform: translate(-50%, -50%) scale(1.45); opacity: 0.5; }
-        }
-        .radar-meta-box {
-            width: 100%; background: var(--bg-input); border: 1px solid var(--border-subtle);
-            border-radius: 6px; padding: 7px 9px; font-family: var(--font-mono); font-size: 0.6rem;
-            color: var(--text-secondary); display: flex; flex-direction: column; gap: 3px;
-        }
-
-        .top24-panel-col { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
-        .top24-list-wrap { display: flex; flex-direction: column; gap: 5px; max-height: 222px; overflow-y: auto; padding-right: 2px; }
-        .top24-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
-        .top24-row {
-            display: grid; grid-template-columns: 92px 68px 1fr 72px; gap: 8px; align-items: center;
-            padding: 6px 9px; border-radius: 6px; background: var(--bg-input);
-            border: 1px solid var(--border-subtle); font-family: var(--font-mono); font-size: 0.64rem;
-            cursor: pointer; transition: all 0.14s ease;
-        }
-        .top24-row:hover { border-color: var(--accent-cyan); background: var(--bg-elevated); }
-        .top24-row.selected-pair { border-color: var(--accent-cyan); background: rgba(34, 211, 238, 0.08); }
-        .vol-meter-track { width: 100%; height: 4px; background: rgba(148, 163, 184, 0.15); border-radius: 3px; overflow: hidden; margin-top: 3px; }
-        .vol-meter-fill { height: 100%; background: linear-gradient(90deg, #10b981, var(--accent-cyan), var(--accent-violet)); border-radius: 3px; }
-        .gainer-subname { font-size: 0.56rem; color: var(--text-muted); display: block; margin-top: 1px; }
-
-        .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
-        .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
-
-        .settings-panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-        .ai-readiness-box {
-            background: var(--bg-input); border: 1px solid var(--border-subtle);
-            border-radius: 7px; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
-        }
-        .ai-readiness-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.68rem; }
-        .progress-track { width: 100%; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
-        .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-amber), var(--accent-cyan), var(--accent-emerald)); transition: width 0.35s ease; border-radius: 999px; }
-
-        .quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-        .settings-group { background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
-        .settings-group-title { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
-        .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.72rem; color: var(--text-secondary); }
-        .setting-row label { flex: 1; cursor: pointer; }
-        .setting-input, .setting-select {
-            background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary);
-            font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; outline: none;
-        }
-        .setting-input:focus, .setting-select:focus { border-color: var(--accent-cyan); }
-        .setting-input { width: 74px; text-align: right; }
-        .setting-select { max-width: 155px; }
-        .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
-
-        details.adv-box { background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 9px 12px; }
-        details.adv-box > summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; list-style: none; }
-        details.adv-box[open] > summary { color: var(--accent-cyan); margin-bottom: 10px; }
-        .adv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-
-        .settings-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 11px; }
-        .save-status { font-family: var(--font-mono); font-size: 0.68rem; color: var(--accent-emerald); font-weight: 600; }
-
-        .table-card { overflow: hidden; }
-        .table-scroll { max-height: 240px; overflow-y: auto; }
-        table { width: 100%; border-collapse: collapse; text-align: left; font-family: var(--font-mono); font-size: 0.7rem; }
-        th {
-            color: var(--text-muted); font-weight: 600; padding: 9px 11px;
-            border-bottom: 1px solid var(--border-subtle); font-size: 0.62rem;
-            text-transform: uppercase; letter-spacing: 0.05em;
-            background: rgba(10, 17, 34, 0.96); position: sticky; top: 0; z-index: 2;
-        }
-        td { padding: 9px 11px; border-bottom: 1px solid rgba(56, 189, 248, 0.08); color: var(--text-primary); }
-        tr:hover td { background: rgba(34, 211, 238, 0.03); }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'JetBrains Mono', monospace; }
+        html, body { background-color: #000000; color: var(--text-main); padding: 16px; min-height: 100vh; overflow-y: auto; display: flex; flex-direction: column; }
+        .container { max-width: 1350px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; padding-bottom: 30px; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; flex-wrap: wrap; gap: 12px; }
+        .brand h1 { font-size: 1.05rem; font-weight: 700; color: var(--accent-white); letter-spacing: -0.5px; }
+        .brand p { font-size: 0.7rem; color: var(--text-muted); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.8px; display: flex; gap: 12px; flex-wrap: wrap; }
+        .balance-tag { color: var(--yellow); font-weight: 700; }
+        .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .btn { background: #050608; border: 1px solid var(--border-hover); color: var(--text-main); padding: 5px 10px; font-size: 0.7rem; font-weight: 600; cursor: pointer; border-radius: 4px; transition: all 0.15s ease; text-transform: uppercase; letter-spacing: 0.5px; }
+        .btn:hover { border-color: var(--text-muted); background: #0e1015; }
+        .btn-on { border-color: var(--green); color: var(--green); }
+        .btn-off { border-color: var(--text-muted); color: var(--text-muted); }
+        .btn-yellow { border-color: var(--yellow) !important; color: var(--yellow) !important; background: rgba(245, 158, 11, 0.12) !important; font-weight: 700 !important; }
+        .btn-sell { background: var(--accent-white); color: #000000; font-weight: 700; border-color: var(--accent-white); }
+        .btn-sell:hover { background: #e4e4e7; }
+        .btn-sell:disabled { opacity: 0.25; cursor: not-allowed; background: #050608; color: var(--text-muted); border-color: var(--border-color); }
+        .status-ticker { font-size: 0.75rem; color: var(--yellow); background: var(--card-bg); border: 1px solid var(--border-color); padding: 9px 14px; border-radius: 5px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; flex-wrap: wrap; }
+        .status-left { display: flex; align-items: center; gap: 10px; }
+        .regime-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.4px; border: 1px solid var(--border-hover); }
+        .regime-bull { color: var(--green); background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.45); }
+        .regime-bear { color: var(--red); background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.45); }
+        .regime-sideways { color: var(--red); background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.65); }
+        .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+        .stat-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 5px; padding: 12px 14px; }
+        .stat-title { font-size: 0.65rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.6px; }
+        .stat-value { font-size: 1.15rem; font-weight: 700; margin-top: 4px; color: var(--accent-white); }
+        .section-title { font-size: 0.72rem; text-transform: uppercase; color: var(--text-muted); letter-spacing: 1px; margin-top: 8px; margin-bottom: 5px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .terminal-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 5px; overflow: hidden; }
+        table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.72rem; }
+        th { color: var(--text-muted); font-weight: 500; padding: 9px 10px; border-bottom: 1px solid var(--border-color); font-size: 0.62rem; text-transform: uppercase; background: var(--card-bg); position: sticky; top: 0; z-index: 2; }
+        td { padding: 9px 10px; border-bottom: 1px solid var(--border-color); color: var(--text-main); }
         tr:last-child td { border-bottom: none; }
+        .scrollable-card { max-height: 220px; overflow-y: auto; }
+        .logs-box { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 5px; padding: 10px 12px; height: 200px; max-height: 200px; overflow-y: auto; font-size: 0.7rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 6px; }
+        .log-line { white-space: pre-wrap; word-break: break-all; line-height: 1.4; border-bottom: 1px dashed rgba(255,255,255,0.03); padding-bottom: 4px; }
+        .text-green { color: var(--green); font-weight: 700; }
+        .text-red { color: var(--red); font-weight: 700; }
+        .text-yellow { color: var(--yellow); font-weight: 700; }
+        .custom-buy-box { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border-hover); padding: 2px 6px; border-radius: 4px; background: #050608; }
+        .custom-buy-input { background: transparent; border: none; color: var(--text-main); font-size: 0.7rem; width: 55px; outline: none; text-transform: uppercase; font-weight: 600; }
 
-        .filter-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-        .filter-input {
-            background: var(--bg-input); border: 1px solid var(--border-strong); color: var(--text-primary);
-            font-family: var(--font-mono); border-radius: 5px; padding: 4px 9px; font-size: 0.68rem; outline: none; width: 130px;
-        }
-        .filter-input:focus { border-color: var(--accent-cyan); }
-        .logs-box {
-            padding: 11px 14px; height: 210px; max-height: 210px; overflow-y: auto;
-            font-family: var(--font-mono); font-size: 0.69rem; color: var(--text-secondary);
-            display: flex; flex-direction: column; gap: 5px;
-        }
-        .log-line { white-space: pre-wrap; word-break: break-all; line-height: 1.45; border-bottom: 1px dashed rgba(56, 189, 248, 0.08); padding-bottom: 4px; }
-        .log-line:last-child { border-bottom: none; }
-
-        .text-green { color: var(--accent-emerald); font-weight: 700; }
-        .text-red { color: var(--accent-crimson); font-weight: 700; }
-        .text-yellow { color: var(--accent-amber); font-weight: 700; }
-        .text-cyan { color: var(--accent-cyan); font-weight: 700; }
-
-        .modal-backdrop {
-            position: fixed; inset: 0; background: rgba(2, 5, 13, 0.78);
-            backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px;
-        }
-        .modal-backdrop.open { display: flex; }
-        .modal-card {
-            background: #080f20; border: 1px solid var(--border-strong); border-radius: 9px;
-            max-width: 420px; width: 100%; padding: 18px; display: flex; flex-direction: column; gap: 14px;
-            box-shadow: 0 22px 55px rgba(0, 0, 0, 0.85);
-        }
-        .modal-title { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); }
-        .modal-msg { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.5; }
-        .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-
-        .toast-container { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
-        .toast {
-            background: #091226; border: 1px solid var(--border-strong); color: var(--text-primary);
-            font-family: var(--font-mono); font-size: 0.68rem; padding: 9px 13px; border-radius: 6px;
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.65); max-width: 340px;
-        }
-        .toast.toast-ok { border-color: rgba(16, 185, 129, 0.6); color: var(--accent-emerald); }
-        .toast.toast-err { border-color: rgba(244, 63, 94, 0.6); color: var(--accent-crimson); }
-
-        @media (max-width: 1180px) {
-            .quick-grid { grid-template-columns: repeat(2, 1fr); }
-            .visual-desk-grid { grid-template-columns: 1fr; }
-        }
+        .pine-panel { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 5px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+        .quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+        @media (max-width: 1180px) { .quick-grid { grid-template-columns: repeat(2, 1fr); } }
         @media (max-width: 1000px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
-        @media (max-width: 720px) {
-            .quick-grid, .adv-grid, .stats-grid, .vol-scanner-layout { grid-template-columns: 1fr; }
-            .top24-row { grid-template-columns: 82px 62px 1fr 64px; }
-            body { padding: 10px; }
-        }
+        @media (max-width: 650px) { .quick-grid { grid-template-columns: 1fr; } .stats-grid { grid-template-columns: 1fr; } }
+        .pine-group { background: #040507; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+        .pine-group-title { font-size: 0.66rem; font-weight: 700; color: var(--yellow); text-transform: uppercase; letter-spacing: 0.6px; border-bottom: 1px solid var(--border-color); padding-bottom: 5px; }
+        .pine-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.68rem; color: var(--text-main); }
+        .pine-row label { color: var(--text-muted); flex: 1; }
+        .pine-input, .pine-select { background: #000000; border: 1px solid var(--border-hover); color: var(--text-main); border-radius: 3px; padding: 3px 6px; font-size: 0.68rem; outline: none; }
+        .pine-input { width: 72px; text-align: right; }
+        .pine-select { max-width: 155px; }
+        .pine-checkbox { width: 15px; height: 15px; accent-color: var(--green); cursor: pointer; }
+        details.adv-box { background: #040507; border: 1px solid var(--border-color); border-radius: 4px; padding: 8px 10px; }
+        details.adv-box > summary { cursor: pointer; font-size: 0.68rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; list-style: none; }
+        details.adv-box[open] > summary { color: var(--yellow); margin-bottom: 8px; }
+        .adv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+        @media (max-width: 1000px) { .adv-grid { grid-template-columns: 1fr; } }
+        .pine-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-color); padding-top: 10px; }
+        .pine-save-status { font-size: 0.68rem; color: var(--green); font-weight: 600; }
+        .filter-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .filter-input { background: #000000; border: 1px solid var(--border-hover); color: var(--text-main); border-radius: 4px; padding: 4px 8px; font-size: 0.68rem; outline: none; width: 120px; }
     </style>
 </head>
 <body>
     <div class="container">
-        <header class="quantum-panel desk-header">
-            <div class="header-top">
-                <div class="brand">
-                    <div class="brand-title-row">
-                        <span class="quantum-badge"><span class="quantum-badge-dot"></span>QUANTUM NEURAL GRID</span>
-                        <h1>APEX MATRIX_SCALPER_v1_BOT + AI</h1>
-                    </div>
-                    <div class="telemetry-strip">
-                        <span class="telemetry-item" id="header-pair">Demo exekucia (Live OKX data)</span>
-                        <span class="telemetry-item">Zostatok: <span id="header-balance" class="telemetry-val">-- USDC</span></span>
-                        <span class="telemetry-item">Aktivny TF: <span id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</span></span>
-                        <span class="telemetry-item">Fib: <span id="header-fib" class="telemetry-val">{{ SETTINGS.fib_choice }}</span></span>
-                        <span class="telemetry-item">Fixny SL: <span id="header-sl" class="telemetry-val">{% if SETTINGS.use_fixed_sl %}-{{ SETTINGS.fixed_sl_pct }}%{% else %}OFF{% endif %}</span></span>
-                        <span class="telemetry-item">AI Model: <span id="header-ai" class="telemetry-val-cyan">Nacitavam...</span></span>
-                        <span class="telemetry-item">AI Pamat (ulozene): <span id="header-ai-learned" class="telemetry-val">0 obchodov (0W / 0L)</span></span>
-                        <span class="telemetry-item">Shadow Pine WR: <span id="header-shadow-wr" class="telemetry-val-cyan">0.0% (0W / 0L)</span></span>
-                    </div>
-                </div>
-
-                <div class="header-actions">
-                    <div class="custom-buy-box">
-                        <input type="text" id="custom-coin" class="custom-buy-input" placeholder="NES">
-                        <button class="btn btn-on btn-mini" onclick="manualBuyCustom()">BUY</button>
-                    </div>
-                    <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-active-pill{% endif %}" onclick="toggleCompounding()">
-                        COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}
-                    </button>
-                    <button id="btc-btn" class="btn {% if SETTINGS.use_btc_filter %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBtcFilter()">
-                        BTC: {% if SETTINGS.use_btc_filter %}ON{% else %}OFF{% endif %}
-                    </button>
-                    <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBot()">
-                        {% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}
-                    </button>
-                    <button id="sell-btn" class="btn btn-sell" onclick="sellNow()" disabled>SELL ALL</button>
-                </div>
+        <div class="top-bar">
+            <div class="brand">
+                <h1>APEX MATRIX_SCALPER_v1_BOT + AI</h1>
+                <p>
+                    <span id="header-pair">Demo exekucia (Live OKX data)</span>
+                    <span>Zostatok: <span id="header-balance" class="balance-tag">-- USDC</span></span>
+                    <span>Aktivny TF: <span id="header-tf" class="balance-tag">{{ CURRENT_TIMEFRAME }}</span></span>
+                    <span>Fib: <span id="header-fib" class="balance-tag">{{ SETTINGS.fib_choice }}</span></span>
+                    <span>Fixny SL: <span id="header-sl" class="balance-tag">{% if SETTINGS.use_fixed_sl %}-{{ SETTINGS.fixed_sl_pct }}%{% else %}OFF{% endif %}</span></span>
+                    <span>AI Model: <span id="header-ai" class="balance-tag">Nacitavam...</span></span>
+                    <span>AI Pamat (ulozene): <span id="header-ai-learned" class="balance-tag">0 obchodov (0W / 0L)</span></span>
+                </p>
             </div>
+            <div class="actions">
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '5M' %}btn-yellow{% endif %}" data-tf="5m" onclick="setTf('5m')">5M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '8M' %}btn-yellow{% endif %}" data-tf="8m" onclick="setTf('8m')">8M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '10M' %}btn-yellow{% endif %}" data-tf="10m" onclick="setTf('10m')">10M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '15M' %}btn-yellow{% endif %}" data-tf="15m" onclick="setTf('15m')">15M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '20M' %}btn-yellow{% endif %}" data-tf="20m" onclick="setTf('20m')">20M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '30M' %}btn-yellow{% endif %}" data-tf="30m" onclick="setTf('30m')">30M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '45M' %}btn-yellow{% endif %}" data-tf="45m" onclick="setTf('45m')">45M</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '2H' %}btn-yellow{% endif %}" data-tf="2h" onclick="setTf('2h')">2H</button>
+                <button class="tf-btn btn {% if CURRENT_TIMEFRAME|upper == '4H' %}btn-yellow{% endif %}" data-tf="4h" onclick="setTf('4h')">4H</button>
 
-            <div class="control-ribbon">
-                <div class="ribbon-group">
-                    <span class="ribbon-label">Timeframe</span>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '5M' %}btn-active-pill{% endif %}" data-tf="5m" onclick="setTf('5m')">5M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '8M' %}btn-active-pill{% endif %}" data-tf="8m" onclick="setTf('8m')">8M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '10M' %}btn-active-pill{% endif %}" data-tf="10m" onclick="setTf('10m')">10M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '15M' %}btn-active-pill{% endif %}" data-tf="15m" onclick="setTf('15m')">15M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '20M' %}btn-active-pill{% endif %}" data-tf="20m" onclick="setTf('20m')">20M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '30M' %}btn-active-pill{% endif %}" data-tf="30m" onclick="setTf('30m')">30M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '45M' %}btn-active-pill{% endif %}" data-tf="45m" onclick="setTf('45m')">45M</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '2H' %}btn-active-pill{% endif %}" data-tf="2h" onclick="setTf('2h')">2H</button>
-                    <button class="tf-btn btn btn-mini {% if CURRENT_TIMEFRAME|upper == '4H' %}btn-active-pill{% endif %}" data-tf="4h" onclick="setTf('4h')">4H</button>
+                <button class="parallel-btn btn {% if SETTINGS.max_parallel == 1 %}btn-yellow{% endif %}" data-val="1" onclick="setParallel(1)">1x</button>
+                <button class="parallel-btn btn {% if SETTINGS.max_parallel == 2 %}btn-yellow{% endif %}" data-val="2" onclick="setParallel(2)">2x</button>
+                <button class="parallel-btn btn {% if SETTINGS.max_parallel == 3 %}btn-yellow{% endif %}" data-val="3" onclick="setParallel(3)">3x</button>
+                <button class="parallel-btn btn {% if SETTINGS.max_parallel == 4 %}btn-yellow{% endif %}" data-val="4" onclick="setParallel(4)">4x</button>
+
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 500 %}btn-yellow{% endif %}" data-val="500" onclick="setBudget(500)">500</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 1000 %}btn-yellow{% endif %}" data-val="1000" onclick="setBudget(1000)">1K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 2000 %}btn-yellow{% endif %}" data-val="2000" onclick="setBudget(2000)">2K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 3000 %}btn-yellow{% endif %}" data-val="3000" onclick="setBudget(3000)">3K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 5000 %}btn-yellow{% endif %}" data-val="5000" onclick="setBudget(5000)">5K</button>
+                <button class="budget-btn btn {% if SETTINGS.max_budget_cap|int == 10000 %}btn-yellow{% endif %}" data-val="10000" onclick="setBudget(10000)">10K</button>
+
+                <div class="custom-buy-box">
+                    <input type="text" id="custom-coin" class="custom-buy-input" placeholder="SOL">
+                    <button class="btn btn-on" style="padding: 2px 5px;" onclick="manualBuyCustom()">BUY</button>
                 </div>
 
-                <div class="ribbon-group">
-                    <span class="ribbon-label">Paralelne</span>
-                    <button class="parallel-btn btn btn-mini {% if SETTINGS.max_parallel == 1 %}btn-active-pill{% endif %}" data-val="1" onclick="setParallel(1)">1x</button>
-                    <button class="parallel-btn btn btn-mini {% if SETTINGS.max_parallel == 2 %}btn-active-pill{% endif %}" data-val="2" onclick="setParallel(2)">2x</button>
-                    <button class="parallel-btn btn btn-mini {% if SETTINGS.max_parallel == 3 %}btn-active-pill{% endif %}" data-val="3" onclick="setParallel(3)">3x</button>
-                    <button class="parallel-btn btn btn-mini {% if SETTINGS.max_parallel == 4 %}btn-active-pill{% endif %}" data-val="4" onclick="setParallel(4)">4x</button>
-                </div>
-
-                <div class="ribbon-group">
-                    <span class="ribbon-label">Rozpocet</span>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 500 %}btn-active-pill{% endif %}" data-val="500" onclick="setBudget(500)">500</button>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 1000 %}btn-active-pill{% endif %}" data-val="1000" onclick="setBudget(1000)">1K</button>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 2000 %}btn-active-pill{% endif %}" data-val="2000" onclick="setBudget(2000)">2K</button>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 3000 %}btn-active-pill{% endif %}" data-val="3000" onclick="setBudget(3000)">3K</button>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 5000 %}btn-active-pill{% endif %}" data-val="5000" onclick="setBudget(5000)">5K</button>
-                    <button class="budget-btn btn btn-mini {% if SETTINGS.max_budget_cap|int == 10000 %}btn-active-pill{% endif %}" data-val="10000" onclick="setBudget(10000)">10K</button>
-                </div>
+                <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-yellow{% endif %}" onclick="toggleCompounding()">
+                    COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}
+                </button>
+                <button id="btc-btn" class="btn {% if SETTINGS.use_btc_filter %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBtcFilter()">
+                    BTC: {% if SETTINGS.use_btc_filter %}ON{% else %}OFF{% endif %}
+                </button>
+                <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBot()">
+                    {% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}
+                </button>
+                <button id="sell-btn" class="btn btn-sell" onclick="sellNow()" disabled>SELL ALL</button>
             </div>
-        </header>
+        </div>
 
-        <div class="quantum-panel status-bar">
+        <div class="status-ticker">
             <div class="status-left">
-                <div class="pulse-dot"></div>
+                <div class="status-dot"></div>
                 <span id="current-stage">{{ CURRENT_STAGE }}</span>
             </div>
-            <div class="status-right">
-                <span id="last-update-tag" class="update-tag">Aktualizacia: --:--:--</span>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <span id="last-update-tag" style="font-size:0.66rem; color:var(--text-muted); font-weight:500;">Aktualizacia: --:--:--</span>
                 <span id="market-regime-badge" class="regime-badge regime-bull">BYCI TRH</span>
             </div>
         </div>
 
-        <section class="stats-grid">
-            <div class="quantum-panel stat-card">
-                <div class="stat-label">Win Rate</div>
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-title">Win Rate</div>
                 <div class="stat-value" id="stat-winrate">0.0%</div>
-                <div class="stat-sub">Uspesnost uzavretych obchodov</div>
             </div>
-            <div class="quantum-panel stat-card">
-                <div class="stat-label">Total Trades</div>
+            <div class="stat-card">
+                <div class="stat-title">Total Trades</div>
                 <div class="stat-value" id="stat-trades">0</div>
-                <div class="stat-sub">Dokoncene pozicie v historii</div>
             </div>
-            <div class="quantum-panel stat-card">
-                <div class="stat-label">Win / Loss</div>
+            <div class="stat-card">
+                <div class="stat-title">Win / Loss</div>
                 <div class="stat-value" id="stat-winloss">0W / 0L</div>
-                <div class="stat-sub">Ziskove vs. stratove obchody</div>
             </div>
-            <div class="quantum-panel stat-card">
-                <div class="stat-label">Net PnL (po poplatkoch)</div>
+            <div class="stat-card">
+                <div class="stat-title">Net PnL (po poplatkoch)</div>
                 <div class="stat-value" id="stat-pnl">+0.00 $</div>
-                <div class="stat-sub" id="stat-pnl-sub">Hruby: +0.00 $ | Poplatky: -0.00 $</div>
+                <div id="stat-pnl-sub" style="font-size:0.62rem; color:var(--text-muted); margin-top:4px;">Hruby: +0.00 $ | Poplatky: -0.00 $</div>
             </div>
-        </section>
+        </div>
 
-        <section class="visual-desk-grid">
-            <div class="quantum-panel visual-card" id="center-ai-learning-card">
-                <div class="visual-header">
-                    <div class="visual-title">
-                        <span>Autonómne AI Učenie &amp; Imaginárny Pine Simulátor</span>
-                        <span class="live-pill">SHADOW LIVE</span>
-                        <span class="violet-pill" id="ai-card-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
-                    </div>
-                    <div class="ribbon-group">
-                        <button class="btn btn-mini btn-on" onclick="manualTrainAi()">DOTRENOVAŤ AI</button>
-                    </div>
-                </div>
-
-                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:2px;">
-                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
-                        <div class="stat-label" style="font-size:0.58rem;">Imaginárne obchody</div>
-                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-total">0</div>
-                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-open">Otvorené: 0</div>
-                    </div>
-                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
-                        <div class="stat-label" style="font-size:0.58rem;">Shadow W / L &amp; Win Rate</div>
-                        <div class="stat-value text-cyan" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-wr">0.0%</div>
-                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-wl">0W / 0L</div>
-                    </div>
-                    <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
-                        <div class="stat-label" style="font-size:0.58rem;">Priemerný Shadow výsledok</div>
-                        <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-avg">+0.00%</div>
-                        <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-pnl">Spolu: +0.00 $</div>
-                    </div>
-                </div>
-
-                <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-family:var(--font-mono);font-size:0.66rem;">
-                        <span>Aktuálna AI pravdepodobnosť: <b class="text-cyan" id="ai-card-prob">--</b></span>
-                        <span>Režim poradcu: <b class="text-yellow" id="ai-card-mode">ZBIERA VZORY</b></span>
-                        <span>AI Pamäť (ul./tr.): <b id="ai-card-memory">0 / 0 vz.</b></span>
-                    </div>
-                    <div style="font-family:var(--font-mono);font-size:0.64rem;color:var(--text-secondary);">
-                        Hlavné faktory signálu: <b class="text-cyan" id="ai-card-factors">--</b>
-                    </div>
-                    <div class="progress-track">
-                        <div id="ai-card-readiness-bar" class="progress-fill"></div>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:0.6rem;color:var(--text-muted);">
-                        <span id="ai-card-readiness-txt">Pripustnosť AI: 0.0% / cieľ 80.0%</span>
-                        <span id="ai-card-last-trade">Posledný shadow: --</span>
-                    </div>
-                </div>
-
-                <div class="chart-legend" style="margin-top:auto;">
-                    <div class="legend-items">
-                        <span><i class="legend-dot" style="background:#22d3ee;"></i>DOKAZAL_SOM_TO_SYNC</span>
-                        <span><i class="legend-dot" style="background:#10b981;"></i>Bez brzdiacich filtrov</span>
-                    </div>
-                    <span id="ai-card-file-lbl" class="text-cyan">shadow_pine_trades.json</span>
-                </div>
+        <div>
+            <div class="section-title">
+                <span>Nastavenia bota (vsetky pravidla si riadite tu v APEX rozhrani)</span>
+                <span id="pine-active-badge" class="text-yellow">REZIM: {{ SETTINGS.mode_choice }} · FIB {{ SETTINGS.fib_choice }}</span>
             </div>
-
-            <div class="quantum-panel visual-card">
-                <div class="visual-header">
-                    <div class="visual-title">
-                        <span>OKX Top 24h Volume Scanner · Spot Top Gainers (USDC)</span>
-                        <span class="live-pill" id="top24-source-pill">OKX 24H LIVE</span>
-                    </div>
-                    <span id="top24-updated-tag" class="update-tag">24h USDC Gainers</span>
-                </div>
-
-                <div class="vol-scanner-layout">
-                    <div class="radar-column">
-                        <div class="radar-stage" id="radar-stage">
-                            <div class="radar-ring r1"></div>
-                            <div class="radar-ring r2"></div>
-                            <div class="radar-ring r3"></div>
-                            <div class="radar-cross-h"></div>
-                            <div class="radar-cross-v"></div>
-                            <div class="radar-sweep"></div>
-                            <div class="radar-blip blip-buy" style="top: 24%; left: 68%;" title="Top Gainer #1"></div>
-                            <div class="radar-blip blip-buy" style="top: 58%; left: 32%;" title="Top Gainer #2"></div>
-                            <div class="radar-blip blip-scan" style="top: 38%; left: 26%;" title="USDC Spot Scan"></div>
-                            <div class="radar-blip blip-warn" style="top: 72%; left: 70%;" title="24h Range Pulse"></div>
-                        </div>
-                        <div class="radar-meta-box">
-                            <span>Aktivny par: <b class="text-cyan" id="radar-active-pair">NES/USDC</b></span>
-                            <span>24h Rast: <b class="text-green" id="radar-active-chg">+19.24%</b></span>
-                            <span>24h Objem: <b class="text-yellow" id="radar-active-vol">$84.73M</b></span>
-                        </div>
-                    </div>
-
-                    <div class="top24-panel-col">
-                        <div id="top5m-pick-banner" style="padding:7px 9px;border-radius:6px;background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.35);font-family:var(--font-mono);font-size:0.63rem;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                            <div>
-                                <b class="text-cyan" id="top5m-pick-headline">5M PORADCA: Vyhodnocujem USDC Top Gainerov...</b>
-                                <div style="color:var(--text-secondary);font-size:0.59rem;margin-top:2px;" id="top5m-pick-reason">Porovnavam 5m objem, EMA9 a prehriatie po 24h raste.</div>
-                            </div>
-                            <button class="btn btn-mini btn-on" id="top5m-focus-btn" style="display:none;" onclick="focusTop5mPick()">VYBRAT TOP 1</button>
-                        </div>
-                        <div class="top24-toolbar">
-                            <span class="update-tag" id="top24-count-lbl">Spot Top Gainers · USDC par (zoradene podla 24h %)</span>
-                            <button class="btn btn-mini" onclick="refreshOkxTop24Volume(true)">OBNOVIT 24H</button>
-                        </div>
-                        <div class="top24-list-wrap" id="top24-volume-list">
-                            <div class="top24-row">
-                                <b>NES/USDC</b>
-                                <span class="text-green">+19.24%</span>
-                                <span>Nacitavam OKX 24h USDC gainers...</span>
-                                <span class="text-green">TOP #1</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <div class="section-header">
-                <span class="section-title">Nastavenia bota (vsetky pravidla si riadite tu v APEX rozhrani)</span>
-                <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">REZIM: {{ SETTINGS.mode_choice }} · FIB {{ SETTINGS.fib_choice }}</span>
-            </div>
-            <div class="quantum-panel settings-panel">
-                <div class="ai-readiness-box">
-                    <div class="ai-readiness-top">
-                        <span id="ai-learned-summary" class="text-yellow">AI naucenie: 0.0% / ciel 80% (chyba ~160 obchodov) | Ulozene obchody: 0 (0W / 0L) | Pravdepodobnost: --</span>
-                        <button class="btn btn-mini btn-on" onclick="manualTrainAi()">DOTRENOVAT AI TERAZ</button>
-                    </div>
-                    <div class="progress-track">
-                        <div id="ai-readiness-bar" class="progress-fill"></div>
-                    </div>
-                    <div class="ai-readiness-top" style="font-size: 0.64rem; color: var(--text-secondary);">
-                        <span id="shadow-sim-summary">Shadow Pine simulator: 0 obchodov (0W / 0L · 0.0%) | Otvorene: 0</span>
-                        <span id="ai-advisor-mode-badge" class="text-cyan">Rezim poradcu: ZBIERA VZORY</span>
-                    </div>
-                </div>
-
+            <div class="pine-panel">
                 <div class="quick-grid">
-                    <div class="settings-group">
-                        <div class="settings-group-title">1. Vstup a signal</div>
-                        <div class="setting-row">
-                            <label for="ps-mode">Rezim nakupu</label>
-                            <select id="ps-mode" class="setting-select">
-                                <option value="FIB" {% if SETTINGS.mode_choice == 'FIB' %}selected{% endif %}>FIB (Fibonacci)</option>
-                                <option value="ALL_GREEN" {% if SETTINGS.mode_choice == 'ALL_GREEN' %}selected{% endif %}>ALL_GREEN (Vsetko zelene)</option>
-                                <option value="BREAKOUT" {% if SETTINGS.mode_choice == 'BREAKOUT' %}selected{% endif %}>BREAKOUT (Prieraz)</option>
+                    <div class="pine-group">
+                        <div class="pine-group-title">1. Vstup, FIB a volitelne filtre</div>
+                        <div class="pine-row">
+                            <label for="pine-mode">Rezim strategie</label>
+                            <select id="pine-mode" class="pine-select">
+                                <option value="FIB" {% if SETTINGS.mode_choice == 'FIB' %}selected{% endif %}>Fibonacci Touch (FIB)</option>
+                                <option value="ALL_GREEN" {% if SETTINGS.mode_choice == 'ALL_GREEN' %}selected{% endif %}>All Green</option>
+                                <option value="BREAKOUT" {% if SETTINGS.mode_choice == 'BREAKOUT' %}selected{% endif %}>Breakout</option>
                             </select>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-fib">Fibonacci uroven</label>
-                            <select id="ps-fib" class="setting-select">
+                        <div class="pine-row">
+                            <label for="pine-fib-choice">Nakupna Fib hladina</label>
+                            <select id="pine-fib-choice" class="pine-select">
                                 <option value="0.50" {% if SETTINGS.fib_choice == '0.50' %}selected{% endif %}>0.50</option>
                                 <option value="0.618" {% if SETTINGS.fib_choice == '0.618' %}selected{% endif %}>0.618</option>
                                 <option value="0.786" {% if SETTINGS.fib_choice == '0.786' %}selected{% endif %}>0.786</option>
                             </select>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-green-ha">Nakupovat len ked je HA zelena</label>
-                            <input type="checkbox" id="ps-green-ha" class="setting-checkbox" {% if SETTINGS.require_green_ha_buy %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-green-ha">Vyzadovat zelenu HA sviecku</label>
+                            <input type="checkbox" id="pine-green-ha" class="pine-checkbox" {% if SETTINGS.require_green_ha_buy %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-bull-tf">Nakupovat len v BYCOM trhu (BULL)</label>
-                            <input type="checkbox" id="ps-bull-tf" class="setting-checkbox" {% if SETTINGS.require_bull_tf_buy %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-require-bull">Len BYCI trh (BULL) na TF</label>
+                            <input type="checkbox" id="pine-require-bull" class="pine-checkbox" {% if SETTINGS.require_bull_tf_buy %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-strict-buy">Prisny vstupny filter (HA + EMA9 + High)</label>
-                            <input type="checkbox" id="ps-strict-buy" class="setting-checkbox" {% if SETTINGS.strict_buy_filter %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-sell-before-rebuy">Dalsi BUY az po signale SELL</label>
+                            <input type="checkbox" id="pine-sell-before-rebuy" class="pine-checkbox" {% if SETTINGS.require_sell_before_rebuy %}checked{% endif %}>
                         </div>
-                    </div>
-
-                    <div class="settings-group">
-                        <div class="settings-group-title">2. Ochrana a vystup (SL / TP / TS / BE)</div>
-                        <div class="setting-row">
-                            <label for="ps-use-fixed-sl">Pouzivat Fixny Stop-Loss (%)</label>
-                            <input type="checkbox" id="ps-use-fixed-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}>
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-fixed-sl-pct">Fixny Stop-Loss (-%)</label>
-                            <input type="number" step="0.1" min="0.1" max="50.0" id="ps-fixed-sl-pct" class="setting-input" value="{{ SETTINGS.fixed_sl_pct }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-use-fixed-tp">Pouzivat Fixny Take-Profit (%)</label>
-                            <input type="checkbox" id="ps-use-fixed-tp" class="setting-checkbox" {% if SETTINGS.use_fixed_tp %}checked{% endif %}>
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-fixed-tp-pct">Fixny Take-Profit (+%)</label>
-                            <input type="number" step="0.1" min="0.1" max="100.0" id="ps-fixed-tp-pct" class="setting-input" value="{{ SETTINGS.fixed_tp_pct }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-use-ttp">Trailing Take-Profit (TTP)</label>
-                            <input type="checkbox" id="ps-use-ttp" class="setting-checkbox" {% if SETTINGS.use_trailing_tp %}checked{% endif %}>
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-ttp-trig">TTP aktivacia (+%)</label>
-                            <input type="number" step="0.1" min="0.1" max="100.0" id="ps-ttp-trig" class="setting-input" value="{{ SETTINGS.ttp_trigger_pct }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="ps-ttp-cb">TTP spatny pokles (-%)</label>
-                            <input type="number" step="0.05" min="0.05" max="50.0" id="ps-ttp-cb" class="setting-input" value="{{ SETTINGS.ttp_callback_pct }}">
+                        <div class="pine-row">
+                            <label for="pine-use-ai">Autonomny AI filter</label>
+                            <input type="checkbox" id="pine-use-ai" class="pine-checkbox" {% if SETTINGS.use_ai_filter %}checked{% endif %}>
                         </div>
                     </div>
 
-                    <div class="settings-group">
-                        <div class="settings-group-title">3. Trailing Stop, Break-Even &amp; HA Exit</div>
-                        <div class="setting-row">
-                            <label for="ps-use-ts">Trailing Stop (TS)</label>
-                            <input type="checkbox" id="ps-use-ts" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}>
+                    <div class="pine-group">
+                        <div class="pine-group-title">2. Ciel (TP) a Stop-Loss (SL)</div>
+                        <div class="pine-row">
+                            <label for="pine-use-fixed-sl">Fixny SL zapnuty</label>
+                            <input type="checkbox" id="pine-use-fixed-sl" class="pine-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-trail-pct">Trailing Stop (-%)</label>
-                            <input type="number" step="0.1" min="0.1" max="50.0" id="ps-trail-pct" class="setting-input" value="{{ SETTINGS.trail_pct }}">
+                        <div class="pine-row">
+                            <label for="pine-fixed-sl-pct">Fixny SL (%)</label>
+                            <input type="number" id="pine-fixed-sl-pct" class="pine-input" min="0.1" max="50.0" step="0.1" value="{{ SETTINGS.fixed_sl_pct }}">
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-use-be">Break-Even (posun na nulu)</label>
-                            <input type="checkbox" id="ps-use-be" class="setting-checkbox" {% if SETTINGS.use_breakeven %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-use-fixed-tp">Fixny TP zapnuty</label>
+                            <input type="checkbox" id="pine-use-fixed-tp" class="pine-checkbox" {% if SETTINGS.use_fixed_tp %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-be-trig">Break-Even aktivacia (+%)</label>
-                            <input type="number" step="0.05" min="0.05" max="50.0" id="ps-be-trig" class="setting-input" value="{{ SETTINGS.be_trigger_pct }}">
+                        <div class="pine-row">
+                            <label for="pine-fixed-tp-pct">Fixny TP (%)</label>
+                            <input type="number" id="pine-fixed-tp-pct" class="pine-input" min="0.1" max="100.0" step="0.1" value="{{ SETTINGS.fixed_tp_pct }}">
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-use-ha-exit">Vystup pri cervenej HA sviecke</label>
-                            <input type="checkbox" id="ps-use-ha-exit" class="setting-checkbox" {% if SETTINGS.use_ha_exit %}checked{% endif %}>
+                    </div>
+
+                    <div class="pine-group">
+                        <div class="pine-group-title">3. Rychly vystup & Simulacia poplatkov</div>
+                        <div class="pine-row">
+                            <label for="pine-use-ha-exit">Exit pri otoceni HA</label>
+                            <input type="checkbox" id="pine-use-ha-exit" class="pine-checkbox" {% if SETTINGS.use_ha_exit %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-ha-consec">Pocet cervenych HA sviecok</label>
-                            <select id="ps-ha-consec" class="setting-select">
-                                <option value="1" {% if SETTINGS.ha_exit_consecutive == 1 %}selected{% endif %}>1 cervena sviecka</option>
-                                <option value="2" {% if SETTINGS.ha_exit_consecutive == 2 %}selected{% endif %}>2 cervene sviecky</option>
-                                <option value="3" {% if SETTINGS.ha_exit_consecutive == 3 %}selected{% endif %}>3 cervene sviecky</option>
+                        <div class="pine-row">
+                            <label for="pine-ha-consec">Cervene HA sviecky</label>
+                            <select id="pine-ha-consec" class="pine-select">
+                                <option value="1" {% if SETTINGS.ha_exit_consecutive == 1 %}selected{% endif %}>1</option>
+                                <option value="2" {% if SETTINGS.ha_exit_consecutive == 2 %}selected{% endif %}>2</option>
+                                <option value="3" {% if SETTINGS.ha_exit_consecutive == 3 %}selected{% endif %}>3</option>
                             </select>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-osc-rev">Predat pri obrate oscilatora</label>
-                            <input type="checkbox" id="ps-osc-rev" class="setting-checkbox" {% if SETTINGS.sell_on_osc_reversal %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-use-osc-sell">SELL pri obrate oscilatora</label>
+                            <input type="checkbox" id="pine-use-osc-sell" class="pine-checkbox" {% if SETTINGS.sell_on_osc_reversal %}checked{% endif %}>
+                        </div>
+                        <div class="pine-row">
+                            <label for="pine-sim-fees">Simulovat OKX poplatky (BUY+SELL)</label>
+                            <input type="checkbox" id="pine-sim-fees" class="pine-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                        </div>
+                        <div class="pine-row">
+                            <label for="pine-taker-fee">Poplatok za 1 stranu (%)</label>
+                            <input type="number" id="pine-taker-fee" class="pine-input" min="0.00" max="2.00" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
                         </div>
                     </div>
 
-                    <div class="settings-group">
-                        <div class="settings-group-title">4. AI Filter, Shadow Pine &amp; Poplatky</div>
-                        <div class="setting-row">
-                            <label for="ps-use-ai">Pouzivat AI filter (po dozreti AI)</label>
-                            <input type="checkbox" id="ps-use-ai" class="setting-checkbox" {% if SETTINGS.use_ai_filter %}checked{% endif %}>
+                    <div class="pine-group">
+                        <div class="pine-group-title">4. Ochrana TS / BE / TTP</div>
+                        <div class="pine-row">
+                            <label for="pine-use-trailing">Trailing Stop zapnuty</label>
+                            <input type="checkbox" id="pine-use-trailing" class="pine-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-ai-prob">Min. AI pravdepodobnost</label>
-                            <input type="number" step="0.01" min="0.25" max="0.90" id="ps-ai-prob" class="setting-input" value="{{ SETTINGS.ai_min_prob }}">
+                        <div class="pine-row">
+                            <label for="pine-trail-pct">Vzdialenost TS (%)</label>
+                            <input type="number" id="pine-trail-pct" class="pine-input" min="0.1" max="50.0" step="0.1" value="{{ SETTINGS.trail_pct }}">
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-shadow-enabled">Imaginárny ("Shadow") Pine simulátor</label>
-                            <input type="checkbox" id="ps-shadow-enabled" class="setting-checkbox" {% if SETTINGS.shadow_sim_enabled %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-use-be">Break-Even zapnuty</label>
+                            <input type="checkbox" id="pine-use-be" class="pine-checkbox" {% if SETTINGS.use_breakeven %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-shadow-filters">Shadow: aplikovať nastavené filtre</label>
-                            <input type="checkbox" id="ps-shadow-filters" class="setting-checkbox" {% if SETTINGS.shadow_pine_use_filters %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-be-trigger">Zisk % pre Break-Even</label>
+                            <input type="number" id="pine-be-trigger" class="pine-input" min="0.05" max="50.0" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-shadow-learn">Shadow: učiť AI z imaginárnych obchodov</label>
-                            <input type="checkbox" id="ps-shadow-learn" class="setting-checkbox" {% if SETTINGS.shadow_learn_ai %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-use-ttp">Trailing TP zapnuty</label>
+                            <input type="checkbox" id="pine-use-ttp" class="pine-checkbox" {% if SETTINGS.use_trailing_tp %}checked{% endif %}>
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-sim-fees">Zapocitavat poplatky (taker)</label>
-                            <input type="checkbox" id="ps-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                        <div class="pine-row">
+                            <label for="pine-ttp-trigger">Aktivacia TTP (%)</label>
+                            <input type="number" id="pine-ttp-trigger" class="pine-input" min="0.1" max="100.0" step="0.1" value="{{ SETTINGS.ttp_trigger_pct }}">
                         </div>
-                        <div class="setting-row">
-                            <label for="ps-taker-fee">Taker poplatok (%)</label>
-                            <input type="number" step="0.01" min="0.0" max="2.0" id="ps-taker-fee" class="setting-input" value="{{ SETTINGS.taker_fee_pct }}">
+                        <div class="pine-row">
+                            <label for="pine-ttp-callback">Odstup TTP (%)</label>
+                            <input type="number" id="pine-ttp-callback" class="pine-input" min="0.05" max="50.0" step="0.05" value="{{ SETTINGS.ttp_callback_pct }}">
                         </div>
                     </div>
                 </div>
 
                 <details class="adv-box">
-                    <summary>Rozsirene parametre (dlzky oscilatora, anti-chase a bocny trh)</summary>
+                    <summary>+ Rozsirene nastavenia (Oscilator, Pivot, Anti-Top)</summary>
                     <div class="adv-grid">
-                        <div class="settings-group">
-                            <div class="settings-group-title">Oscilator a pivoti</div>
-                            <div class="setting-row"><label for="ps-fast">Fast EMA</label><input type="number" min="1" max="200" id="ps-fast" class="setting-input" value="{{ SETTINGS.fast_len }}"></div>
-                            <div class="setting-row"><label for="ps-slow">Slow EMA</label><input type="number" min="1" max="300" id="ps-slow" class="setting-input" value="{{ SETTINGS.slow_len }}"></div>
-                            <div class="setting-row"><label for="ps-sig">Signal EMA</label><input type="number" min="1" max="200" id="ps-sig" class="setting-input" value="{{ SETTINGS.signal_len }}"></div>
-                            <div class="setting-row"><label for="ps-pred">Predikcia (lookback)</label><input type="number" min="1" max="10" id="ps-pred" class="setting-input" value="{{ SETTINGS.pred_look }}"></div>
-                            <div class="setting-row"><label for="ps-piv">Pivot dlzka</label><input type="number" min="1" max="10" id="ps-piv" class="setting-input" value="{{ SETTINGS.pivot_len }}"></div>
-                            <div class="setting-row"><label for="ps-req-sell">Cakat na SELL pred dalsim BUY</label><input type="checkbox" id="ps-req-sell" class="setting-checkbox" {% if SETTINGS.require_sell_before_rebuy %}checked{% endif %}></div>
+                        <div class="pine-group">
+                            <div class="pine-group-title">Oscilator & Pivot</div>
+                            <div class="pine-row">
+                                <label for="pine-strict-buy">Prisnejsi filter BUY</label>
+                                <input type="checkbox" id="pine-strict-buy" class="pine-checkbox" {% if SETTINGS.strict_buy_filter %}checked{% endif %}>
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-fast-len">Rychla dlzka (Vol)</label>
+                                <input type="number" id="pine-fast-len" class="pine-input" min="1" max="200" step="1" value="{{ SETTINGS.fast_len }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-slow-len">Pomala dlzka (Vol)</label>
+                                <input type="number" id="pine-slow-len" class="pine-input" min="1" max="300" step="1" value="{{ SETTINGS.slow_len }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-signal-len">Signalna ciara (MA)</label>
+                                <input type="number" id="pine-signal-len" class="pine-input" min="1" max="200" step="1" value="{{ SETTINGS.signal_len }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-pred-look">Citlivost predikcie</label>
+                                <input type="number" id="pine-pred-look" class="pine-input" min="1" max="10" step="1" value="{{ SETTINGS.pred_look }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-pivot-len">Pivot dlzka (Fib)</label>
+                                <input type="number" id="pine-pivot-len" class="pine-input" min="1" max="10" step="1" value="{{ SETTINGS.pivot_len }}">
+                            </div>
                         </div>
-                        <div class="settings-group">
-                            <div class="settings-group-title">Ochrana proti naháňaniu ceny (Anti-Chase)</div>
-                            <div class="setting-row"><label for="ps-no-side">Blokovat nakup v bocnom trhu</label><input type="checkbox" id="ps-no-side" class="setting-checkbox" {% if SETTINGS.block_sideways_buy %}checked{% endif %}></div>
-                            <div class="setting-row"><label for="ps-min-vol">Min. relativny objem (x)</label><input type="number" step="0.1" min="0" max="5" id="ps-min-vol" class="setting-input" value="{{ SETTINGS.min_rel_volume }}"></div>
-                            <div class="setting-row"><label for="ps-anti-chase">Zapnut Anti-Chase ochranu</label><input type="checkbox" id="ps-anti-chase" class="setting-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}></div>
-                            <div class="setting-row"><label for="ps-max-pump">Max. rast sviecky (%)</label><input type="number" step="0.1" min="0.1" max="5" id="ps-max-pump" class="setting-input" value="{{ SETTINGS.max_candle_pump_pct }}"></div>
-                            <div class="setting-row"><label for="ps-max-ema9">Max. vzdialenost od EMA9 (%)</label><input type="number" step="0.1" min="0.1" max="5" id="ps-max-ema9" class="setting-input" value="{{ SETTINGS.max_ema9_dist_pct }}"></div>
-                            <div class="setting-row"><label for="ps-max-wick">Max. horny knot (0.1 - 0.95)</label><input type="number" step="0.05" min="0.1" max="0.95" id="ps-max-wick" class="setting-input" value="{{ SETTINGS.max_upper_wick_ratio }}"></div>
-                            <div class="setting-row"><label for="ps-max-slip">Max. sklz pri vstupe (%)</label><input type="number" step="0.05" min="0.05" max="5" id="ps-max-slip" class="setting-input" value="{{ SETTINGS.max_entry_slip_pct }}"></div>
+
+                        <div class="pine-group">
+                            <div class="pine-group-title">Anti-Top (volitelne)</div>
+                            <div class="pine-row">
+                                <label for="pine-use-anti-top">Anti-Top filter zapnuty</label>
+                                <input type="checkbox" id="pine-use-anti-top" class="pine-checkbox" {% if SETTINGS.use_anti_chase %}checked{% endif %}>
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-max-pump">Max rast sviecky (%)</label>
+                                <input type="number" id="pine-max-pump" class="pine-input" min="0.1" max="5.0" step="0.1" value="{{ SETTINGS.max_candle_pump_pct }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-max-ema-dist">Max nad EMA9 (%)</label>
+                                <input type="number" id="pine-max-ema-dist" class="pine-input" min="0.1" max="5.0" step="0.1" value="{{ SETTINGS.max_ema9_dist_pct }}">
+                            </div>
+                            <div class="pine-row">
+                                <label for="pine-max-wick">Max horny knot (0.1-0.9)</label>
+                                <input type="number" id="pine-max-wick" class="pine-input" min="0.1" max="0.9" step="0.05" value="{{ SETTINGS.max_upper_wick_ratio }}">
+                            </div>
                         </div>
                     </div>
                 </details>
 
-                <div class="settings-footer">
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                        <button class="btn btn-on" onclick="savePineSettings()">ULOZIT NASTAVENIA</button>
-                        <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.55);color:#fda4af;" onclick="cleanResetLearning()">CISTY RESET UCENIA</button>
-                        <span id="pine-save-status" class="save-status"></span>
+                <div class="pine-footer">
+                    <div style="display:flex; flex-direction:column; gap:3px;">
+                        <span id="pine-save-status" class="pine-save-status">Trvala pamat aktivna — data sa pri restartoch nemazu.</span>
+                        <span id="ai-learned-summary" style="font-size:0.68rem; color:var(--yellow); font-weight:600;">AI naucenie: 0.0% / ciel 80% (chyba ~160 obchodov) | Ulozene obchody: 0 (0W / 0L) | Pravdepodobnost: --</span>
                     </div>
-                    <span class="update-tag">Zmeny sa okamzite pouziju na skener aj monitor rizik.</span>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                        <button class="btn btn-off" onclick="cleanResetLearning()">CISTY RESET AI</button>
+                        <button class="btn" onclick="resetPineDefaults()">OBNOVIT ZAKLAD (PINE)</button>
+                        <button class="btn btn-on" onclick="savePineSettings()">ULOZIT NASTAVENIA</button>
+                    </div>
                 </div>
             </div>
-        </section>
+        </div>
 
-        <section>
-            <div class="section-header">
-                <span class="section-title">Active Positions</span>
-                <span id="active-count-badge" class="text-cyan mono" style="font-size: 0.68rem;">0 / {{ SETTINGS.max_parallel }}</span>
+        <div>
+            <div class="section-title">Active Positions Matrix (TTP / Trailing Stop / Break-Even / Volitelny Fixny SL)</div>
+            <div class="terminal-card">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Pair / TF</th>
+                            <th>Entry Price</th>
+                            <th>Current Price</th>
+                            <th>TP -> TTP Status</th>
+                            <th>Stop-Loss / TS</th>
+                            <th>Invested USDC</th>
+                            <th>Live PnL</th>
+                            <th>Emergency</th>
+                        </tr>
+                    </thead>
+                    <tbody id="active-position-tbody">
+                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh podla nastaveni v APEX...</td></tr>
+                    </tbody>
+                </table>
             </div>
-            <div class="quantum-panel table-card">
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Pair</th>
-                                <th>Entry</th>
-                                <th>Current</th>
-                                <th>Invested</th>
-                                <th>Fixny SL / TTP / TS</th>
-                                <th>BE</th>
-                                <th>AI Score</th>
-                                <th>Net PnL (po poplatkoch)</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody id="active-trades-body">
-                            <tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 18px;">Ziadne otvorene pozicie.</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
+        </div>
 
-        <section>
-            <div class="section-header">
-                <span class="section-title">Live Market Scanner (vsetky sledovane pary)</span>
-                <span id="scanner-count-badge" class="update-tag">Cakam na sken...</span>
+        <div>
+            <div class="section-title">
+                <span>Closed Trades History (Posledne uzavrete obchody)</span>
+                <span id="closed-trades-count" style="font-size:0.64rem; color:var(--text-muted);">0 obchodov</span>
             </div>
-            <div class="quantum-panel table-card">
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Pair</th>
-                                <th>Price</th>
-                                <th>Oscillator</th>
-                                <th>Momentum</th>
-                                <th>Impulse</th>
-                                <th>Trade</th>
-                                <th>BE</th>
-                                <th>TTP</th>
-                                <th>SL / TS</th>
-                                <th>AI Score</th>
-                                <th>Signal</th>
-                            </tr>
-                        </thead>
-                        <tbody id="scanner-body">
-                            <tr><td colspan="11" style="text-align: center; color: var(--text-muted); padding: 18px;">Nacitavam trhove data...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
+            <div class="terminal-card scrollable-card" style="max-height: 200px;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Cas</th>
+                            <th>Par</th>
+                            <th>Rezim</th>
+                            <th>Cisty PnL (%)</th>
+                            <th>Cisty PnL ($)</th>
+                            <th>Hruby / Poplatky</th>
+                            <th>Dovod predaja</th>
+                        </tr>
+                    </thead>
+                    <tbody id="closed-trades-tbody">
+                        <tr><td colspan="7" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>
+                    </tbody>
+                </table>
             </div>
-        </section>
+        </div>
 
-        <section>
-            <div class="section-header">
-                <span class="section-title">Trade History (Closed)</span>
-                <span id="history-count-badge" class="update-tag">0 obchodov</span>
-            </div>
-            <div class="quantum-panel table-card">
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Time</th>
-                                <th>Pair</th>
-                                <th>Result</th>
-                                <th>Net PnL %</th>
-                                <th>Net PnL $</th>
-                                <th>Poplatky</th>
-                                <th>Reason</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-body">
-                            <tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 18px;">Zatial ziadne uzavrete obchody.</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <div class="section-header">
-                <span class="section-title">System Execution Logs (automaticke mazanie po 2h)</span>
+        <div>
+            <div class="section-title">
+                <span>Live Market Scanner Status (Podporovane USDC pary · FIB: <span id="scanner-fib-level" class="text-yellow">{{ SETTINGS.fib_choice }}</span>)</span>
                 <div class="filter-bar">
-                    <button class="log-cat-btn btn btn-mini btn-active-pill" data-cat="ALL" onclick="setLogCategory('ALL')">ALL</button>
-                    <button class="log-cat-btn btn btn-mini" data-cat="TRADE" onclick="setLogCategory('TRADE')">TRADE</button>
-                    <button class="log-cat-btn btn btn-mini" data-cat="FILTER" onclick="setLogCategory('FILTER')">FILTER</button>
-                    <button class="log-cat-btn btn btn-mini" data-cat="ERROR" onclick="setLogCategory('ERROR')">ERROR</button>
-                    <input type="text" id="log-symbol-filter" class="filter-input" placeholder="Coin (napr. SOL)" oninput="renderFilteredLogs()">
-                    <button class="btn btn-mini" onclick="clearLogsManual()">VYCISTIT LOGY</button>
+                    <button class="btn btn-yellow scanner-filter-btn" data-filter="ALL" onclick="setScannerFilter('ALL')">VSETKY</button>
+                    <button class="btn scanner-filter-btn" data-filter="BUY" onclick="setScannerFilter('BUY')">BUY</button>
+                    <button class="btn scanner-filter-btn" data-filter="BLOK" onclick="setScannerFilter('BLOK')">BLOK</button>
+                    <button class="btn scanner-filter-btn" data-filter="IN_TRADE" onclick="setScannerFilter('IN_TRADE')">V OBCHODE</button>
+                    <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat coin..." oninput="updateState()">
                 </div>
             </div>
-            <div class="quantum-panel">
-                <div class="logs-box" id="logs-container">
-                    <div class="log-line">Cakam na systemove udalosti...</div>
-                </div>
+            <div class="terminal-card scrollable-card" style="max-height: 260px;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Token / Par</th>
+                            <th>Cena</th>
+                            <th>1. Objem. Momentum</th>
+                            <th>2. Nakupny Impulz</th>
+                            <th>3. Stav Obchodu</th>
+                            <th>4. AI Skore</th>
+                            <th>5. Ochrana / SL</th>
+                            <th>6. Exekucny Pokyn</th>
+                        </tr>
+                    </thead>
+                    <tbody id="scanner-tbody">
+                        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Nacitavam stav skenera...</td></tr>
+                    </tbody>
+                </table>
             </div>
-        </section>
-    </div>
+        </div>
 
-    <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true">
-        <div class="modal-card">
-            <div class="modal-title" id="modal-title">Potvrdenie akcie</div>
-            <div class="modal-msg" id="modal-msg">Naozaj chcete vykonat tuto akciu?</div>
-            <div class="modal-actions">
-                <button class="btn btn-mini" onclick="closeConfirmModal(false)">Zrusit</button>
-                <button class="btn btn-mini btn-sell" id="modal-confirm-btn" onclick="closeConfirmModal(true)">Potvrdit</button>
+        <div>
+            <div class="section-title">
+                <span>24h System Execution Logs (Auto-cistenie po 2h)</span>
+                <div class="filter-bar">
+                    <span id="log-prune-info" style="font-size:0.64rem; color:var(--text-muted);">Auto-cistenie: kazde 2h (posledne: --) · 24h register: 0</span>
+                    <button class="btn log-filter-btn btn-yellow" data-logcat="ALL" onclick="setLogFilter('ALL')">ALL</button>
+                    <button class="btn log-filter-btn" data-logcat="TRADE" onclick="setLogFilter('TRADE')">TRADE</button>
+                    <button class="btn log-filter-btn" data-logcat="FILTER" onclick="setLogFilter('FILTER')">FILTER</button>
+                    <button class="btn log-filter-btn" data-logcat="ERROR" onclick="setLogFilter('ERROR')">ERROR</button>
+                    <input type="text" id="log-search" class="filter-input" placeholder="Filter coin/text..." oninput="updateState()">
+                    <button class="btn" onclick="exportLogs24h()">EXPORT 24H</button>
+                    <button class="btn btn-off" onclick="clearLogsNow()">VYCISTIT 2H</button>
+                </div>
+            </div>
+            <div class="logs-box" id="logs-container">
+                <div class="log-line">[System Initialized] Cisty start — ziadne stare zaznamy.</div>
             </div>
         </div>
     </div>
 
-    <div id="toast-container" class="toast-container"></div>
-
     <script>
-        let pendingConfirmResolver = null;
+        let currentScannerFilter = "ALL";
         let currentLogCategory = "ALL";
-        let latestLogEntries = [];
-        let latestTop24Gainers = [];
-        let selectedTop24Pair = "NES-USDC";
-        let recommendedTop5mSymbol = "";
+        let latestLogs24h = [];
 
-        const COIN_FULL_NAMES = {
-            "NES": "Nest Protocol",
-            "SOL": "Solana",
-            "SUI": "Sui Network",
-            "DOGE": "Dogecoin",
-            "ADA": "Cardano",
-            "AVAX": "Avalanche",
-            "LINK": "Chainlink",
-            "TON": "Toncoin",
-            "NEAR": "NEAR Protocol",
-            "APT": "Aptos",
-            "TRX": "TRON",
-            "LTC": "Litecoin",
-            "AAVE": "Aave",
-            "UNI": "Uniswap",
-            "POL": "Polygon Ecosystem",
-            "TIA": "Celestia",
-            "PUMP": "Pump",
-            "XRP": "Ripple",
-            "HYPE": "Hyperliquid",
-            "TAO": "Bittensor",
-            "RENDER": "Render",
-            "PEPE": "Pepe"
-        };
-
-        function showToast(msg, type = "info") {
-            const container = document.getElementById("toast-container");
-            if (!container) return;
-            const el = document.createElement("div");
-            el.className = "toast" + (type === "ok" ? " toast-ok" : type === "err" ? " toast-err" : "");
-            el.textContent = msg;
-            container.appendChild(el);
-            setTimeout(() => { el.remove(); }, 3400);
-        }
-
-        function askConfirmation(title, message) {
-            return new Promise((resolve) => {
-                pendingConfirmResolver = resolve;
-                document.getElementById("modal-title").textContent = title;
-                document.getElementById("modal-msg").textContent = message;
-                document.getElementById("confirm-modal").classList.add("open");
+        function setScannerFilter(flt) {
+            currentScannerFilter = flt;
+            document.querySelectorAll('.scanner-filter-btn').forEach(b => {
+                b.classList.toggle('btn-yellow', b.getAttribute('data-filter') === flt);
             });
+            updateState();
         }
 
-        function closeConfirmModal(accepted) {
-            document.getElementById("confirm-modal").classList.remove("open");
-            if (pendingConfirmResolver) {
-                const r = pendingConfirmResolver;
-                pendingConfirmResolver = null;
-                r(Boolean(accepted));
-            }
-        }
-
-        function formatSmartPrice(val) {
-            const num = Number(val || 0);
-            if (!isFinite(num) || num <= 0) return "0.0000";
-            if (num >= 100) return num.toFixed(2);
-            if (num >= 1) return num.toFixed(4);
-            if (num >= 0.01) return num.toFixed(5);
-            return num.toFixed(7);
-        }
-
-        function formatCompactUsd(val) {
-            const num = Number(val || 0);
-            if (!isFinite(num) || num <= 0) return "$0";
-            if (num >= 1e9) return "$" + (num / 1e9).toFixed(2) + "B";
-            if (num >= 1e6) return "$" + (num / 1e6).toFixed(2) + "M";
-            if (num >= 1e3) return "$" + (num / 1e3).toFixed(1) + "K";
-            return "$" + num.toFixed(0);
-        }
-
-        function setLogCategory(cat) {
+        function setLogFilter(cat) {
             currentLogCategory = cat;
-            document.querySelectorAll(".log-cat-btn").forEach(btn => {
-                btn.classList.toggle("btn-active-pill", btn.dataset.cat === cat);
+            document.querySelectorAll('.log-filter-btn').forEach(b => {
+                b.classList.toggle('btn-yellow', b.getAttribute('data-logcat') === cat);
             });
-            renderFilteredLogs();
+            updateState();
         }
 
-        function renderFilteredLogs() {
-            const container = document.getElementById("logs-container");
-            if (!container) return;
-            const symQuery = (document.getElementById("log-symbol-filter")?.value || "").trim().toUpperCase();
-            const filtered = latestLogEntries.filter(item => {
-                const catOk = currentLogCategory === "ALL" || (item.category || "INFO") === currentLogCategory;
-                const symOk = !symQuery || (item.symbol || "").toUpperCase().includes(symQuery) || (item.line || "").toUpperCase().includes(symQuery);
-                return catOk && symOk;
-            });
-            if (!filtered.length) {
-                container.innerHTML = `<div class="log-line" style="color:var(--text-muted);">Ziadne logy pre zvoleny filter.</div>`;
-                return;
-            }
-            container.innerHTML = filtered.slice(0, 120).map(item => {
-                const line = item.line || "";
-                let cls = "";
-                if (line.includes("🟩") || line.includes("NAKUP") || line.includes("SIGNAL 'BUY'")) cls = "text-green";
-                else if (line.includes("🟥") || line.includes("CHYBA") || line.includes("ZLYHAL") || line.includes("ODMIETNUTY")) cls = "text-red";
-                else if (line.includes("POZOR") || line.includes("BLOK") || line.includes("pozastaveny")) cls = "text-yellow";
-                return `<div class="log-line ${cls}">${line}</div>`;
-            }).join("");
+        async function clearLogsNow() {
+            if (!confirm("Vycistit aktualne 2h exekucne logy? (24h register ostane zachovany na export)")) return;
+            await fetch('/api/clear-logs', {method: 'POST'});
+            updateState();
         }
 
-        async function clearLogsManual() {
-            try {
-                const res = await fetch("/api/clear-logs", { method: "POST" });
-                const data = await res.json();
-                if (data.status === "success") {
-                    latestLogEntries = [];
-                    renderFilteredLogs();
-                    showToast("System Execution Logs vycistene.", "ok");
+        function exportLogs24h() {
+            const rows = (latestLogs24h && latestLogs24h.length > 0)
+                ? latestLogs24h.map(item => typeof item === 'string' ? item : (item.line || `[${item.time}] [${item.category}] ${item.symbol}: ${item.message}`))
+                : Array.from(document.querySelectorAll('#logs-container .log-line')).map(el => el.innerText);
+            const blob = new Blob([rows.join("\n")], {type: "text/plain;charset=utf-8"});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `apex_logs_24h_${new Date().toISOString().slice(0, 10)}.txt`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        function syncSlUi(slVal, slEnabled) {
+            const numVal = parseFloat(slVal);
+            const hSl = document.getElementById('header-sl');
+            if (hSl) {
+                if (slEnabled && !isNaN(numVal)) {
+                    hSl.innerText = `-${numVal}%`;
+                } else {
+                    hSl.innerText = "OFF";
                 }
-            } catch (e) {
-                showToast("Chyba pri cisteni logov.", "err");
+            }
+            const pineSlInput = document.getElementById('pine-fixed-sl-pct');
+            if (pineSlInput && !isNaN(numVal)) {
+                pineSlInput.value = numVal;
+            }
+            const pineSlCheck = document.getElementById('pine-use-fixed-sl');
+            if (pineSlCheck && slEnabled !== undefined) {
+                pineSlCheck.checked = !!slEnabled;
             }
         }
 
-        function selectTop24Pair(symbol, chgPct, volUsd) {
-            selectedTop24Pair = symbol;
-            const base = symbol.split("-")[0];
-            const pairLbl = `${base}/USDC`;
-            const elPair = document.getElementById("radar-active-pair");
-            const elChg = document.getElementById("radar-active-chg");
-            const elVol = document.getElementById("radar-active-vol");
-            if (elPair) elPair.textContent = pairLbl;
-            if (elChg) {
-                const nChg = Number(chgPct || 0);
-                elChg.textContent = (nChg >= 0 ? "+" : "") + nChg.toFixed(2) + "%";
-                elChg.className = nChg >= 0 ? "text-green" : "text-red";
-            }
-            if (elVol) elVol.textContent = formatCompactUsd(volUsd);
-            renderTop24VolumeList();
-        }
-
-        function focusTop5mPick() {
-            if (!recommendedTop5mSymbol) return;
-            const item = latestTop24Gainers.find(g => g.symbol === recommendedTop5mSymbol);
-            if (item) {
-                selectTop24Pair(item.symbol, item.change24hPct, item.volUsd);
-            }
-            const coinInp = document.getElementById("custom-coin");
-            if (coinInp) {
-                coinInp.value = recommendedTop5mSymbol.split("-")[0];
-            }
-            showToast(`Vybraty najlepsi 5M kandidat: ${recommendedTop5mSymbol}`, "ok");
-        }
-
-        function updateTop5mAdvisorBanner(items) {
-            const headlineEl = document.getElementById("top5m-pick-headline");
-            const reasonEl = document.getElementById("top5m-pick-reason");
-            const focusBtn = document.getElementById("top5m-focus-btn");
-            if (!headlineEl || !reasonEl) return;
-
-            if (!Array.isArray(items) || !items.length) {
-                recommendedTop5mSymbol = "";
-                headlineEl.textContent = "5M PORADCA: Cakam na OKX 24h USDC data...";
-                reasonEl.textContent = "Skener porovnava 24h rast, likviditu a 5m momentum.";
-                if (focusBtn) focusBtn.style.display = "none";
-                return;
-            }
-
-            const maxVol = Math.max(...items.map(x => Number(x.volUsd || 0)), 1);
-            const scored = items.map(g => {
-                const chg24 = Number(g.change24hPct || 0);
-                const volNorm = Number(g.volUsd || 0) / maxVol;
-                const priceChgPct = Number(g.priceChangePct || 0);
-                const isOverheated = chg24 > 38.0;
-                const isHealthyPump = chg24 >= 2.0 && chg24 <= 32.0;
-                const score = (volNorm * 45.0) + (isHealthyPump ? 28.0 : (chg24 > 0 ? 12.0 : -15.0)) + Math.max(-15.0, Math.min(22.0, priceChgPct * 2.5)) - (isOverheated ? 22.0 : 0.0);
-                return { ...g, score, isOverheated, isHealthyPump };
-            }).sort((a, b) => b.score - a.score);
-
-            const best = scored[0];
-            recommendedTop5mSymbol = best.symbol;
-            const base = best.symbol.split("-")[0];
-            const chgTxt = (Number(best.change24hPct || 0) >= 0 ? "+" : "") + Number(best.change24hPct || 0).toFixed(2) + "%";
-            const volTxt = formatCompactUsd(best.volUsd);
-            const riskTag = best.isOverheated ? "POZOR NA PREHRIATIE (>38% 24h)" : (best.isHealthyPump ? "ZDRAVY IMPULZ" : "STABILNY OBJM");
-
-            headlineEl.textContent = `5M TOP TIP: ${base}/USDC (24h ${chgTxt} · ${volTxt}) — ${riskTag}`;
-            reasonEl.textContent = best.isOverheated
-                ? `Najvyssi objem/impulz, ale po +${Number(best.change24hPct || 0).toFixed(1)}% za 24h sleduj pullback na 5m EMA9 a knoty.`
-                : `Silny 24h objem (${volTxt}) a priaznivy pomer rastu pre 5m scalping bez extremneho prehriatia.`;
-            if (focusBtn) focusBtn.style.display = "inline-flex";
-        }
-
-        function renderTop24VolumeList() {
-            const listEl = document.getElementById("top24-volume-list");
-            if (!listEl) return;
-            if (!latestTop24Gainers.length) {
-                listEl.innerHTML = `<div class="top24-row" style="color:var(--text-muted);">Ziadne USDC spot gainery na zobrazenie.</div>`;
-                return;
-            }
-            const maxAbsChg = Math.max(...latestTop24Gainers.map(item => Math.abs(Number(item.change24hPct || 0))), 1);
-            listEl.innerHTML = latestTop24Gainers.slice(0, 12).map((item, idx) => {
-                const sym = item.symbol || "NES-USDC";
-                const base = sym.split("-")[0];
-                const fullName = COIN_FULL_NAMES[base] || (base + " Spot");
-                const chg = Number(item.change24hPct || 0);
-                const vol = Number(item.volUsd || 0);
-                const lastP = Number(item.lastPrice || 0);
-                const widthPct = Math.max(12, Math.min(100, (Math.abs(chg) / maxAbsChg) * 100));
-                const isSelected = sym === selectedTop24Pair;
-                const chgClass = chg >= 0 ? "text-green" : "text-red";
-                const chgSign = chg >= 0 ? "+" : "";
-                return `
-                    <div class="top24-row ${isSelected ? "selected-pair" : ""}" onclick="selectTop24Pair('${sym}', ${chg}, ${vol})">
-                        <div>
-                            <b>#${idx + 1} ${base}/USDC</b>
-                            <span class="gainer-subname">${fullName}</span>
-                        </div>
-                        <span class="${chgClass}">${chgSign}${chg.toFixed(2)}%</span>
-                        <div>
-                            <div style="display:flex;justify-content:space-between;font-size:0.59rem;color:var(--text-secondary);">
-                                <span>Objem: <b style="color:var(--text-primary);">${formatCompactUsd(vol)}</b></span>
-                                <span>Cena: <b style="color:var(--accent-cyan);">${formatSmartPrice(lastP)}</b></span>
-                            </div>
-                            <div class="vol-meter-track"><div class="vol-meter-fill" style="width:${widthPct.toFixed(0)}%;"></div></div>
-                        </div>
-                        <span class="${chg >= 0 ? "text-green" : "text-red"}" style="text-align:right;">${chg >= 0 ? "GAINER" : "PULLBACK"}</span>
-                    </div>
-                `;
-            }).join("");
-        }
-
-        async function refreshOkxTop24Volume(showNotify = false) {
-            const tagEl = document.getElementById("top24-updated-tag");
-            const pillEl = document.getElementById("top24-source-pill");
-            try {
-                const resp = await fetch("/api/okx-top24-volume", { cache: "no-store" });
-                const data = await resp.json();
-                if (data.status === "success" && Array.isArray(data.gainers) && data.gainers.length > 0) {
-                    latestTop24Gainers = data.gainers;
-                    updateTop5mAdvisorBanner(latestTop24Gainers);
-                    const hasSelected = latestTop24Gainers.some(g => g.symbol === selectedTop24Pair);
-                    const activeItem = hasSelected
-                        ? latestTop24Gainers.find(g => g.symbol === selectedTop24Pair)
-                        : latestTop24Gainers[0];
-                    if (activeItem) {
-                        selectedTop24Pair = activeItem.symbol;
-                        selectTop24Pair(activeItem.symbol, activeItem.change24hPct, activeItem.volUsd);
-                    }
-                    if (tagEl) tagEl.textContent = `OKX Spot · ${data.updated_at || "--:--:--"}`;
-                    if (pillEl) {
-                        pillEl.textContent = data.from_cache ? "OKX 24H CACHE" : "OKX 24H LIVE";
-                    }
-                    renderTop24VolumeList();
-                    if (showNotify) showToast("OKX 24h USDC gainery aktualizovane.", "ok");
-                }
-            } catch (e) {
-                if (tagEl) tagEl.textContent = "OKX 24h data nedostupne";
-            }
-        }
-
-        function setRegimeBadge(regime, isSideways) {
-            const badge = document.getElementById("market-regime-badge");
-            if (!badge) return;
-            const rUp = String(regime || "BULL").toUpperCase();
-            badge.classList.remove("regime-bull", "regime-bear", "regime-sideways");
-            if (isSideways || rUp === "SIDEWAYS") {
-                badge.classList.add("regime-sideways");
-                badge.textContent = "BOCNY TRH (SIDEWAYS)";
-            } else if (rUp === "BEAR") {
-                badge.classList.add("regime-bear");
-                badge.textContent = "MEDVEDI TRH (BEAR)";
-            } else {
-                badge.classList.add("regime-bull");
-                badge.textContent = "BYCI TRH (BULL)";
-            }
+        function syncFibUi(fibVal) {
+            if (!fibVal) return;
+            const hFib = document.getElementById('header-fib');
+            if (hFib) hFib.innerText = fibVal;
+            const sFib = document.getElementById('scanner-fib-level');
+            if (sFib) sFib.innerText = fibVal;
         }
 
         async function toggleBot() {
-            const res = await fetch("/api/toggle-bot", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast(data.is_bot_active ? "Bot aktivovany." : "Bot pozastaveny.", "ok");
-                await refreshDashboard();
-            }
+            let res = await fetch('/api/toggle-bot', {method: 'POST'});
+            let data = await res.json();
+            let btn = document.getElementById('bot-btn');
+            btn.className = data.is_bot_active ? "btn btn-on" : "btn btn-off";
+            btn.innerText = data.is_bot_active ? "ACTIVE" : "PAUSED";
+            updateState();
         }
 
         async function toggleBtcFilter() {
-            const res = await fetch("/api/toggle-btc-filter", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast("BTC filter: " + (data.use_btc_filter ? "ZAPNUTY" : "VYPNUTY"), "ok");
-                await refreshDashboard();
-            }
+            let res = await fetch('/api/toggle-btc-filter', {method: 'POST'});
+            let data = await res.json();
+            let btn = document.getElementById('btc-btn');
+            btn.className = data.use_btc_filter ? "btn btn-on" : "btn btn-off";
+            btn.innerText = data.use_btc_filter ? "BTC: ON" : "BTC: OFF";
         }
 
         async function toggleCompounding() {
-            const res = await fetch("/api/toggle-compounding", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast("Auto-Compounding: " + (data.compounding_enabled ? "ZAPNUTY" : "VYPNUTY"), "ok");
-                await refreshDashboard();
+            let res = await fetch('/api/toggle-compounding', {method: 'POST'});
+            let data = await res.json();
+            let btn = document.getElementById('compounding-btn');
+            if (data.compounding_enabled) {
+                btn.className = "btn btn-yellow";
+                btn.innerText = "COMPOUND: ON";
+            } else {
+                btn.className = "btn";
+                btn.innerText = "COMPOUND: OFF";
             }
         }
 
         async function setBudget(amount) {
-            const res = await fetch(`/api/set-budget/${amount}`, { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast(`Max. rozpocet: ${amount}`, "ok");
-                await refreshDashboard();
+            let res = await fetch(`/api/set-budget/${amount}`, {method: 'POST'});
+            let data = await res.json();
+            if (data.status === 'success') {
+                document.querySelectorAll('.budget-btn').forEach(b => {
+                    b.classList.remove('btn-yellow');
+                    if (parseInt(b.getAttribute('data-val')) === amount) {
+                        b.classList.add('btn-yellow');
+                    }
+                });
             }
         }
 
         async function setParallel(count) {
-            const res = await fetch(`/api/set-parallel/${count}`, { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast(`Max. paralelnych pozicii: ${count}`, "ok");
-                await refreshDashboard();
+            let res = await fetch(`/api/set-parallel/${count}`, {method: 'POST'});
+            let data = await res.json();
+            if (data.status === 'success') {
+                document.querySelectorAll('.parallel-btn').forEach(b => {
+                    b.classList.remove('btn-yellow');
+                    if (parseInt(b.getAttribute('data-val')) === count) {
+                        b.classList.add('btn-yellow');
+                    }
+                });
             }
         }
 
         async function setTf(tfVal) {
-            const res = await fetch(`/api/set-tf/${tfVal}`, { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast(`Timeframe zmeneny na ${data.tf}`, "ok");
-                await refreshDashboard();
+            let res = await fetch(`/api/set-tf/${tfVal}`, {method: 'POST'});
+            let data = await res.json();
+            if (data.status === 'success') {
+                document.querySelectorAll('.tf-btn').forEach(b => {
+                    b.classList.remove('btn-yellow');
+                    if (b.getAttribute('data-tf').toLowerCase() === tfVal.toLowerCase()) {
+                        b.classList.add('btn-yellow');
+                    }
+                });
+                document.getElementById('header-tf').innerText = data.tf;
+                updateState();
             }
         }
 
-        async function manualTrainAi() {
-            showToast("Trenujem AI model z historickych sviecok...", "info");
-            const res = await fetch("/api/train-ai", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                const d = data.details || {};
-                showToast(`AI natrenovane (${d.samples || 0} vzoriek, presnost ${d.accuracy || 0}%).`, "ok");
-                await refreshDashboard();
-            } else {
-                showToast(data.message || "Chyba trenovania AI.", "err");
-            }
-        }
-
-        async function cleanResetLearning() {
-            const ok = await askConfirmation(
-                "Cisty reset AI ucenia a historie",
-                "Tymto sa vymazu doterajsie naucene obchody, vzory, shadow obchody, logy aj historia a spusti sa cisty zber novych vzoriek. Pokracovat?"
-            );
-            if (!ok) return;
-            const res = await fetch("/api/clean-reset-learning", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast("Vykonany cisty reset AI pamate a historie.", "ok");
-                await refreshDashboard();
-            } else {
-                showToast(data.message || "Chyba pri resete.", "err");
-            }
+        function applyPineFormValues(ps) {
+            if (!ps) return;
+            document.getElementById('pine-mode').value = ps.mode_choice;
+            document.getElementById('pine-green-ha').checked = !!ps.require_green_ha_buy;
+            document.getElementById('pine-require-bull').checked = !!ps.require_bull_tf_buy;
+            if (document.getElementById('pine-sell-before-rebuy')) document.getElementById('pine-sell-before-rebuy').checked = !!ps.require_sell_before_rebuy;
+            document.getElementById('pine-strict-buy').checked = !!ps.strict_buy_filter;
+            document.getElementById('pine-fast-len').value = ps.fast_len;
+            document.getElementById('pine-slow-len').value = ps.slow_len;
+            document.getElementById('pine-signal-len').value = ps.signal_len;
+            document.getElementById('pine-pred-look').value = ps.pred_look;
+            document.getElementById('pine-use-ai').checked = !!ps.use_ai_filter;
+            document.getElementById('pine-use-anti-top').checked = !!ps.use_anti_chase;
+            if (ps.max_candle_pump_pct !== undefined) document.getElementById('pine-max-pump').value = ps.max_candle_pump_pct;
+            if (ps.max_ema9_dist_pct !== undefined) document.getElementById('pine-max-ema-dist').value = ps.max_ema9_dist_pct;
+            if (ps.max_upper_wick_ratio !== undefined) document.getElementById('pine-max-wick').value = ps.max_upper_wick_ratio;
+            document.getElementById('pine-pivot-len').value = ps.pivot_len;
+            document.getElementById('pine-fib-choice').value = ps.fib_choice;
+            syncFibUi(ps.fib_choice);
+            syncSlUi(ps.fixed_sl_pct, ps.use_fixed_sl);
+            document.getElementById('pine-use-fixed-tp').checked = !!ps.use_fixed_tp;
+            document.getElementById('pine-fixed-tp-pct').value = ps.fixed_tp_pct;
+            document.getElementById('pine-use-trailing').checked = !!ps.use_trailing;
+            document.getElementById('pine-trail-pct').value = ps.trail_pct;
+            document.getElementById('pine-use-be').checked = !!ps.use_breakeven;
+            document.getElementById('pine-be-trigger').value = ps.be_trigger_pct;
+            document.getElementById('pine-use-ttp').checked = !!ps.use_trailing_tp;
+            document.getElementById('pine-ttp-trigger').value = ps.ttp_trigger_pct;
+            document.getElementById('pine-ttp-callback').value = ps.ttp_callback_pct;
+            document.getElementById('pine-use-osc-sell').checked = !!ps.sell_on_osc_reversal;
+            document.getElementById('pine-use-ha-exit').checked = !!ps.use_ha_exit;
+            document.getElementById('pine-ha-consec').value = String(ps.ha_exit_consecutive);
+            if (document.getElementById('pine-sim-fees')) document.getElementById('pine-sim-fees').checked = ps.simulate_fees !== undefined ? !!ps.simulate_fees : true;
+            if (document.getElementById('pine-taker-fee') && ps.taker_fee_pct !== undefined) document.getElementById('pine-taker-fee').value = ps.taker_fee_pct;
+            document.getElementById('pine-active-badge').innerText = `REZIM: ${ps.mode_choice} · FIB ${ps.fib_choice}`;
         }
 
         async function savePineSettings() {
             const payload = {
-                mode_choice: document.getElementById("ps-mode").value,
-                fib_choice: document.getElementById("ps-fib").value,
-                require_green_ha_buy: document.getElementById("ps-green-ha").checked,
-                require_bull_tf_buy: document.getElementById("ps-bull-tf").checked,
-                require_sell_before_rebuy: document.getElementById("ps-req-sell").checked,
-                strict_buy_filter: document.getElementById("ps-strict-buy").checked,
-                fast_len: parseInt(document.getElementById("ps-fast").value || "5", 10),
-                slow_len: parseInt(document.getElementById("ps-slow").value || "20", 10),
-                signal_len: parseInt(document.getElementById("ps-sig").value || "9", 10),
-                pred_look: parseInt(document.getElementById("ps-pred").value || "3", 10),
-                pivot_len: parseInt(document.getElementById("ps-piv").value || "2", 10),
-                use_fixed_sl: document.getElementById("ps-use-fixed-sl").checked,
-                fixed_sl_pct: parseFloat(document.getElementById("ps-fixed-sl-pct").value || "1.5"),
-                use_fixed_tp: document.getElementById("ps-use-fixed-tp").checked,
-                fixed_tp_pct: parseFloat(document.getElementById("ps-fixed-tp-pct").value || "1.2"),
-                use_trailing: document.getElementById("ps-use-ts").checked,
-                trail_pct: parseFloat(document.getElementById("ps-trail-pct").value || "1.5"),
-                use_breakeven: document.getElementById("ps-use-be").checked,
-                be_trigger_pct: parseFloat(document.getElementById("ps-be-trig").value || "1.2"),
-                use_trailing_tp: document.getElementById("ps-use-ttp").checked,
-                ttp_trigger_pct: parseFloat(document.getElementById("ps-ttp-trig").value || "1.2"),
-                ttp_callback_pct: parseFloat(document.getElementById("ps-ttp-cb").value || "0.4"),
-                use_ha_exit: document.getElementById("ps-use-ha-exit").checked,
-                ha_exit_consecutive: parseInt(document.getElementById("ps-ha-consec").value || "2", 10),
-                sell_on_osc_reversal: document.getElementById("ps-osc-rev").checked,
-                block_sideways_buy: document.getElementById("ps-no-side").checked,
-                min_rel_volume: parseFloat(document.getElementById("ps-min-vol").value || "0.0"),
-                use_anti_chase: document.getElementById("ps-anti-chase").checked,
-                max_candle_pump_pct: parseFloat(document.getElementById("ps-max-pump").value || "0.9"),
-                max_ema9_dist_pct: parseFloat(document.getElementById("ps-max-ema9").value || "0.7"),
-                max_upper_wick_ratio: parseFloat(document.getElementById("ps-max-wick").value || "0.45"),
-                max_entry_slip_pct: parseFloat(document.getElementById("ps-max-slip").value || "0.35"),
-                use_ai_filter: document.getElementById("ps-use-ai").checked,
-                ai_min_prob: parseFloat(document.getElementById("ps-ai-prob").value || "0.38"),
-                simulate_fees: document.getElementById("ps-sim-fees").checked,
-                taker_fee_pct: parseFloat(document.getElementById("ps-taker-fee").value || "0.10"),
-                shadow_sim_enabled: document.getElementById("ps-shadow-enabled").checked,
-                shadow_pine_use_filters: document.getElementById("ps-shadow-filters").checked,
-                shadow_learn_ai: document.getElementById("ps-shadow-learn").checked,
+                mode_choice: document.getElementById('pine-mode').value,
+                require_green_ha_buy: document.getElementById('pine-green-ha').checked,
+                require_bull_tf_buy: document.getElementById('pine-require-bull').checked,
+                require_sell_before_rebuy: document.getElementById('pine-sell-before-rebuy').checked,
+                strict_buy_filter: document.getElementById('pine-strict-buy').checked,
+                fast_len: parseInt(document.getElementById('pine-fast-len').value, 10),
+                slow_len: parseInt(document.getElementById('pine-slow-len').value, 10),
+                signal_len: parseInt(document.getElementById('pine-signal-len').value, 10),
+                pred_look: parseInt(document.getElementById('pine-pred-look').value, 10),
+                use_ai_filter: document.getElementById('pine-use-ai').checked,
+                use_anti_chase: document.getElementById('pine-use-anti-top').checked,
+                max_candle_pump_pct: parseFloat(document.getElementById('pine-max-pump').value),
+                max_ema9_dist_pct: parseFloat(document.getElementById('pine-max-ema-dist').value),
+                max_upper_wick_ratio: parseFloat(document.getElementById('pine-max-wick').value),
+                pivot_len: parseInt(document.getElementById('pine-pivot-len').value, 10),
+                fib_choice: document.getElementById('pine-fib-choice').value,
+                use_fixed_sl: document.getElementById('pine-use-fixed-sl').checked,
+                fixed_sl_pct: parseFloat(document.getElementById('pine-fixed-sl-pct').value),
+                use_fixed_tp: document.getElementById('pine-use-fixed-tp').checked,
+                fixed_tp_pct: parseFloat(document.getElementById('pine-fixed-tp-pct').value),
+                use_trailing: document.getElementById('pine-use-trailing').checked,
+                trail_pct: parseFloat(document.getElementById('pine-trail-pct').value),
+                use_breakeven: document.getElementById('pine-use-be').checked,
+                be_trigger_pct: parseFloat(document.getElementById('pine-be-trigger').value),
+                use_trailing_tp: document.getElementById('pine-use-ttp').checked,
+                ttp_trigger_pct: parseFloat(document.getElementById('pine-ttp-trigger').value),
+                ttp_callback_pct: parseFloat(document.getElementById('pine-ttp-callback').value),
+                sell_on_osc_reversal: document.getElementById('pine-use-osc-sell').checked,
+                use_ha_exit: document.getElementById('pine-use-ha-exit').checked,
+                ha_exit_consecutive: parseInt(document.getElementById('pine-ha-consec').value, 10),
+                simulate_fees: document.getElementById('pine-sim-fees').checked,
+                taker_fee_pct: parseFloat(document.getElementById('pine-taker-fee').value)
             };
-            const res = await fetch("/api/update-pine-settings", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
+
+            let res = await fetch('/api/update-pine-settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(payload)
             });
-            const data = await res.json();
-            if (data.status === "success") {
-                const st = document.getElementById("pine-save-status");
-                if (st) {
-                    st.textContent = "Ulozene!";
-                    setTimeout(() => { st.textContent = ""; }, 2500);
-                }
-                showToast("Nastavenia bota ulozene.", "ok");
-                await refreshDashboard();
+            let data = await res.json();
+            let statusEl = document.getElementById('pine-save-status');
+            if (data.status === 'success') {
+                applyPineFormValues(data.pine_settings);
+                statusEl.style.color = 'var(--green)';
+                statusEl.innerText = 'Ulozene! Nastavenia boli aplikovane.';
+                updateState();
             } else {
-                showToast(data.message || "Chyba pri ukladani.", "err");
+                statusEl.style.color = 'var(--red)';
+                statusEl.innerText = 'Chyba: ' + data.message;
             }
         }
 
-        async function manualBuyCustom() {
-            const inp = document.getElementById("custom-coin");
-            const coin = (inp.value || "").trim().toUpperCase();
-            if (!coin) return showToast("Zadajte symbol coinu (napr. NES, SOL, SUI).", "err");
-            const res = await fetch(`/api/manual-buy/${encodeURIComponent(coin)}`, { method: "POST" });
+        async function cleanResetLearning() {
+            if (!confirm("Naozaj chces vykonat CISTY RESET AI pamate, vzorov a historie obchodov? Tento krok sa neda vratit.")) return;
+            const statusEl = document.getElementById('pine-save-status');
+            if (statusEl) {
+                statusEl.style.color = 'var(--yellow)';
+                statusEl.innerText = 'Vymazavam AI pamat, vzory a historiu obchodov a trenujem novy zaklad...';
+            }
+            const res = await fetch('/api/clean-reset-learning', {method: 'POST'});
             const data = await res.json();
-            if (data.status === "success") {
-                inp.value = "";
-                showToast(`Otvorena pozicia ${data.symbol}`, "ok");
-                await refreshDashboard();
+            if (data.status === 'success') {
+                if (statusEl) {
+                    statusEl.style.color = 'var(--green)';
+                    statusEl.innerText = 'Cisty reset dokonceny! AI zacina zbierat nove vzory odznova.';
+                }
+                updateState();
+            } else if (statusEl) {
+                statusEl.style.color = 'var(--red)';
+                statusEl.innerText = 'Chyba pri cistom resete.';
+            }
+        }
+
+        async function resetPineDefaults() {
+            const defaults = {
+                mode_choice: "FIB",
+                require_green_ha_buy: false,
+                require_bull_tf_buy: false,
+                require_sell_before_rebuy: false,
+                strict_buy_filter: false,
+                fast_len: 5,
+                slow_len: 20,
+                signal_len: 9,
+                pred_look: 3,
+                use_ai_filter: false,
+                ai_min_prob: 0.38,
+                min_rel_volume: 0.0,
+                block_sideways_buy: false,
+                use_anti_chase: false,
+                max_candle_pump_pct: 0.9,
+                max_ema9_dist_pct: 0.7,
+                max_upper_wick_ratio: 0.45,
+                max_entry_slip_pct: 0.35,
+                pivot_len: 2,
+                fib_choice: "0.786",
+                use_fixed_sl: false,
+                fixed_sl_pct: 1.5,
+                use_fixed_tp: false,
+                fixed_tp_pct: 1.2,
+                use_trailing: true,
+                trail_pct: 1.5,
+                use_breakeven: true,
+                be_trigger_pct: 1.2,
+                use_trailing_tp: true,
+                ttp_trigger_pct: 1.2,
+                ttp_callback_pct: 0.4,
+                sell_on_osc_reversal: false,
+                use_ha_exit: true,
+                ha_exit_consecutive: 1,
+                simulate_fees: true,
+                taker_fee_pct: 0.10
+            };
+            applyPineFormValues(defaults);
+            await savePineSettings();
+        }
+
+        async function manualBuyCustom() {
+            let coinInput = document.getElementById('custom-coin');
+            let coin = coinInput.value.trim().toUpperCase();
+            if (!coin) { alert("Zadajte skratku tokenu (napr. SOL, SUI)!"); return; }
+            if (!confirm(`Naozaj vykonat manualny nakup ${coin}-USDC?`)) return;
+
+            let res = await fetch(`/api/manual-buy/${coin}`, {method: 'POST'});
+            let data = await res.json();
+            if (data.status === 'success') {
+                coinInput.value = "";
+                updateState();
             } else {
-                showToast(data.message || "Chyba nakupu.", "err");
+                alert("Chyba: " + data.message);
             }
         }
 
         async function sellSingleCoin(coin) {
-            const ok = await askConfirmation("Zatvorenie pozicie", `Naozaj chcete predat poziciu ${coin}-USDC za trhovy kurz?`);
-            if (!ok) return;
-            const res = await fetch(`/api/sell-coin/${encodeURIComponent(coin)}`, { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast(`Predane: ${data.sold}`, "ok");
-                await refreshDashboard();
-            } else {
-                showToast(data.message || "Chyba pri predaji.", "err");
-            }
+            if (!confirm(`Naozaj nudzovo predat ${coin}-USDC?`)) return;
+            await fetch(`/api/sell-coin/${coin}`, {method: 'POST'});
+            updateState();
         }
 
         async function sellNow() {
-            const ok = await askConfirmation("Emergency SELL ALL", "Naozaj chcete okamzite predat VSETKY otvorene pozicie?");
-            if (!ok) return;
-            const res = await fetch("/api/sell-now", { method: "POST" });
-            const data = await res.json();
-            if (data.status === "success") {
-                showToast("Predane vsetky pozicie.", "ok");
-                await refreshDashboard();
-            } else {
-                showToast(data.message || "Ziadne pozicie na predaj.", "err");
-            }
+            if (!confirm("Naozaj nudzovo zatvorit vsetky pozicie?")) return;
+            await fetch('/api/sell-now', {method: 'POST'});
+            updateState();
         }
 
-        function updateAiCenterCard(ai, readiness, shadowStats, closedShadowTrades) {
-            const probEl = document.getElementById("ai-card-prob");
-            const modeEl = document.getElementById("ai-card-mode");
-            const memEl = document.getElementById("ai-card-memory");
-            const facEl = document.getElementById("ai-card-factors");
-            const barEl = document.getElementById("ai-card-readiness-bar");
-            const rTxtEl = document.getElementById("ai-card-readiness-txt");
-            const lastTrEl = document.getElementById("ai-card-last-trade");
-            const fileLblEl = document.getElementById("ai-card-file-lbl");
-
-            const shTotalEl = document.getElementById("ai-card-shadow-total");
-            const shOpenEl = document.getElementById("ai-card-shadow-open");
-            const shWrEl = document.getElementById("ai-card-shadow-wr");
-            const shWlEl = document.getElementById("ai-card-shadow-wl");
-            const shAvgEl = document.getElementById("ai-card-shadow-avg");
-            const shPnlEl = document.getElementById("ai-card-shadow-pnl");
-
-            const sTotal = Number(shadowStats.total_trades || 0);
-            const sOpen = Number(shadowStats.open_count || 0);
-            const sWins = Number(shadowStats.wins || 0);
-            const sLosses = Number(shadowStats.losses || 0);
-            const sWr = Number(shadowStats.win_rate || 0);
-            const sNetPnl = Number(shadowStats.net_pnl || 0);
-            const avgPct = Array.isArray(closedShadowTrades) && closedShadowTrades.length
-                ? closedShadowTrades.reduce((acc, t) => acc + Number(t.pnl_pct || 0), 0) / closedShadowTrades.length
-                : 0.0;
-
-            if (shTotalEl) shTotalEl.textContent = String(sTotal);
-            if (shOpenEl) shOpenEl.textContent = `Otvorené: ${sOpen}`;
-            if (shWrEl) shWrEl.textContent = `${sWr.toFixed(1)}%`;
-            if (shWlEl) shWlEl.textContent = `${sWins}W / ${sLosses}L`;
-            if (shAvgEl) {
-                shAvgEl.textContent = `${avgPct >= 0 ? "+" : ""}${avgPct.toFixed(2)}%`;
-                shAvgEl.className = `stat-value ${avgPct >= 0 ? "text-green" : "text-red"}`;
-            }
-            if (shPnlEl) {
-                shPnlEl.textContent = `Spolu: ${sNetPnl >= 0 ? "+" : ""}${sNetPnl.toFixed(2)} $`;
-            }
-
-            const lastProb = (ai.last_prob !== null && ai.last_prob !== undefined) ? `${(Number(ai.last_prob) * 100).toFixed(1)}%` : "--";
-            if (probEl) probEl.textContent = lastProb;
-            if (modeEl) modeEl.textContent = readiness.advisor_mode || "ZBIERA VZORY";
-            if (memEl) memEl.textContent = `${ai.live_learned_count || 0} / ${ai.samples_count || 0} vz.`;
-            if (facEl) facEl.textContent = ai.last_factors || "--";
-
-            const rPct = Math.max(0, Math.min(100, Number(readiness.readiness_pct || 0)));
-            if (barEl) barEl.style.width = `${rPct}%`;
-            if (rTxtEl) {
-                const rem = Number(readiness.remaining_trades_to_80 || 0);
-                rTxtEl.textContent = `Pripustnosť AI: ${rPct.toFixed(1)}% / cieľ 80.0%` + (rem > 0 ? ` (chýba ~${rem} ob.)` : " (SPLNENÉ)");
-            }
-            if (lastTrEl) {
-                if (Array.isArray(closedShadowTrades) && closedShadowTrades.length > 0) {
-                    const lt = closedShadowTrades[0];
-                    const lPnl = Number(lt.pnl_pct || 0);
-                    lastTrEl.textContent = `Posledný shadow: ${lt.symbol} ${lPnl >= 0 ? "+" : ""}${lPnl.toFixed(2)}%`;
-                } else {
-                    lastTrEl.textContent = "Posledný shadow: --";
-                }
-            }
-            if (fileLblEl && shadowStats.file) {
-                const parts = String(shadowStats.file).split("/");
-                fileLblEl.textContent = parts[parts.length - 1] || "shadow_pine_trades.json";
-            }
-        }
-
-        async function refreshDashboard() {
+        async function updateState() {
             try {
-                const resp = await fetch("/api/dashboard-state", { cache: "no-store" });
-                const data = await resp.json();
-                if (!data || data.status !== "success") return;
+                let res = await fetch('/api/state', {cache: 'no-store'});
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                let data = await res.json();
+                if (!data || typeof data !== 'object') {
+                    throw new Error("Neplatna JSON odpoved z /api/state");
+                }
+
+                const nowStr = new Date().toLocaleTimeString('sk-SK', {hour12: false});
+                const updTag = document.getElementById('last-update-tag');
+                if (updTag) updTag.innerText = `Aktualizacia: ${nowStr}`;
 
                 const ccy = data.balance_ccy || "USDC";
-                document.getElementById("header-balance").textContent = `${Number(data.balance || 0).toFixed(2)} ${ccy}`;
-                document.getElementById("header-tf").textContent = data.timeframe || "15M";
-                const aiCardTf = document.getElementById("ai-card-tf-pill");
-                if (aiCardTf) aiCardTf.textContent = data.timeframe || "15M";
+                const balNum = Number(data.balance || 0);
+                document.getElementById('header-balance').innerText = (isNaN(balNum) ? "0.00" : balNum.toFixed(2)) + " " + ccy;
+                document.getElementById('current-stage').innerText = data.current_stage || "STAV: Aktivny";
+                document.getElementById('header-tf').innerText = data.current_tf || "15M";
 
                 const ps = data.pine_settings || {};
-                const st = data.settings || {};
-                document.getElementById("header-fib").textContent = ps.fib_choice || "0.786";
-                document.getElementById("header-sl").textContent = ps.use_fixed_sl ? `-${ps.fixed_sl_pct}%` : "OFF";
-                document.getElementById("pine-active-badge").textContent = `REZIM: ${ps.mode_choice || "FIB"} · FIB ${ps.fib_choice || "0.786"}`;
+                const slOn = ps.use_fixed_sl !== undefined ? !!ps.use_fixed_sl : !!data.use_fixed_sl;
+                const slPct = data.fixed_sl_pct ?? ps.fixed_sl_pct ?? 1.5;
+                document.getElementById('header-sl').innerText = slOn ? `-${slPct}%` : "OFF";
 
-                const ai = data.ai_state || {};
-                const readiness = data.ai_readiness || {};
-                const shadowStats = data.shadow_stats || {};
-                const closedShadowTrades = data.shadow_closed_trades || [];
-                const liveLearned = Number(ai.live_learned_count || 0);
-                const liveWins = Number(ai.live_wins_count || 0);
-                const liveLosses = Math.max(0, liveLearned - liveWins);
+                if (ps.fib_choice) {
+                    syncFibUi(ps.fib_choice);
+                }
+                document.getElementById('pine-active-badge').innerText = `REZIM: ${ps.mode_choice || 'FIB'} · FIB ${ps.fib_choice || '0.786'}`;
 
-                document.getElementById("header-ai").textContent = ai.samples_count >= 10
-                    ? `${ai.samples_count} vz. · ${ai.accuracy_train}% acc`
-                    : "Uci sa...";
-                document.getElementById("header-ai-learned").textContent = `${liveLearned} obchodov (${liveWins}W / ${liveLosses}L)`;
-
-                const shTotal = Number(shadowStats.total_trades || 0);
-                const shWins = Number(shadowStats.wins || 0);
-                const shLosses = Number(shadowStats.losses || 0);
-                const shWr = Number(shadowStats.win_rate || 0);
-                const shOpen = Number(shadowStats.open_count || 0);
-                document.getElementById("header-shadow-wr").textContent = `${shWr.toFixed(1)}% (${shWins}W / ${shLosses}L)`;
-
-                const rPct = Number(readiness.readiness_pct || 0);
-                const rem80 = Number(readiness.remaining_trades_to_80 || 0);
-                const lastProbTxt = (ai.last_prob !== null && ai.last_prob !== undefined) ? `${(Number(ai.last_prob) * 100).toFixed(1)}%` : "--";
-                const remTxt = rem80 > 0 ? `chyba ~${rem80} obchodov` : "splnene";
-                document.getElementById("ai-learned-summary").textContent =
-                    `AI naucenie: ${rPct.toFixed(1)}% / ciel 80% (${remTxt}) | Ulozene obchody: ${liveLearned} (${liveWins}W / ${liveLosses}L) | Pravdepodobnost: ${lastProbTxt}`;
-                const barEl = document.getElementById("ai-readiness-bar");
-                if (barEl) barEl.style.width = `${Math.max(0, Math.min(100, rPct))}%`;
-                document.getElementById("ai-advisor-mode-badge").textContent = `Rezim poradcu: ${readiness.advisor_mode || "ZBIERA VZORY"}`;
-                document.getElementById("shadow-sim-summary").textContent =
-                    `Shadow Pine simulator: ${shTotal} obchodov (${shWins}W / ${shLosses}L · ${shWr.toFixed(1)}%) | Otvorene: ${shOpen}`;
-
-                updateAiCenterCard(ai, readiness, shadowStats, closedShadowTrades);
-
-                document.getElementById("current-stage").textContent = data.current_stage || "";
-                document.getElementById("last-update-tag").textContent = `Aktualizacia: ${data.last_update || "--:--:--"}`;
-                setRegimeBadge(data.market_regime, data.is_sideways_market);
-
-                const botBtn = document.getElementById("bot-btn");
-                botBtn.textContent = data.is_bot_active ? "ACTIVE" : "PAUSED";
-                botBtn.className = "btn " + (data.is_bot_active ? "btn-on" : "btn-off");
-
-                const btcBtn = document.getElementById("btc-btn");
-                const btcOn = Boolean(st.use_btc_filter);
-                btcBtn.textContent = "BTC: " + (btcOn ? "ON" : "OFF");
-                btcBtn.className = "btn " + (btcOn ? "btn-on" : "btn-off");
-
-                const compBtn = document.getElementById("compounding-btn");
-                const compOn = Boolean(st.compounding_enabled);
-                compBtn.textContent = "COMPOUND: " + (compOn ? "ON" : "OFF");
-                compBtn.className = "btn " + (compOn ? "btn-active-pill" : "");
-
-                const curTf = String(data.timeframe || "15M").toUpperCase();
-                document.querySelectorAll(".tf-btn").forEach(b => {
-                    b.classList.toggle("btn-active-pill", b.dataset.tf.toUpperCase() === curTf);
-                });
-                const curPar = Number(st.max_parallel || 1);
-                document.querySelectorAll(".parallel-btn").forEach(b => {
-                    b.classList.toggle("btn-active-pill", Number(b.dataset.val) === curPar);
-                });
-                const curBud = Number(st.max_budget_cap || 1000);
-                document.querySelectorAll(".budget-btn").forEach(b => {
-                    b.classList.toggle("btn-active-pill", Number(b.dataset.val) === curBud);
-                });
-
-                const stats = data.stats || {};
-                document.getElementById("stat-winrate").textContent = `${Number(stats.win_rate || 0).toFixed(1)}%`;
-                document.getElementById("stat-trades").textContent = String(stats.total_trades || 0);
-                document.getElementById("stat-winloss").textContent = `${stats.wins || 0}W / ${stats.losses || 0}L`;
-                const pnlVal = Number(stats.total_pnl || 0);
-                const grossPnlVal = Number(stats.gross_pnl ?? pnlVal);
-                const feesVal = Number(stats.total_fees || 0);
-                const pnlEl = document.getElementById("stat-pnl");
-                pnlEl.textContent = `${pnlVal >= 0 ? "+" : ""}${pnlVal.toFixed(2)} $`;
-                pnlEl.className = "stat-value " + (pnlVal >= 0 ? "text-green" : "text-red");
-                const pnlSubEl = document.getElementById("stat-pnl-sub");
-                if (pnlSubEl) {
-                    pnlSubEl.textContent = `Hruby: ${grossPnlVal >= 0 ? "+" : ""}${grossPnlVal.toFixed(2)} $ | Poplatky: -${feesVal.toFixed(2)} $`;
+                if (data.ai_state) {
+                    const sc = data.ai_state.samples_count || 0;
+                    const lc = data.ai_state.live_learned_count || 0;
+                    const lw = data.ai_state.live_wins_count || 0;
+                    const ll = Math.max(0, lc - lw);
+                    const rd = data.ai_readiness || {};
+                    const rPct = Number(rd.readiness_pct || 0).toFixed(1);
+                    const remTr = Number(rd.remaining_trades_to_80 ?? 160);
+                    const advMode = rd.advisor_mode || "ZBIERA VZORY";
+                    const lastProbNum = data.ai_state.last_prob !== null && data.ai_state.last_prob !== undefined ? (Number(data.ai_state.last_prob) * 100).toFixed(1) + "%" : "--";
+                    document.getElementById('header-ai').innerText = `Naucenie: ${rPct}% / 80% (${advMode})`;
+                    const hLearned = document.getElementById('header-ai-learned');
+                    if (hLearned) hLearned.innerText = `${lc} obchodov (${lw}W / ${ll}L) | P: ${lastProbNum}`;
+                    const sumEl = document.getElementById('ai-learned-summary');
+                    if (sumEl) sumEl.innerText = `AI naucenie: ${rPct}% / ciel 80% (chyba ~${remTr} obchodov) | Ulozene obchody: ${lc} (${lw}W / ${ll}L) | Pravdepodobnost: ${lastProbNum} | Vzorky: ${sc}`;
                 }
 
-                const activeList = data.active_trades || [];
-                document.getElementById("active-count-badge").textContent = `${activeList.length} / ${curPar}`;
-                document.getElementById("sell-btn").disabled = activeList.length === 0;
-                const activeBody = document.getElementById("active-trades-body");
-                if (!activeList.length) {
-                    activeBody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:18px;">Ziadne otvorene pozicie.</td></tr>`;
-                } else {
-                    activeBody.innerHTML = activeList.map(t => {
+                let regimeBadge = document.getElementById('market-regime-badge');
+                if (regimeBadge) {
+                    const regime = data.market_regime || (data.is_sideways_market ? "SIDEWAYS" : "BULL");
+                    const tfLabel = data.current_tf || "15M";
+                    regimeBadge.classList.remove('regime-bull', 'regime-bear', 'regime-sideways');
+                    if (regime === "SIDEWAYS") {
+                        regimeBadge.classList.add('regime-sideways');
+                        regimeBadge.innerText = `BOCNY TRH (${tfLabel})`;
+                    } else if (regime === "BEAR") {
+                        regimeBadge.classList.add('regime-bear');
+                        regimeBadge.innerText = `MEDVEDI TRH (${tfLabel})`;
+                    } else {
+                        regimeBadge.classList.add('regime-bull');
+                        regimeBadge.innerText = `BYCI TRH (${tfLabel})`;
+                    }
+                }
+
+                let stats = data.stats || {};
+                const winRateNum = Number(stats.win_rate || 0);
+                const totalTradesNum = Number(stats.total_trades || 0);
+                const winsNum = Number(stats.wins || 0);
+                const lossesNum = Number(stats.losses || 0);
+                const totalPnlNum = Number(stats.total_pnl || 0);
+                const grossPnlNum = Number(stats.gross_pnl ?? totalPnlNum);
+                const totalFeesNum = Number(stats.total_fees || 0);
+                document.getElementById('stat-winrate').innerText = winRateNum.toFixed(1) + "%";
+                document.getElementById('stat-trades').innerText = totalTradesNum;
+                document.getElementById('stat-winloss').innerText = winsNum + "W / " + lossesNum + "L";
+                let pnlEl = document.getElementById('stat-pnl');
+                pnlEl.innerText = (totalPnlNum >= 0 ? "+" : "") + totalPnlNum.toFixed(2) + " $";
+                pnlEl.className = "stat-value " + (totalPnlNum >= 0 ? "text-green" : "text-red");
+                let pnlSubEl = document.getElementById('stat-pnl-sub');
+                if (pnlSubEl) {
+                    pnlSubEl.innerText = `Hruby: ${grossPnlNum >= 0 ? "+" : ""}${grossPnlNum.toFixed(2)} $ | Poplatky: -${totalFeesNum.toFixed(2)} $`;
+                }
+
+                let activeTbody = document.getElementById('active-position-tbody');
+                let sellBtn = document.getElementById('sell-btn');
+                let activeTradesObj = data.active_trades || {};
+                if (Object.keys(activeTradesObj).length > 0) {
+                    let html = "";
+                    for (let [coin, t] of Object.entries(activeTradesObj)) {
                         const pnlPct = Number(t.live_pnl_pct || 0);
                         const pnlUsd = Number(t.live_pnl_usdc || 0);
-                        const cls = pnlUsd >= 0 ? "text-green" : "text-red";
-                        const slPart = (t.use_fixed_sl && Number(t.fixed_sl_price || 0) > 0)
-                            ? `SL ${formatSmartPrice(t.fixed_sl_price)} (-${Number(t.fixed_sl_pct || 1.5)}%)`
-                            : "SL OFF";
-                        const ttpPart = t.ttp_active && t.ttp_stop_price ? `TTP ${formatSmartPrice(t.ttp_stop_price)}` : (t.ttp_active ? "TTP AKT" : "TTP --");
-                        const tsPart = t.trail_stop_price ? `TS ${formatSmartPrice(t.trail_stop_price)}` : "TS --";
-                        const aiTxt = (t.ai_prob !== null && t.ai_prob !== undefined) ? `${(Number(t.ai_prob)*100).toFixed(0)}%` : "--";
-                        return `
-                            <tr>
-                                <td><b>${t.market_pair}</b></td>
-                                <td>${formatSmartPrice(t.entry_price)}</td>
-                                <td>${formatSmartPrice(t.current_price)}</td>
-                                <td>${Number(t.invested_usdc || 0).toFixed(2)} ${ccy}</td>
-                                <td>${slPart} / ${ttpPart} / ${tsPart}</td>
-                                <td>${t.be_active ? '<span class="text-green">ON</span>' : "OFF"}</td>
-                                <td>${aiTxt}</td>
-                                <td class="${cls}">${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}% (${pnlUsd >= 0 ? "+" : ""}${pnlUsd.toFixed(2)} $)</td>
-                                <td><button class="btn btn-sell btn-mini" onclick="sellSingleCoin('${t.coin}')">SELL</button></td>
-                            </tr>
-                        `;
-                    }).join("");
-                }
+                        const grossUsd = Number(t.gross_pnl_usdc ?? pnlUsd);
+                        const estFeeUsd = Number(t.est_total_fee_usdc || 0);
+                        const entryP = Number(t.entry_price || 0);
+                        const currP = Number(t.current_price || entryP);
+                        const fixedSlP = Number(t.fixed_sl_price || 0);
+                        const fixedSlPct = Number(t.fixed_sl_pct || 1.5);
+                        const investedUsd = Number(t.invested_usdc || 0);
+                        let pnlClass = pnlPct >= 0 ? "text-green" : "text-red";
+                        let tpCell = "";
+                        if (t.ttp_active && t.ttp_stop_price) {
+                            tpCell = `<span class="text-green">TTP AKTIVNY (stop ${Number(t.ttp_stop_price).toFixed(4)})</span>`;
+                        } else if (t.use_fixed_tp && t.fixed_tp_price) {
+                            tpCell = `<span class="text-yellow">${Number(t.fixed_tp_price).toFixed(4)} (+${Number(t.fixed_tp_pct || 1.2)}% -> TTP)</span>`;
+                        } else {
+                            tpCell = `<span style="color:var(--text-muted);">VYPNUTY</span>`;
+                        }
 
-                const scanList = data.scanner || [];
-                document.getElementById("scanner-count-badge").textContent = `${scanList.length} parov`;
-                const scanBody = document.getElementById("scanner-body");
-                if (!scanList.length) {
-                    scanBody.innerHTML = `<tr><td colspan="11" style="text-align:center;color:var(--text-muted);padding:18px;">Nacitavam trhove data...</td></tr>`;
+                        let slCell = "";
+                        if (t.use_fixed_sl && fixedSlP > 0) {
+                            slCell = `<span class="text-red">SL ${fixedSlP.toFixed(4)} (-${fixedSlPct}%)</span>`;
+                        } else if (t.trail_stop_price) {
+                            slCell = `<span class="text-yellow">TS ${Number(t.trail_stop_price).toFixed(4)}</span>`;
+                        } else {
+                            slCell = `<span style="color:var(--text-muted);">FIXNY SL OFF</span>`;
+                        }
+
+                        html += `<tr>
+                            <td><b>${t.market_pair || coin}</b><br><span style="font-size:0.6rem; color:var(--text-muted);">TF: ${t.tf || '15M'}</span></td>
+                            <td>${entryP.toFixed(4)}</td>
+                            <td>${currP.toFixed(4)}</td>
+                            <td>${tpCell}</td>
+                            <td>${slCell}</td>
+                            <td>${investedUsd.toFixed(2)} ${ccy}</td>
+                            <td class="${pnlClass}">${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}% (${pnlUsd >= 0 ? "+" : ""}${pnlUsd.toFixed(2)} $)${estFeeUsd > 0 ? `<br><span style="font-size:0.58rem; color:var(--text-muted);">Hruby: ${grossUsd >= 0 ? "+" : ""}${grossUsd.toFixed(2)}$ | Fee: -${estFeeUsd.toFixed(2)}$</span>` : ""}</td>
+                            <td><button class="btn btn-sell" style="padding:3px 7px; font-size:0.62rem;" onclick="sellSingleCoin('${coin}')">SELL</button></td>
+                        </tr>`;
+                    }
+                    activeTbody.innerHTML = html;
+                    sellBtn.disabled = false;
                 } else {
-                    scanBody.innerHTML = scanList.map(row => {
-                        const sigTxt = row.exec_signal || row.signal || "CAKAJ";
-                        let sigCls = "";
-                        if (sigTxt.startsWith("NAKUPIT")) sigCls = "text-green";
-                        else if (sigTxt.startsWith("BLOK")) sigCls = "text-yellow";
-                        else if (sigTxt.startsWith("PREDAT")) sigCls = "text-red";
-                        return `
-                            <tr>
-                                <td><b>${row.symbol}</b></td>
-                                <td>${formatSmartPrice(row.price)}</td>
-                                <td>${Number(row.oscillator || 0).toFixed(2)}</td>
-                                <td>${row.momentum || "SLABE"}</td>
-                                <td>${row.impulse || "CAKA"}</td>
-                                <td>${row.trade_status || "---"}</td>
-                                <td>${row.be_status || "VYPNUTY"}</td>
-                                <td>${row.ttp_status || "VYPNUTY"}</td>
-                                <td>${row.ts_status || "VYPNUTY"}</td>
-                                <td>${row.ai_score || "--"}</td>
-                                <td class="${sigCls}">${sigTxt}</td>
-                            </tr>
-                        `;
-                    }).join("");
+                    activeTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Skenujem trh podla nastaveni v APEX...</td></tr>`;
+                    sellBtn.disabled = true;
                 }
 
-                const histList = data.history || [];
-                document.getElementById("history-count-badge").textContent = `${histList.length} obchodov`;
-                const histBody = document.getElementById("history-body");
-                if (!histList.length) {
-                    histBody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">Zatial ziadne uzavrete obchody.</td></tr>`;
+                let closedTbody = document.getElementById('closed-trades-tbody');
+                let closedList = data.history || [];
+                const closedCntEl = document.getElementById('closed-trades-count');
+                if (closedCntEl) closedCntEl.innerText = `${closedList.length} obchodov`;
+                if (closedTbody) {
+                    if (closedList.length > 0) {
+                        let cHtml = "";
+                        for (let tr of closedList) {
+                            const pctVal = parseFloat(tr.pnl_pct || 0);
+                            const usdVal = parseFloat(tr.pnl_usdc || 0);
+                            const grossVal = parseFloat(tr.gross_pnl_usdc ?? usdVal);
+                            const feeVal = parseFloat(tr.fee_usdc || 0);
+                            const cls = usdVal >= 0 ? "text-green" : "text-red";
+                            const badge = tr.result_badge || (usdVal >= 0 ? "🟩" : "🟥");
+                            cHtml += `<tr>
+                                <td>${tr.time || '--'}</td>
+                                <td>${badge} <b>${tr.symbol || '--'}</b></td>
+                                <td>${tr.style || 'SCALPING'}</td>
+                                <td class="${cls}">${pctVal >= 0 ? "+" : ""}${pctVal.toFixed(2)}%</td>
+                                <td class="${cls}">${usdVal >= 0 ? "+" : ""}${usdVal.toFixed(2)} $</td>
+                                <td style="font-size:0.64rem; color:var(--text-muted);">${grossVal >= 0 ? "+" : ""}${grossVal.toFixed(2)}$ / -${feeVal.toFixed(2)}$</td>
+                                <td>${tr.reason || '--'}</td>
+                            </tr>`;
+                        }
+                        closedTbody.innerHTML = cHtml;
+                    } else {
+                        closedTbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted);">Zatial ziadne uzavrete obchody.</td></tr>`;
+                    }
+                }
+
+                let scannerTbody = document.getElementById('scanner-tbody');
+                let scannerData = data.scanner_cache || {};
+                const searchVal = (document.getElementById('scanner-search')?.value || "").trim().toUpperCase();
+                if (Object.keys(scannerData).length > 0) {
+                    let sHtml = "";
+                    for (let [coin, info] of Object.entries(scannerData)) {
+                        const symUpper = (info.symbol || coin).toUpperCase();
+                        if (searchVal && !symUpper.includes(searchVal)) continue;
+                        const isInTr = info.trade_status && info.trade_status !== "---";
+                        if (currentScannerFilter === "BUY" && !(info.exec_signal || "").includes("NAKUPIT")) continue;
+                        if (currentScannerFilter === "BLOK" && !(info.exec_signal || "").includes("BLOK")) continue;
+                        if (currentScannerFilter === "IN_TRADE" && !isInTr) continue;
+
+                        const priceNum = Number(info.price || 0);
+                        let momClass = info.momentum === "SILNE" ? "text-green" : "text-red";
+                        let impClass = (info.impulse || "").includes("AKTIVNY") ? "text-green" : "text-yellow";
+                        let execSig = info.exec_signal || "CAKAJ";
+                        let execClass = execSig.includes("NAKUPIT") ? "text-green" : (execSig.includes("PREDAT") || execSig.includes("BLOK") ? "text-red" : "text-yellow");
+                        let factorTitle = info.ai_factors && info.ai_factors !== "--" ? ` title="Faktory: ${info.ai_factors}"` : "";
+
+                        sHtml += `<tr>
+                            <td><b>${info.symbol || coin}</b></td>
+                            <td>${priceNum > 0 ? priceNum.toFixed(4) : '--'}</td>
+                            <td class="${momClass}">${info.momentum || 'SLABE'}</td>
+                            <td class="${impClass}">${info.impulse || 'CAKA'}</td>
+                            <td class="text-yellow">${info.trade_status || '---'}</td>
+                            <td${factorTitle}>${info.ai_score || '--'}${info.ai_factors && info.ai_factors !== "--" ? `<br><span style="font-size:0.58rem; color:var(--text-muted);">${info.ai_factors}</span>` : ""}</td>
+                            <td>${info.ts_status || '--'}</td>
+                            <td class="${execClass}">${execSig}</td>
+                        </tr>`;
+                    }
+                    scannerTbody.innerHTML = sHtml || `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Ziadne pary nezodpovedaju filtru.</td></tr>`;
                 } else {
-                    histBody.innerHTML = histList.map(h => {
-                        const pPct = Number(h.pnl_pct || 0);
-                        const pUsd = Number(h.pnl_usdc || 0);
-                        const feeUsd = Number(h.fee_usdc || 0);
-                        const cls = pUsd >= 0 ? "text-green" : "text-red";
-                        return `
-                            <tr>
-                                <td>${h.time || "--:--:--"}</td>
-                                <td><b>${h.symbol}</b></td>
-                                <td>${h.result_badge || (pUsd >= 0 ? "🟩" : "🟥")}</td>
-                                <td class="${cls}">${pPct >= 0 ? "+" : ""}${pPct.toFixed(2)}%</td>
-                                <td class="${cls}">${pUsd >= 0 ? "+" : ""}${pUsd.toFixed(2)} $</td>
-                                <td>-${feeUsd.toFixed(2)} $</td>
-                                <td>${h.reason || ""}</td>
-                            </tr>
-                        `;
-                    }).join("");
+                    scannerTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Prebieha uvodne skenovanie trhu...</td></tr>`;
                 }
 
-                latestLogEntries = Array.isArray(data.log_entries)
-                    ? data.log_entries
-                    : (data.logs || []).map(line => ({ line, category: "INFO", symbol: "" }));
-                renderFilteredLogs();
+                latestLogs24h = data.logs_24h || [];
+                const logSearch = (document.getElementById('log-search')?.value || "").trim().toUpperCase();
+                const pruneInfoEl = document.getElementById('log-prune-info');
+                if (pruneInfoEl) {
+                    pruneInfoEl.innerText = `Auto-cistenie: kazde 2h (posledne: ${data.last_log_prune || '--'}) · 24h register: ${latestLogs24h.length}`;
+                }
+
+                let logsBox = document.getElementById('logs-container');
+                let lHtml = "";
+                const logEntries = data.log_entries || [];
+                if (logEntries.length > 0) {
+                    for (let item of logEntries) {
+                        const cat = item.category || "INFO";
+                        if (currentLogCategory !== "ALL" && cat !== currentLogCategory) continue;
+                        const lineStr = item.line || `[${item.time || '--'}] ${item.message || ''}`;
+                        if (logSearch && !lineStr.toUpperCase().includes(logSearch) && !(item.symbol || "").toUpperCase().includes(logSearch)) continue;
+                        const catClass = cat === "ERROR" ? "text-red" : (cat === "TRADE" ? "text-green" : (cat === "FILTER" ? "text-yellow" : ""));
+                        lHtml += `<div class="log-line ${catClass}">${lineStr}</div>`;
+                    }
+                } else {
+                    for (let log of (data.logs || [])) {
+                        if (logSearch && !String(log).toUpperCase().includes(logSearch)) continue;
+                        lHtml += `<div class="log-line">${log}</div>`;
+                    }
+                }
+                logsBox.innerHTML = lHtml || `<div class="log-line">Ziadne zaznamy pre zvoleny filter.</div>`;
+
             } catch (err) {
-                console.error("Dashboard refresh error:", err);
+                console.error("Chyba pri obnove stavu:", err);
+                const updTag = document.getElementById('last-update-tag');
+                if (updTag) updTag.innerText = `Chyba aktualizacie (${err.message || 'API'})`;
             }
         }
 
-        document.getElementById("custom-coin").addEventListener("keydown", (e) => {
-            if (e.key === "Enter") manualBuyCustom();
-        });
-
-        refreshDashboard();
-        refreshOkxTop24Volume(false);
-        setInterval(refreshDashboard, 3000);
-        setInterval(() => refreshOkxTop24Volume(false), 25000);
+        setInterval(updateState, 4000);
+        updateState();
     </script>
 </body>
 </html>
 """
 
 
-_TOP24_CACHE: dict = {"ts": 0.0, "gainers": []}
-_TOP24_CACHE_TTL_SEC = 20.0
-
-
-def _fetch_okx_top24_usdc_gainers_sync(limit: int = 12) -> list[dict]:
-    now_ts = time.time()
-    if _TOP24_CACHE.get("gainers") and (now_ts - safe_float(_TOP24_CACHE.get("ts"), 0.0)) < _TOP24_CACHE_TTL_SEC:
-        return list(_TOP24_CACHE["gainers"])[:limit]
-
-    res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
-    if res.get("code") != "0" or not isinstance(res.get("data"), list):
-        return list(_TOP24_CACHE.get("gainers") or [])[:limit]
-
-    rows: list[dict] = []
-    for t in res["data"]:
-        inst = str(t.get("instId", "")).upper().strip()
-        if not inst.endswith("-USDC") or inst in EXCLUDED_SYMBOLS:
-            continue
-        last_p = safe_float(t.get("last"), 0.0)
-        open24_p = safe_float(t.get("open24h"), 0.0)
-        sod_utc0_p = safe_float(t.get("sodUtc0"), 0.0)
-        vol_ccy_24h = safe_float(t.get("volCcy24h"), 0.0)
-        vol_base_24h = safe_float(t.get("vol24h"), 0.0)
-
-        if last_p <= 0 or vol_ccy_24h < 100000.0:
-            continue
-
-        chg_24h_pct = ((last_p - open24_p) / open24_p * 100.0) if open24_p > 0 else 0.0
-        price_chg_pct = ((last_p - sod_utc0_p) / sod_utc0_p * 100.0) if sod_utc0_p > 0 else chg_24h_pct
-
-        rows.append({
-            "symbol": inst,
-            "lastPrice": last_p,
-            "open24h": open24_p,
-            "change24hPct": round(chg_24h_pct, 2),
-            "priceChangePct": round(price_chg_pct, 2),
-            "volUsd": round(vol_ccy_24h, 2),
-            "volBase24h": round(vol_base_24h, 2),
-        })
-
-    rows.sort(key=lambda r: (r["change24hPct"], r["volUsd"]), reverse=True)
-    if rows:
-        _TOP24_CACHE["ts"] = now_ts
-        _TOP24_CACHE["gainers"] = rows
-    return rows[:limit]
-
-
-@app.get("/api/okx-top24-volume")
-async def api_okx_top24_volume():
-    was_cached = bool(_TOP24_CACHE.get("gainers")) and (time.time() - safe_float(_TOP24_CACHE.get("ts"), 0.0)) < _TOP24_CACHE_TTL_SEC
-    gainers = await asyncio.to_thread(_fetch_okx_top24_usdc_gainers_sync, 12)
-    return JSONResponse({
-        "status": "success",
-        "gainers": gainers,
-        "updated_at": get_sk_time_str(),
-        "from_cache": was_cached,
-    })
-
-
-@app.get("/api/dashboard-state")
-async def get_dashboard_state():
-    _prune_old_logs()
-    free_balance = await fetch_account_capital("USDC")
-    active_list = []
-    for coin, t in ACTIVE_TRADES.items():
-        active_list.append({
-            "coin": coin,
-            "market_pair": t.get("market_pair", f"{coin}-USDC"),
-            "entry_price": t.get("entry_price", 0.0),
-            "current_price": t.get("current_price", t.get("entry_price", 0.0)),
-            "invested_usdc": t.get("invested_usdc", 0.0),
-            "use_fixed_sl": t.get("use_fixed_sl", False),
-            "fixed_sl_price": t.get("fixed_sl_price"),
-            "fixed_sl_pct": t.get("fixed_sl_pct", SETTINGS.get("fixed_sl_pct", 1.5)),
-            "be_active": t.get("be_active", False),
-            "ttp_active": t.get("ttp_active", False),
-            "ttp_stop_price": t.get("ttp_stop_price"),
-            "trail_stop_price": t.get("trail_stop_price"),
-            "ai_prob": t.get("ai_prob"),
-            "gross_pnl_pct": t.get("gross_pnl_pct", 0.0),
-            "gross_pnl_usdc": t.get("gross_pnl_usdc", 0.0),
-            "est_total_fee_usdc": t.get("est_total_fee_usdc", 0.0),
-            "live_pnl_pct": t.get("live_pnl_pct", 0.0),
-            "live_pnl_usdc": t.get("live_pnl_usdc", 0.0),
-        })
-
-    scanner_rows = []
-    for sym in TOP_LIQUID_SYMBOLS:
-        c_key = sym.split("-")[0]
-        if c_key in MARKET_SCANNER_CACHE:
-            scanner_rows.append(MARKET_SCANNER_CACHE[c_key])
-
-    ai_clean = {k: v for k, v in AI_STATE.items() if not str(k).startswith("_")}
-    readiness_info = compute_ai_readiness_info()
-    shadow_stats = calculate_shadow_stats()
-
-    return JSONResponse({
-        "status": "success",
-        "is_bot_active": IS_BOT_ACTIVE,
-        "timeframe": CURRENT_TIMEFRAME,
-        "current_stage": CURRENT_STAGE,
-        "market_regime": MARKET_REGIME,
-        "is_sideways_market": IS_SIDEWAYS_MARKET,
-        "balance": free_balance,
-        "balance_ccy": ACTIVE_BALANCE_CCY,
-        "settings": SETTINGS,
-        "pine_settings": get_pine_settings_dict(),
-        "ai_state": ai_clean,
-        "ai_readiness": readiness_info,
-        "shadow_stats": shadow_stats,
-        "shadow_closed_trades": SHADOW_CLOSED_TRADES[:25],
-        "stats": calculate_stats(),
-        "active_trades": active_list,
-        "scanner": scanner_rows,
-        "history": CLOSED_TRADES_HISTORY[:50],
-        "logs": SYSTEM_LOGS[:120],
-        "log_entries": SYSTEM_LOG_ENTRIES[:120],
-        "last_update": get_sk_time_str(),
-    })
-
-
 @app.get("/", response_class=HTMLResponse)
-async def index():
-    tpl = Template(HTML_TEMPLATE_CONTENT)
-    rendered = tpl.render(
+async def dashboard():
+    balance = await fetch_account_capital("USDC")
+    t = Template(HTML_TEMPLATE_CONTENT)
+    return t.render(
+        SETTINGS=SETTINGS,
         IS_BOT_ACTIVE=IS_BOT_ACTIVE,
         CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
         CURRENT_STAGE=CURRENT_STAGE,
-        SETTINGS=SETTINGS,
+        balance=balance,
     )
-    return HTMLResponse(content=rendered)
+
+
+@app.get("/api/state")
+async def get_state():
+    _prune_old_logs()
+    balance = await fetch_account_capital("USDC")
+    stats = calculate_stats()
+    ai_public = {k: v for k, v in AI_STATE.items() if not k.startswith("_")}
+    return JSONResponse({
+        "balance": balance,
+        "balance_ccy": ACTIVE_BALANCE_CCY,
+        "is_bot_active": IS_BOT_ACTIVE,
+        "current_stage": CURRENT_STAGE,
+        "current_tf": CURRENT_TIMEFRAME,
+        "is_sideways_market": IS_SIDEWAYS_MARKET,
+        "market_regime": MARKET_REGIME,
+        "use_fixed_sl": SETTINGS.get("use_fixed_sl", False),
+        "fixed_sl_pct": SETTINGS.get("fixed_sl_pct", 1.5),
+        "pine_settings": get_pine_settings_dict(),
+        "ai_state": ai_public,
+        "ai_readiness": compute_ai_readiness_info(),
+        "stats": stats,
+        "active_trades": ACTIVE_TRADES,
+        "scanner_cache": MARKET_SCANNER_CACHE,
+        "history": CLOSED_TRADES_HISTORY[:20],
+        "logs": SYSTEM_LOGS,
+        "log_entries": SYSTEM_LOG_ENTRIES[:200],
+        "logs_24h": SYSTEM_LOG_24H_ENTRIES[:300],
+        "last_log_prune": LAST_LOG_PRUNE_STR,
+    })
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port, reload=False)
