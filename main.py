@@ -24,7 +24,7 @@ OKX_API_KEY = os.getenv("OKX_API_KEY", "54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb").s
 OKX_SECRET = os.getenv("OKX_SECRET", "FBD5C8332D88E3ED5662470CA9C3E813").strip()
 OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "Novyzeland111/").strip()
 
-_DEFAULT_TG_TOKEN = "9158932827:AAHvZT_gQrVH6dk54BRx8_mxTFtkBud0tUI"
+_DEFAULT_TG_TOKEN = "8870933918:AAEil9AyvlDninZkml_2SmfU695hwCZYJXQ"
 _DEFAULT_TG_CHAT_ID = "9130979784"
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
@@ -135,8 +135,8 @@ SETTINGS = {
     "use_btc_filter": False,
     "reentry_cooldown_sec": 120,
     "require_sell_before_rebuy": False,
-    "mode_choice": "FIB",
-    "require_green_ha_buy": False,
+    "mode_choice": "ALL_GREEN",
+    "require_green_ha_buy": True,
     "require_bull_tf_buy": False,
     "strict_buy_filter": False,
     "fast_len": 5,
@@ -1344,20 +1344,19 @@ def _collect_symbol_training_samples_sync(symbol: str, bar_tf: str, target_gain_
 
         osc_i = oscillator[i]
         sig_i = signal_line[i]
-        pred_i = predicted_next[i]
         cl_i = ha_closes[i]
         ema9_i = close_ema_9[i]
 
-        cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
+        cond_vol_bull = (osc_i > 0.0) and (osc_i > sig_i)
         cond_vol_cross = (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-        cond_ema9 = cl_i > ema9_i
-        fib_touch = (fib_target is not None) and (cl_i > fib_target)
+        cond_ema9_cross = (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
+        fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
         if mode_choice == "BREAKOUT":
-            is_sig = cond_vol_cross or (cond_vol_bull and cond_ema9)
+            is_sig = cond_vol_cross or (cond_vol_bull and cond_ema9_cross)
         elif mode_choice == "FIB":
             is_sig = cond_vol_bull and fib_touch
         else:
-            is_sig = cond_vol_bull and (cond_vol_cross or cond_ema9)
+            is_sig = cond_vol_bull and (cond_vol_cross or cond_ema9_cross)
 
         if not is_sig or cl_i <= 0:
             continue
@@ -1572,7 +1571,7 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
     coin_key = symbol.split("-")[0]
 
     try:
-        url = f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=120"
+        url = f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300"
         res = okx_public_request_sync(url)
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -1687,19 +1686,18 @@ def evaluate_pine_strategy_sync(symbol: str, bar_tf: str = "15m", bull_ok_overri
 
             osc_i = oscillator[i]
             sig_i = signal_line[i]
-            pred_i = predicted_next[i]
             cl_i = ha_closes[i]
             ema9_i = close_ema_9[i]
             ha_is_green = ha_closes[i] > ha_opens[i]
 
-            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i) and (pred_i > osc_i)
+            cond_volume_bullish = (osc_i > 0.0) and (osc_i > sig_i)
             cond_volume_crossover = (i > 0) and (oscillator[i - 1] <= signal_line[i - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
-            cond_ema9 = cl_i > ema9_i
-            fib_touch = (fib_target is not None) and (cl_i > fib_target)
+            cond_ema9_crossover = (i > 0) and (ha_closes[i - 1] <= close_ema_9[i - 1]) and (cl_i > ema9_i)
+            fib_touch = (fib_target is not None) and (ha_lows[i] <= fib_target)
 
-            breakout_trigger = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
+            breakout_trigger = cond_volume_crossover or (cond_volume_bullish and cond_ema9_crossover)
             fib_trigger_cond = cond_volume_bullish and fib_touch
-            all_green_condition = cond_volume_bullish and (cond_volume_crossover or cond_ema9)
+            all_green_condition = cond_volume_bullish and (cond_volume_crossover or cond_ema9_crossover)
 
             if mode_choice == "BREAKOUT":
                 base_trigger = breakout_trigger
@@ -3738,8 +3736,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         async function resetPineDefaults() {
             const defaults = {
-                mode_choice: "FIB",
-                require_green_ha_buy: false,
+                mode_choice: "ALL_GREEN",
+                require_green_ha_buy: true,
                 require_bull_tf_buy: false,
                 require_sell_before_rebuy: false,
                 strict_buy_filter: false,
