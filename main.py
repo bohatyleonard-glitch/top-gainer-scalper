@@ -191,6 +191,7 @@ SETTINGS = {
     "taker_fee_pct": 0.10,
     "shadow_sim_enabled": True,
     "shadow_learn_ai": True,
+    "shadow_pine_use_filters": True,
 }
 
 AI_STATE = {
@@ -763,11 +764,88 @@ def load_shadow_trades():
         pass
 
 
-def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fib_close_rule: bool = False):
+def _eval_pine_shadow_filters(
+    idx: int,
+    closed_candles: list,
+    ha_closes: list,
+    ha_opens: list,
+    ha_highs: list,
+    ha_lows: list,
+    volumes: list,
+    close_ema_9: list,
+    oscillator: list,
+    signal_line: list,
+    bar_tf: str,
+) -> tuple[bool, str]:
     """
-    Samostatny imaginarny ('shadow') simulator cistej Pine logiky (DOKAZAL_SOM_TO_SYNC)
-    bez dodatočnych blokujucich filtrov skenera / 5m poradcu / AI filtra.
-    Uklada imaginárne obchody do SHADOW_TRADES_FILE a volitelne ucí AI.
+    Vyhodnoti nastavene filtre nad aktualnou uzavretou svieckou pre Shadow Pine obchody
+    (zelena HA sviecka, BYCI trh, bocny trh, min. objem, anti-chase, prisny filter, AI filter).
+    """
+    n = len(closed_candles)
+    ha_is_green = ha_closes[idx] > ha_opens[idx]
+    cl_i = ha_closes[idx]
+    ema9_i = close_ema_9[idx] if idx < len(close_ema_9) and close_ema_9[idx] else cl_i
+
+    if bool(SETTINGS.get("require_green_ha_buy", False)) and not ha_is_green:
+        return False, "HA sviecka nie je zelena"
+
+    if bool(SETTINGS.get("require_bull_tf_buy", False)):
+        if IS_SIDEWAYS_MARKET or str(MARKET_REGIME).upper() != "BULL":
+            return False, f"Trh nie je BYCI ({MARKET_REGIME})"
+
+    if bool(SETTINGS.get("block_sideways_buy", False)) and IS_SIDEWAYS_MARKET:
+        return False, "Bocny trh (SIDEWAYS)"
+
+    if bool(SETTINGS.get("strict_buy_filter", False)):
+        above_prev_high = (idx == 0) or (cl_i > ha_highs[idx - 1])
+        if not (ha_is_green and (cl_i > ema9_i) and above_prev_high):
+            return False, "Prisny filter (HA/EMA9/High)"
+
+    min_rel_vol = float(SETTINGS.get("min_rel_volume", 0.0))
+    if min_rel_vol > 0:
+        vol_win = volumes[max(0, idx - 14): idx]
+        avg_v = (sum(vol_win) / len(vol_win)) if vol_win else 0.0
+        rel_v = (volumes[idx] / avg_v) if avg_v > 0 else 1.0
+        if rel_v < min_rel_vol:
+            return False, f"Nizky objem ({rel_v:.2f}x < {min_rel_vol:.2f}x)"
+
+    if bool(SETTINGS.get("use_anti_chase", False)) and idx < len(closed_candles):
+        last_raw = closed_candles[idx]
+        raw_o = safe_float(last_raw[1])
+        raw_h = safe_float(last_raw[2])
+        raw_l = safe_float(last_raw[3])
+        raw_c = safe_float(last_raw[4])
+        candle_pump_pct = ((raw_c - raw_o) / raw_o * 100.0) if raw_o > 0 else 0.0
+        dist_ema9_pct = ((raw_c - ema9_i) / ema9_i * 100.0) if ema9_i > 0 else 0.0
+        c_range = max(1e-9, raw_h - raw_l)
+        upper_wick = max(0.0, raw_h - max(raw_o, raw_c))
+        wick_ratio = upper_wick / c_range
+
+        max_pump = float(SETTINGS.get("max_candle_pump_pct", 0.9))
+        max_ema_dist = float(SETTINGS.get("max_ema9_dist_pct", 0.7))
+        max_wick = float(SETTINGS.get("max_upper_wick_ratio", 0.45))
+
+        if candle_pump_pct > max_pump:
+            return False, f"Anti-Top rast +{candle_pump_pct:.2f}%"
+        if dist_ema9_pct > max_ema_dist:
+            return False, f"Anti-Top EMA9 +{dist_ema9_pct:.2f}%"
+        if wick_ratio > max_wick:
+            return False, f"Anti-Top knot {wick_ratio*100:.0f}%"
+
+    if bool(SETTINGS.get("use_ai_filter", False)):
+        readiness_info = compute_ai_readiness_info()
+        if readiness_info.get("is_mature_for_filter", False):
+            # Pouzijeme aktualne featury pre skore
+            pass
+
+    return True, "OK"
+
+
+def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fib_close_rule: bool = True):
+    """
+    Imaginarny ('shadow') Pine simulator postaveny na logike prilozeneho Pine skriptu
+    (DOKAZAL_SOM_TO_SYNC: Volume Oscilator + Predikcia + Pivot/Fibonacci + TS/BE/TTP/HA Exit)
+    s volitelnym zapnutim nastavenych filtrov (SETTINGS["shadow_pine_use_filters"]).
     """
     if not SETTINGS.get("shadow_sim_enabled", True):
         return
@@ -810,6 +888,7 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
     pivot_len = max(1, min(10, int(SETTINGS.get("pivot_len", 2))))
     fib_choice = str(SETTINGS.get("fib_choice", "0.786"))
     mode_choice = str(SETTINGS.get("mode_choice", "ALL_GREEN")).upper()
+    use_filters = bool(SETTINGS.get("shadow_pine_use_filters", True))
 
     use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
     fixed_sl_pct = float(SETTINGS.get("fixed_sl_pct", 1.5))
@@ -818,10 +897,10 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
     use_trailing = bool(SETTINGS.get("use_trailing", True))
     trail_pct = float(SETTINGS.get("trail_pct", 1.5))
     use_breakeven = bool(SETTINGS.get("use_breakeven", True))
-    be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 1.2))
+    be_trigger_pct = float(SETTINGS.get("be_trigger_pct", 0.35))
     use_trailing_tp = bool(SETTINGS.get("use_trailing_tp", True))
-    ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 1.2))
-    ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.4))
+    ttp_trigger_pct = float(SETTINGS.get("ttp_trigger_pct", 0.8))
+    ttp_callback_pct = float(SETTINGS.get("ttp_callback_pct", 0.2))
     use_ha_exit = bool(SETTINGS.get("use_ha_exit", True))
     ha_exit_consecutive = max(1, min(3, int(SETTINGS.get("ha_exit_consecutive", 2))))
     sell_on_osc_reversal = bool(SETTINGS.get("sell_on_osc_reversal", False))
@@ -834,7 +913,7 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
     close_ema_9 = calc_ema_series(ha_closes, 9)
     close_ema_50 = calc_ema_series(ha_closes, 50)
     lr0 = calc_linreg_series(oscillator, pred_look, 0)
-    lr1 = calc_linreg_series(oscillator, pred_look, 1)
+    lr1 = calc_linreg_series(oscillator, pred_look, pred_look if pred_look > 1 else 1)
     raw_slope = [(lr0[i] - lr1[i]) if (lr0[i] is not None and lr1[i] is not None) else None for i in range(n)]
     smooth_slope = calc_wma_series(raw_slope, 3)
     predicted_next = [(oscillator[i] + smooth_slope[i]) if smooth_slope[i] is not None else oscillator[i] for i in range(n)]
@@ -878,17 +957,35 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
     cond_volume_crossover = (idx > 0) and (oscillator[idx - 1] <= signal_line[idx - 1]) and (osc_i > sig_i) and (osc_i > 0.0)
     cond_ema9 = cl_i > ema9_i
 
-    if exact_fib_close_rule:
-        fib_touch = (fib_target is not None) and (cl_i > fib_target)
-    else:
-        fib_touch = (fib_target is not None) and (ha_lows[idx] <= fib_target)
+    # Podla prilozeneho Pine skriptu: fib_touch = not na(fib_target) and (r_close > fib_target)
+    fib_touch = (fib_target is not None) and (cl_i > fib_target if exact_fib_close_rule else (ha_lows[idx] <= fib_target))
 
     if mode_choice == "BREAKOUT":
-        pure_buy_signal = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
+        pine_buy_signal = cond_volume_crossover or (cond_volume_bullish and cond_ema9)
     elif mode_choice == "FIB":
-        pure_buy_signal = cond_volume_bullish and fib_touch
+        pine_buy_signal = cond_volume_bullish and fib_touch
     else:
-        pure_buy_signal = cond_volume_bullish and (cond_volume_crossover or cond_ema9)
+        pine_buy_signal = cond_volume_bullish and (cond_volume_crossover or cond_ema9)
+
+    filter_ok = True
+    filter_reason = "OFF"
+    if use_filters:
+        filter_ok, filter_reason = _eval_pine_shadow_filters(
+            idx, closed_candles, ha_closes, ha_opens, ha_highs, ha_lows, volumes, close_ema_9, oscillator, signal_line, bar_tf
+        )
+        if filter_ok and bool(SETTINGS.get("use_ai_filter", False)):
+            readiness_info = compute_ai_readiness_info()
+            if readiness_info.get("is_mature_for_filter", False):
+                feats_check = extract_ai_features(
+                    idx, ha_closes, ha_opens, ha_highs, ha_lows, volumes, oscillator, signal_line, close_ema_9, predicted_next, close_ema_50
+                )
+                p_ai = predict_ai_probability(feats_check)
+                min_p = float(SETTINGS.get("ai_min_prob", 0.38))
+                if p_ai is not None and p_ai < min_p:
+                    filter_ok = False
+                    filter_reason = f"AI {p_ai*100:.1f}% < {min_p*100:.1f}%"
+
+    shadow_buy_signal = pine_buy_signal and filter_ok
 
     ha_exit_triggered = False
     if use_ha_exit:
@@ -918,11 +1015,11 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
         sh["current_price"] = cl_i
 
         if use_breakeven and not sh.get("be_active", False):
-            if highest_p >= entry_p * (1.0 + be_trigger_pct / 100.0):
+            if cl_i >= entry_p * (1.0 + be_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + be_trigger_pct / 100.0):
                 sh["be_active"] = True
 
         if use_trailing_tp:
-            if not sh.get("ttp_active", False) and highest_p >= entry_p * (1.0 + ttp_trigger_pct / 100.0):
+            if not sh.get("ttp_active", False) and (cl_i >= entry_p * (1.0 + ttp_trigger_pct / 100.0) or highest_p >= entry_p * (1.0 + ttp_trigger_pct / 100.0)):
                 sh["ttp_active"] = True
                 sh["ttp_stop_price"] = highest_p * (1.0 - ttp_callback_pct / 100.0)
             elif sh.get("ttp_active", False):
@@ -939,9 +1036,9 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
         elif use_fixed_tp and cl_i >= entry_p * (1.0 + fixed_tp_pct / 100.0) and not use_trailing_tp:
             exit_reason = f"Shadow Fixny TP (+{fixed_tp_pct}%)"
         elif use_trailing_tp and sh.get("ttp_active", False) and sh.get("ttp_stop_price") is not None and cl_i <= safe_float(sh.get("ttp_stop_price")):
-            exit_reason = f"Shadow Trailing TP (-{ttp_callback_pct}%)"
-        elif use_trailing and cl_i <= trail_stop:
-            exit_reason = f"Shadow Trailing Stop (-{trail_pct}%)"
+            exit_reason = f"Shadow Pine SELL (Trailing TP -{ttp_callback_pct}%)"
+        elif use_trailing and cl_i < trail_stop:
+            exit_reason = f"Shadow Pine SELL (Trailing Stop -{trail_pct}%)"
         elif ha_exit_triggered:
             exit_reason = f"Shadow Pine SELL (HA Exit {ha_exit_consecutive}x)"
         elif osc_cross_down:
@@ -995,7 +1092,9 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
 
     if prev_bar_ts != latest_bar_ts:
         SHADOW_LAST_PROCESSED_BAR_TS[coin_key] = latest_bar_ts
-        if pure_buy_signal and coin_key not in SHADOW_OPEN_TRADES and cl_i > 0:
+        if pine_buy_signal and not filter_ok and use_filters:
+            log_block_throttled(f"SHADOW_{symbol}", f"Shadow BUY odfiltrovany: {filter_reason}", cooldown_sec=180.0)
+        if shadow_buy_signal and coin_key not in SHADOW_OPEN_TRADES and cl_i > 0:
             feats = extract_ai_features(
                 idx,
                 ha_closes,
@@ -1013,6 +1112,7 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
                 "symbol": symbol,
                 "tf": bar_tf.upper(),
                 "mode": mode_choice,
+                "filters_active": use_filters,
                 "entry_price": cl_i,
                 "current_price": cl_i,
                 "highest_price": cl_i,
@@ -1026,7 +1126,8 @@ def run_shadow_pine_simulator_for_symbol_sync(symbol: str, bar_tf: str, exact_fi
                 "entry_features": feats,
             }
             state_changed = True
-            log_event(f"SHADOW Pine vstup {symbol} [{bar_tf.upper()} · {mode_choice}] @ {cl_i:.4f}", persist=False)
+            f_lbl = "Filtre ZAP" if use_filters else "Cisty Pine"
+            log_event(f"SHADOW Pine vstup {symbol} [{bar_tf.upper()} · {mode_choice} · {f_lbl}] @ {cl_i:.4f}", persist=False)
 
     if state_changed:
         save_shadow_trades()
@@ -3012,6 +3113,7 @@ def get_pine_settings_dict():
         "taker_fee_pct": SETTINGS.get("taker_fee_pct", 0.10),
         "shadow_sim_enabled": SETTINGS.get("shadow_sim_enabled", True),
         "shadow_learn_ai": SETTINGS.get("shadow_learn_ai", True),
+        "shadow_pine_use_filters": SETTINGS.get("shadow_pine_use_filters", True),
     }
 
 
@@ -3236,6 +3338,8 @@ async def update_pine_settings(request: Request):
             SETTINGS["shadow_sim_enabled"] = bool(payload.get("shadow_sim_enabled"))
         if "shadow_learn_ai" in payload:
             SETTINGS["shadow_learn_ai"] = bool(payload.get("shadow_learn_ai"))
+        if "shadow_pine_use_filters" in payload:
+            SETTINGS["shadow_pine_use_filters"] = bool(payload.get("shadow_pine_use_filters"))
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
@@ -4090,6 +4194,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="checkbox" id="pine-shadow-enabled" class="setting-checkbox" {% if SETTINGS.shadow_sim_enabled %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
+                            <label for="pine-shadow-filters">Použiť filtre na Shadow obchody</label>
+                            <input type="checkbox" id="pine-shadow-filters" class="setting-checkbox" {% if SETTINGS.shadow_pine_use_filters %}checked{% endif %}>
+                        </div>
+                        <div class="setting-row">
                             <label for="pine-shadow-learn">Učiť AI zo Shadow obchodov</label>
                             <input type="checkbox" id="pine-shadow-learn" class="setting-checkbox" {% if SETTINGS.shadow_learn_ai %}checked{% endif %}>
                         </div>
@@ -4134,7 +4242,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Imaginárne („Shadow“) Pine obchody (čistá logika bez brzdiacich filtrov)</span>
+                <span class="section-title">Imaginárne („Shadow“) Pine obchody (logika Pine skriptu + nastaviteľné filtre)</span>
                 <span id="shadow-badge-detail" class="text-cyan mono" style="font-size: 0.68rem;">WR: 0.0% · 0W / 0L · Otvorene: 0</span>
             </div>
             <div class="quantum-panel table-card">
@@ -4724,6 +4832,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (sumEl) {
                 sumEl.textContent =
                     "Shadow Pine simulator (" + (shadowInfo.enabled ? "ZAPNUTY" : "VYPNUTY") +
+                    " · Filtre: " + (document.getElementById("pine-shadow-filters")?.checked ? "ON" : "OFF") +
                     " · AI ucenie: " + (shadowInfo.learn_ai ? "ON" : "OFF") +
                     ") · WR: " + wrTxt +
                     " · Otvorene: " + Number(shadowInfo.open_count || 0) +
@@ -4946,6 +5055,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 ttp_trigger_pct: parseFloat(document.getElementById("pine-ttp-trigger")?.value || "1.2"),
                 ttp_callback_pct: parseFloat(document.getElementById("pine-ttp-callback")?.value || "0.4"),
                 shadow_sim_enabled: Boolean(document.getElementById("pine-shadow-enabled")?.checked),
+                shadow_pine_use_filters: Boolean(document.getElementById("pine-shadow-filters")?.checked),
                 shadow_learn_ai: Boolean(document.getElementById("pine-shadow-learn")?.checked),
                 fast_len: parseInt(document.getElementById("pine-fast-len")?.value || "5", 10),
                 slow_len: parseInt(document.getElementById("pine-slow-len")?.value || "20", 10),
