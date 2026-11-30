@@ -18,16 +18,50 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from jinja2 import Template
 import uvicorn
 
-# --- OKX KLUCE & BEZPECNOST (NACITAVAJU SA Z ENV PREMENNYCH) ---
 
-OKX_API_KEY = os.getenv("OKX_API_KEY", "").strip()
-OKX_SECRET = os.getenv("OKX_SECRET", "").strip()
-OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "").strip()
+def _load_local_env_file(env_path: str = ".env"):
+    """Nacita premenne z lokalneho .env suboru, ak existuje (bez prepisania systemovych ENV)."""
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_local_env_file()
+
+# --- OKX KLUCE & BEZPECNOST (VYPLN V ENV PREMENNYCH ALEBO V .env SUBORE) ---
+# Priklad .env suboru v rovnakom priecinku ako tento skript:
+#   OKX_API_KEY=sem_vloz_okx_api_key
+#   OKX_SECRET=sem_vloz_okx_secret_key
+#   OKX_PASSPHRASE=sem_vloz_okx_passphrase
+#   OKX_SIMULATED=1
+#   TELEGRAM_BOT_TOKEN=sem_vloz_telegram_bot_token
+#   TELEGRAM_CHAT_ID=sem_vloz_telegram_chat_id
+
+# --- OKX KLUCE & BEZPECNOST ---
+
+OKX_API_KEY = os.getenv("OKX_API_KEY", "54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb").strip()
+OKX_SECRET = os.getenv("OKX_SECRET", "FBD5C8332D88E3ED5662470CA9C3E813").strip()
+OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "Novyzeland111/").strip()
+
+_DEFAULT_TG_TOKEN = "8870933918:AAEil9AyvlDninZkml_2SmfU695hwCZYJXQ"
+_DEFAULT_TG_CHAT_ID = "9130979784"
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
 
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", _DEFAULT_TG_TOKEN).strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", _DEFAULT_TG_CHAT_ID).strip()
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
 # Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA
@@ -76,8 +110,8 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
-CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Cisty start bota (Bjorgum SAR Long-Only · Cyklus BUY -> SELL -> BUY)..."
+CURRENT_TIMEFRAME = "20M"
+CURRENT_STAGE = "STAV: Cisty start bota (20M · Bjorgum SAR Long-Only · TP 0.9% + TTP)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 LAST_SIDEWAYS_ALERT_TS = 0.0
@@ -99,7 +133,6 @@ TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCL
 
 ACTIVE_TRADES: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
-# Stavy cyklu per coin: "READY_BUY" (moze nakupit na novom SAR Buy) | "IN_POSITION" (drzi poziciu, caka na SELL) | "AWAITING_NEW_BUY" (predane cez SELL, caka na novy SAR Buy)
 COIN_CYCLE_STATE: dict[str, str] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
@@ -114,12 +147,8 @@ SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
-SETTINGS = {
-    "max_parallel": 4,
-    "max_budget_cap": 1000.0,
-    "compounding_enabled": False,
-    "use_btc_filter": False,
-    "reentry_cooldown_sec": 30,
+# Predvoleny profil specialne vyladeny pre 20M TF (0.9% TP + TTP + BE + Fixny SL)
+TF_20M_PRESET = {
     "sar_start": 0.043,
     "sar_inc": 0.043,
     "sar_max": 0.340,
@@ -127,17 +156,34 @@ SETTINGS = {
     "strict_buy_sell_cycle": True,
     "use_atr_risk": False,
     "atr_len": 14,
-    "atr_sl_mult": 1.5,
-    "tp_pct": 1.0,
-    "use_fixed_sl": False,
-    "fixed_sl_pct": 1.5,
+    "atr_sl_mult": 1.3,
+    "tp_pct": 0.9,
+    "use_ttp": True,
+    "ttp_trail_pct": 0.25,
+    "use_fixed_sl": True,
+    "fixed_sl_pct": 1.2,
     "use_trailing": False,
     "trail_pct": 1.5,
-    "use_breakeven": False,
-    "be_trigger_pct": 1.2,
+    "use_breakeven": True,
+    "be_trigger_pct": 0.50,
     "simulate_fees": True,
     "taker_fee_pct": 0.05,
 }
+
+SETTINGS = {
+    "max_parallel": 4,
+    "max_budget_cap": 1000.0,
+    "compounding_enabled": False,
+    "use_btc_filter": False,
+    "reentry_cooldown_sec": 30,
+    **TF_20M_PRESET,
+}
+
+
+def apply_20m_preset_settings():
+    """Aplikuje predvolene hodnoty pre 20M TF (0.9% TP aktivacia + TTP + BE + Fixny SL)."""
+    for k, v in TF_20M_PRESET.items():
+        SETTINGS[k] = v
 
 
 def safe_float(val, default: float = 0.0) -> float:
@@ -216,6 +262,7 @@ def save_persistent_data():
         _prune_old_logs()
         _sync_cycle_states_with_trades()
         payload = {
+            "timeframe": CURRENT_TIMEFRAME,
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
             "cycle_states": COIN_CYCLE_STATE,
@@ -233,22 +280,28 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, COIN_CYCLE_STATE, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global CURRENT_TIMEFRAME, SETTINGS, ACTIVE_TRADES, COIN_CYCLE_STATE, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
+            CURRENT_TIMEFRAME = "20M"
+            apply_20m_preset_settings()
             return
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             payload = json.load(f)
         if not isinstance(payload, dict):
             return
+        saved_tf = str(payload.get("timeframe", "20M")).upper().strip()
+        if saved_tf.lower() in ALLOWED_TIMEFRAMES:
+            CURRENT_TIMEFRAME = saved_tf
         saved_settings = payload.get("settings")
         if isinstance(saved_settings, dict):
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
-            # Spetna kompatibilita ak bol v ulozenych nastaveniach stary kluc atr_tp_mult bez tp_pct
             if "tp_pct" not in saved_settings and "atr_tp_mult" in saved_settings:
-                SETTINGS["tp_pct"] = safe_float(saved_settings.get("atr_tp_mult"), 1.0)
+                SETTINGS["tp_pct"] = safe_float(saved_settings.get("atr_tp_mult"), 0.9)
+        if CURRENT_TIMEFRAME == "20M":
+            apply_20m_preset_settings()
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -354,10 +407,6 @@ def calc_parabolic_sar_series(
     inc: float = 0.043,
     max_af: float = 0.340,
 ) -> tuple[list[float], list[bool]]:
-    """
-    Vypocita seriu Parabolic SAR a priznak sar_is_bull (close >= sar).
-    Analogia k Pine ta.sar(start, inc, maxSar) a sarIsBull = close >= sar.
-    """
     n = len(closes)
     if n == 0:
         return [], []
@@ -377,7 +426,6 @@ def calc_parabolic_sar_series(
         prev_sar = sar_list[-1]
         h_i = highs[i]
         l_i = lows[i]
-        c_i = closes[i]
 
         if is_long:
             next_sar = prev_sar + af * (ep - prev_sar)
@@ -387,7 +435,6 @@ def calc_parabolic_sar_series(
                 next_sar = min(next_sar, lows[i - 2])
 
             if l_i < next_sar:
-                # Obrat na medvedi smer
                 is_long = False
                 next_sar = max(ep, h_i)
                 ep = l_i
@@ -404,7 +451,6 @@ def calc_parabolic_sar_series(
                 next_sar = max(next_sar, highs[i - 2])
 
             if h_i > next_sar:
-                # Obrat na byci smer
                 is_long = True
                 next_sar = min(ep, l_i)
                 ep = h_i
@@ -609,7 +655,7 @@ def _okx_single_base_request_sync(base_url: str, method: str, request_path: str,
 def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     global _LAST_503_FALLBACK_LOG_TS
     if not OKX_API_KEY or not OKX_SECRET or not OKX_PASSPHRASE:
-        return {"code": "-1", "msg": "Chybaju OKX API kluce", "data": []}
+        return {"code": "-1", "msg": "Chybaju OKX API kluce (nastav OKX_API_KEY, OKX_SECRET, OKX_PASSPHRASE v ENV alebo .env)", "data": []}
 
     primary_base = OKX_DEMO_BASE_URL or "https://eea.okx.com"
     fallback_bases = [b for b in ["https://www.okx.com", "https://eea.okx.com"] if b.rstrip("/") != primary_base.rstrip("/")]
@@ -839,7 +885,7 @@ def update_shadow_trades_from_scanner():
                 }
 
 
-def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
+def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
     global TOP_GAINER_SCANNER_CACHE, TOP_GAINER_PICK, LAST_TOP_GAINER_SCAN_STR
     try:
         t_res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
@@ -975,7 +1021,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
         return TOP_GAINER_PICK
 
 
-async def scan_top_gainers_ai(bar_tf: str = "15m") -> dict:
+async def scan_top_gainers_ai(bar_tf: str = "20m") -> dict:
     return await asyncio.to_thread(scan_top_gainers_ai_sync, bar_tf)
 
 
@@ -998,7 +1044,7 @@ def calculate_stats() -> dict:
     }
 
 
-def get_market_regime_and_sideways_sync(bar_tf: str = "15m") -> tuple[str, bool]:
+def get_market_regime_and_sideways_sync(bar_tf: str = "20m") -> tuple[str, bool]:
     try:
         tf_clean = str(bar_tf).lower().strip()
         res = okx_public_request_sync(f"/api/v5/market/candles?instId=BTC-USDC&bar={tf_clean}&limit=60")
@@ -1032,7 +1078,7 @@ def get_market_regime_and_sideways_sync(bar_tf: str = "15m") -> tuple[str, bool]
         return "BULL", False
 
 
-async def get_market_regime_and_sideways(bar_tf: str = "15m") -> tuple[str, bool]:
+async def get_market_regime_and_sideways(bar_tf: str = "20m") -> tuple[str, bool]:
     return await asyncio.to_thread(get_market_regime_and_sideways_sync, bar_tf)
 
 
@@ -1040,7 +1086,7 @@ def check_btc_health_sync() -> bool:
     if not SETTINGS.get("use_btc_filter", False):
         return True
     try:
-        res = okx_public_request_sync("/api/v5/market/candles?instId=BTC-USDC&bar=15m&limit=40")
+        res = okx_public_request_sync("/api/v5/market/candles?instId=BTC-USDC&bar=20m&limit=40")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 20:
             return True
         closes = [safe_float(c[4]) for c in reversed(res["data"]) if safe_float(c[4]) > 0]
@@ -1084,14 +1130,7 @@ async def update_top_liquid_symbols():
     await asyncio.to_thread(update_top_liquid_symbols_sync)
 
 
-def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
-    """
-    Cista Long-Only logika podla Bjorgum SAR (Blue=Buy, Red=Sell)
-    s prisnym cyklom BUY -> SELL -> BUY na kazdy par:
-    - Ak par uz je v ACTIVE_TRADES (IN_POSITION), dalsi BUY sa neotvara.
-    - Ak bol par predany cez SELL (AWAITING_NEW_BUY), dalsi BUY je povoleny
-      az po tom, co prebehne novy signal obratu SAR na modry (sarTurnBull).
-    """
+def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_active: bool = False) -> dict:
     global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
     coin_key = symbol.split("-")[0].upper()
 
@@ -1135,8 +1174,8 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_
         sar_is_bull = bull_series[idx]
         prev_sar_is_bull = bull_series[idx - 1] if idx >= 1 else sar_is_bull
 
-        sar_turn_bull = sar_is_bull and (not prev_sar_is_bull)      # Cerveny SAR -> Modry SAR (BUY)
-        sar_turn_bear = (not sar_is_bull) and prev_sar_is_bull      # Modry SAR -> Cerveny SAR (SELL)
+        sar_turn_bull = sar_is_bull and (not prev_sar_is_bull)
+        sar_turn_bear = (not sar_is_bull) and prev_sar_is_bull
 
         is_in_trade = coin_key in ACTIVE_TRADES
         strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
@@ -1149,8 +1188,6 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_
             cyc_state = "AWAITING_NEW_BUY"
             COIN_CYCLE_STATE[coin_key] = "AWAITING_NEW_BUY"
 
-        # Ak bol par po predaji v stave AWAITING_NEW_BUY a pride novy obrat na modry SAR,
-        # odblokuje sa dalsi nakupny cyklus (BUY -> SELL -> BUY).
         if cyc_state == "AWAITING_NEW_BUY" and sar_turn_bull:
             cyc_state = "READY_BUY"
             COIN_CYCLE_STATE[coin_key] = "READY_BUY"
@@ -1213,7 +1250,7 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_
         return {"buy": False, "sell": False, "sell_reason": "", "sar_val": 0.0, "atr_val": 0.0, "block_reason": ""}
 
 
-async def evaluate_sar_long_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
+async def evaluate_sar_long_strategy(symbol: str, bar_tf: str = "20m", exit_only_for_active: bool = False) -> dict:
     return await asyncio.to_thread(evaluate_sar_long_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
@@ -1226,7 +1263,6 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
         now_ts = time.time()
         max_allowed = int(SETTINGS.get("max_parallel", 1))
 
-        # Nikdy neotvarat dalsi obchod na tom istom pare, ak uz je nakupeny
         if coin_name in ACTIVE_TRADES or COIN_CYCLE_STATE.get(coin_name) == "IN_POSITION":
             return
         if len(ACTIVE_TRADES) >= max_allowed:
@@ -1283,15 +1319,17 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
-        use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
-        fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
+        use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
+        fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.2)
         fixed_sl_price = (current_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
 
         use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
-        atr_sl_mult = safe_float(SETTINGS.get("atr_sl_mult"), 1.5)
-        tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.0)
+        use_ttp = bool(SETTINGS.get("use_ttp", True))
+        ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.25)
+        atr_sl_mult = safe_float(SETTINGS.get("atr_sl_mult"), 1.3)
+        tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 0.9)
         atr_sl_price = (current_price - atr_val * atr_sl_mult) if (use_atr_risk and atr_val > 0) else None
-        tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (use_atr_risk and tp_pct_val > 0) else None
+        tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (tp_pct_val > 0) else None
 
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
@@ -1303,6 +1341,10 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
             "atr_sl_price": atr_sl_price,
             "tp_pct": tp_pct_val,
             "tp_price": tp_price,
+            "ttp_enabled": use_ttp,
+            "ttp_trail_pct": ttp_trail_pct,
+            "ttp_active": False,
+            "ttp_stop_price": None,
             "be_active": False,
             "trail_stop_price": None,
             "amount": coin_amount,
@@ -1324,7 +1366,12 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
         save_persistent_data()
 
         sl_part = f" | ATR SL: {atr_sl_price:.4f}" if atr_sl_price else ""
-        tp_part = f" | TP (+{tp_pct_val}%): {tp_price:.4f}" if tp_price else ""
+        if use_ttp and tp_pct_val > 0 and tp_price:
+            tp_part = f" | TTP aktivacia @{tp_pct_val}% ({tp_price:.4f}) / odstup {ttp_trail_pct}%"
+        elif use_atr_risk and tp_price:
+            tp_part = f" | TP (+{tp_pct_val}%): {tp_price:.4f}"
+        else:
+            tp_part = ""
         fixed_sl_info = f" | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
             f"NAKUP [SAR Modry Long · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
@@ -1337,7 +1384,7 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
             + (f"\n<b>ATR SL:</b> {atr_sl_price:.4f}" if atr_sl_price else "")
-            + (f"\n<b>TP (+{tp_pct_val}%):</b> {tp_price:.4f}" if tp_price else "")
+            + (f"\n<b>TTP aktivacia (+{tp_pct_val}%):</b> {tp_price:.4f} (odstup {ttp_trail_pct}%)" if (use_ttp and tp_price) else (f"\n<b>TP (+{tp_pct_val}%):</b> {tp_price:.4f}" if (use_atr_risk and tp_price) else ""))
             + (f"\n<b>Fixny SL:</b> -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else "")
         )
 
@@ -1454,7 +1501,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR Long-Only · Cyklus BUY->SELL->BUY · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR Long-Only · TP {SETTINGS.get('tp_pct', 0.9)}% + TTP · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1462,12 +1509,14 @@ async def positions_exit_monitor_loop():
 
         try:
             tf_str = CURRENT_TIMEFRAME.lower()
-            use_be = bool(SETTINGS.get("use_breakeven", False))
-            be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 1.2)
+            use_be = bool(SETTINGS.get("use_breakeven", True))
+            be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.50)
             use_ts = bool(SETTINGS.get("use_trailing", False))
             ts_pct = safe_float(SETTINGS.get("trail_pct"), 1.5)
             use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
-            tp_pct_now = safe_float(SETTINGS.get("tp_pct"), 1.0)
+            tp_pct_now = safe_float(SETTINGS.get("tp_pct"), 0.9)
+            use_ttp_now = bool(SETTINGS.get("use_ttp", True))
+            ttp_trail_pct_now = max(0.01, safe_float(SETTINGS.get("ttp_trail_pct"), 0.25))
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -1501,21 +1550,47 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_usdc"] = pnl_usdc
 
                 atr_sl_p = safe_float(trade.get("atr_sl_price"), 0.0)
-                tp_p = safe_float(trade.get("tp_price"), 0.0)
-                if use_atr_risk and tp_pct_now > 0 and entry_p > 0:
-                    tp_p = entry_p * (1.0 + (tp_pct_now / 100.0))
-                    trade["tp_pct"] = tp_pct_now
-                    trade["tp_price"] = tp_p
+                tp_p = entry_p * (1.0 + (tp_pct_now / 100.0)) if (tp_pct_now > 0 and entry_p > 0) else 0.0
+                trade["tp_pct"] = tp_pct_now
+                trade["tp_price"] = tp_p if tp_p > 0 else None
+                trade["ttp_enabled"] = use_ttp_now
+                trade["ttp_trail_pct"] = ttp_trail_pct_now
+
+                # Automaticka aktivacia Trailing Take Profit (TTP) po dosiahnuti TP (%)
+                if use_ttp_now and tp_p > 0:
+                    if not trade.get("ttp_active", False) and highest_p >= tp_p:
+                        trade["ttp_active"] = True
+                        log_event(
+                            f"TTP aktivovany pre {symbol} po dosiahnuti TP +{tp_pct_now:.2f}% ({tp_p:.4f}) | Max: {highest_p:.4f} | Odstup: {ttp_trail_pct_now:.2f}%",
+                            persist=True,
+                        )
+                    if trade.get("ttp_active", False):
+                        raw_ttp_stop = highest_p * (1.0 - (ttp_trail_pct_now / 100.0))
+                        ttp_stop_p = max(raw_ttp_stop, tp_p)
+                        trade["ttp_stop_price"] = ttp_stop_p
+                        if current_price <= ttp_stop_p:
+                            peak_gain_pct = ((highest_p - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+                            await close_trade_position(
+                                coin,
+                                f"TTP uzamknuty zisk (odstup {ttp_trail_pct_now:.2f}% z maxima +{peak_gain_pct:.2f}%)",
+                            )
+                            continue
+                    else:
+                        trade["ttp_stop_price"] = None
+                else:
+                    trade["ttp_active"] = False
+                    trade["ttp_stop_price"] = None
 
                 if use_atr_risk and atr_sl_p > 0 and current_price <= atr_sl_p:
                     await close_trade_position(coin, f"ATR Stop-Loss ({atr_sl_p:.4f})")
                     continue
-                if use_atr_risk and tp_p > 0 and current_price >= tp_p:
+
+                if (not use_ttp_now) and use_atr_risk and tp_p > 0 and current_price >= tp_p:
                     await close_trade_position(coin, f"TP +{tp_pct_now:.2f}% ({tp_p:.4f})")
                     continue
 
-                use_fixed_sl_now = bool(SETTINGS.get("use_fixed_sl", False))
-                fixed_sl_pct_now = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
+                use_fixed_sl_now = bool(SETTINGS.get("use_fixed_sl", True))
+                fixed_sl_pct_now = safe_float(SETTINGS.get("fixed_sl_pct"), 1.2)
                 fixed_sl_price_now = entry_p * (1.0 - (fixed_sl_pct_now / 100.0))
                 trade["use_fixed_sl"] = use_fixed_sl_now
                 trade["fixed_sl_pct"] = fixed_sl_pct_now
@@ -1562,7 +1637,7 @@ async def positions_exit_monitor_loop():
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME
     await asyncio.sleep(3)
-    log_event(f"Autonomny SAR skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Long-Only · Cyklus BUY->SELL->BUY).")
+    log_event(f"Autonomny SAR skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (TF: {CURRENT_TIMEFRAME} · TP {SETTINGS.get('tp_pct', 0.9)}% + TTP).")
     while True:
         try:
             _prune_old_logs()
@@ -1639,13 +1714,13 @@ async def lifespan(app: FastAPI):
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum SAR Long-Only · BUY->SELL->BUY) spusteny | Stav: {STATE_FILE}",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · TP {SETTINGS.get('tp_pct', 0.9)}% + TTP) spusteny | Stav: {STATE_FILE}",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · Bjorgum SAR Long-Only · BUY->SELL->BUY) pripraveny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · TP {SETTINGS.get('tp_pct', 0.9)}% + TTP) pripraveny!")
     try:
         yield
     finally:
@@ -1741,11 +1816,25 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
+        preset_applied = False
+        if CURRENT_TIMEFRAME == "20M":
+            apply_20m_preset_settings()
+            preset_applied = True
         regime_now, sideways_now = await get_market_regime_and_sideways(tf_lower)
         MARKET_REGIME = regime_now
         IS_SIDEWAYS_MARKET = sideways_now
-        log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
-        return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME, "market_regime": regime_now})
+        save_persistent_data()
+        if preset_applied:
+            log_event("Casovy ramec (TF) zmeneny na 20M -> aktivovany predvoleny 20M profil (TP 0.9% + TTP 0.25% + BE 0.50% + SL 1.2%).", persist=True)
+        else:
+            log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
+        return JSONResponse({
+            "status": "success",
+            "tf": CURRENT_TIMEFRAME,
+            "market_regime": regime_now,
+            "preset_applied": preset_applied,
+            "settings": get_strategy_settings_dict(),
+        })
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
 
 
@@ -1832,8 +1921,11 @@ async def update_strategy_settings(request: Request):
         SETTINGS["use_atr_risk"] = bool(p.get("use_atr_risk", SETTINGS["use_atr_risk"]))
         SETTINGS["atr_len"] = max(1, min(100, int(p.get("atr_len", SETTINGS["atr_len"]))))
         SETTINGS["atr_sl_mult"] = max(0.1, min(20.0, float(p.get("atr_sl_mult", SETTINGS["atr_sl_mult"]))))
-        raw_tp = p.get("tp_pct", p.get("atr_tp_mult", SETTINGS.get("tp_pct", 1.0)))
+        raw_tp = p.get("tp_pct", p.get("atr_tp_mult", SETTINGS.get("tp_pct", 0.9)))
         SETTINGS["tp_pct"] = max(0.05, min(500.0, float(raw_tp)))
+
+        SETTINGS["use_ttp"] = bool(p.get("use_ttp", SETTINGS.get("use_ttp", True)))
+        SETTINGS["ttp_trail_pct"] = max(0.01, min(50.0, float(p.get("ttp_trail_pct", SETTINGS.get("ttp_trail_pct", 0.25)))))
 
         SETTINGS["use_fixed_sl"] = bool(p.get("use_fixed_sl", SETTINGS["use_fixed_sl"]))
         SETTINGS["fixed_sl_pct"] = max(0.1, min(50.0, float(p.get("fixed_sl_pct", SETTINGS["fixed_sl_pct"]))))
@@ -1894,11 +1986,13 @@ async def manual_buy(coin: str):
             coin_amount = float(formatted_sz)
             actual_spent_usdc = coin_amount * current_price
             entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
-            use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
-            fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
+            use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
+            fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.2)
             fixed_sl_price = (current_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
-            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.0)
-            tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (SETTINGS.get("use_atr_risk", False) and tp_pct_val > 0) else None
+            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 0.9)
+            use_ttp = bool(SETTINGS.get("use_ttp", True))
+            ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.25)
+            tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (tp_pct_val > 0) else None
 
             ACTIVE_TRADES[coin_upper] = {
                 "entry_price": current_price,
@@ -1910,6 +2004,10 @@ async def manual_buy(coin: str):
                 "atr_sl_price": None,
                 "tp_pct": tp_pct_val,
                 "tp_price": tp_price,
+                "ttp_enabled": use_ttp,
+                "ttp_trail_pct": ttp_trail_pct,
+                "ttp_active": False,
+                "ttp_stop_price": None,
                 "be_active": False,
                 "trail_stop_price": None,
                 "amount": coin_amount,
@@ -2097,6 +2195,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf('5m')">5M</button>
                     <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf('8m')">8M</button>
                     <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf('15m')">15M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="20M" onclick="setTf('20m')">20M</button>
                     <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf('30m')">30M</button>
                     <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf('1h')">1H</button>
                     <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf('4h')">4H</button>
@@ -2148,11 +2247,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="setting-row"><label for="s-use-atr">Pouzit fixny ATR SL / TP</label><input type="checkbox" id="s-use-atr" class="setting-checkbox" {% if SETTINGS.use_atr_risk %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-atr-len">ATR dlzka</label><input type="number" id="s-atr-len" class="setting-input" value="{{ SETTINGS.atr_len }}"></div>
                         <div class="setting-row"><label for="s-atr-sl">SL nasobok ATR</label><input type="number" id="s-atr-sl" class="setting-input" step="0.1" value="{{ SETTINGS.atr_sl_mult }}"></div>
-                        <div class="setting-row"><label for="s-tp-pct">TP (%)</label><input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.tp_pct }}"></div>
+                        <div class="setting-row"><label for="s-tp-pct">TP (% / TTP aktivacia)</label><input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.tp_pct }}"></div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">3. Ochrany &amp; Poplatky</div>
+                        <div class="settings-group-title">3. Ochrany, TTP &amp; Poplatky</div>
+                        <div class="setting-row"><label for="s-use-ttp">TTP zapnuty (po TP %)</label><input type="checkbox" id="s-use-ttp" class="setting-checkbox" {% if SETTINGS.use_ttp %}checked{% endif %}></div>
+                        <div class="setting-row"><label for="s-ttp-trail">TTP odstup od maxima (%)</label><input type="number" id="s-ttp-trail" class="setting-input" step="0.05" value="{{ SETTINGS.ttp_trail_pct }}"></div>
                         <div class="setting-row"><label for="s-use-sl">Fixny SL zapnuty</label><input type="checkbox" id="s-use-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-sl-pct">Fixny SL (%)</label><input type="number" id="s-sl-pct" class="setting-input" step="0.1" value="{{ SETTINGS.fixed_sl_pct }}"></div>
                         <div class="setting-row"><label for="s-use-ts">Trailing Stop zapnuty</label><input type="checkbox" id="s-use-ts" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}></div>
@@ -2164,7 +2265,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     </div>
                 </div>
                 <div class="settings-footer">
-                    <span id="settings-status" class="text-green mono">Pripravene.</span>
+                    <span id="settings-status" class="text-green mono">Predvoleny 20M profil (TP 0.9% + TTP 0.25% + BE 0.50% + SL 1.2%).</span>
                     <button class="btn btn-on" onclick="saveStrategySettings()">ULOZIT NASTAVENIA</button>
                 </div>
             </div>
@@ -2230,6 +2331,32 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 .replace(/'/g, "&#39;");
         }
 
+        function applySettingsToForm(s) {
+            if (!s || typeof s !== "object") return;
+            if (s.sar_start !== undefined) document.getElementById("s-sar-start").value = s.sar_start;
+            if (s.sar_inc !== undefined) document.getElementById("s-sar-inc").value = s.sar_inc;
+            if (s.sar_max !== undefined) document.getElementById("s-sar-max").value = s.sar_max;
+            if (s.only_confirmed !== undefined) document.getElementById("s-only-confirmed").checked = Boolean(s.only_confirmed);
+            if (s.strict_buy_sell_cycle !== undefined) document.getElementById("s-strict-cycle").checked = Boolean(s.strict_buy_sell_cycle);
+            if (s.use_atr_risk !== undefined) document.getElementById("s-use-atr").checked = Boolean(s.use_atr_risk);
+            if (s.atr_len !== undefined) document.getElementById("s-atr-len").value = s.atr_len;
+            if (s.atr_sl_mult !== undefined) document.getElementById("s-atr-sl").value = s.atr_sl_mult;
+            if (s.tp_pct !== undefined) document.getElementById("s-tp-pct").value = s.tp_pct;
+            if (s.use_ttp !== undefined) document.getElementById("s-use-ttp").checked = Boolean(s.use_ttp);
+            if (s.ttp_trail_pct !== undefined) document.getElementById("s-ttp-trail").value = s.ttp_trail_pct;
+            if (s.use_fixed_sl !== undefined) document.getElementById("s-use-sl").checked = Boolean(s.use_fixed_sl);
+            if (s.fixed_sl_pct !== undefined) document.getElementById("s-sl-pct").value = s.fixed_sl_pct;
+            if (s.use_trailing !== undefined) document.getElementById("s-use-ts").checked = Boolean(s.use_trailing);
+            if (s.trail_pct !== undefined) document.getElementById("s-ts-pct").value = s.trail_pct;
+            if (s.use_breakeven !== undefined) document.getElementById("s-use-be").checked = Boolean(s.use_breakeven);
+            if (s.be_trigger_pct !== undefined) document.getElementById("s-be-trig").value = s.be_trigger_pct;
+            if (s.simulate_fees !== undefined) document.getElementById("s-sim-fees").checked = Boolean(s.simulate_fees);
+            if (s.taker_fee_pct !== undefined) document.getElementById("s-fee-pct").value = s.taker_fee_pct;
+            if (s.sar_start !== undefined && s.sar_inc !== undefined && s.sar_max !== undefined) {
+                document.getElementById("header-sar").textContent = s.sar_start + " / " + s.sar_inc + " / " + s.sar_max;
+            }
+        }
+
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
                 const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
@@ -2246,7 +2373,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (bVal === parseInt(activeBudgetUi || 0, 10)) btn.classList.add("btn-active-pill");
                 else btn.classList.remove("btn-active-pill");
             });
-            document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
+            document.getElementById("header-tf").textContent = String(activeTfUi || "20M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
         }
 
@@ -2256,7 +2383,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             el.className = "toast";
             el.textContent = msg;
             c.appendChild(el);
-            setTimeout(() => el.remove(), 3000);
+            setTimeout(() => el.remove(), 3500);
         }
         async function postApi(url) {
             const r = await fetch(url, { method: "POST" });
@@ -2269,7 +2396,18 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             activeTfUi = String(tf).toUpperCase();
             syncControlHighlights();
             const js = await postApi("/api/set-tf/" + tf);
-            if (js.status === "success") { activeTfUi = String(js.tf || tf).toUpperCase(); syncControlHighlights(); showToast("TF: " + activeTfUi); refreshStatus(); }
+            if (js.status === "success") {
+                activeTfUi = String(js.tf || tf).toUpperCase();
+                syncControlHighlights();
+                if (js.preset_applied && js.settings) {
+                    applySettingsToForm(js.settings);
+                    document.getElementById("settings-status").textContent = "Aktivovany 20M profil: TP 0.9% + TTP 0.25% + BE 0.50% + SL 1.2%";
+                    showToast("TF: 20M (TP 0.9% + TTP aktivovane)");
+                } else {
+                    showToast("TF: " + activeTfUi);
+                }
+                refreshStatus();
+            }
         }
         async function setParallel(n) {
             activeParallelUi = parseInt(n, 10);
@@ -2313,6 +2451,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 atr_len: parseInt(document.getElementById("s-atr-len").value, 10),
                 atr_sl_mult: parseFloat(document.getElementById("s-atr-sl").value),
                 tp_pct: parseFloat(document.getElementById("s-tp-pct").value),
+                use_ttp: document.getElementById("s-use-ttp").checked,
+                ttp_trail_pct: parseFloat(document.getElementById("s-ttp-trail").value),
                 use_fixed_sl: document.getElementById("s-use-sl").checked,
                 fixed_sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
                 use_trailing: document.getElementById("s-use-ts").checked,
@@ -2372,7 +2512,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const p = Number(t.live_pnl_pct || 0);
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        const stTxt = (t.be_active ? "BE AKTIVNE" : "CAKA NA SAR SELL");
+                        let stTxt = "CAKA NA SAR SELL";
+                        if (t.ttp_active && t.ttp_stop_price) {
+                            stTxt = "TTP AKTIVNE (stop " + Number(t.ttp_stop_price).toFixed(4) + ")";
+                        } else if (t.ttp_enabled && t.tp_price) {
+                            stTxt = "TTP CAKA NA TP (" + Number(t.tp_price).toFixed(4) + ")";
+                        } else if (t.be_active) {
+                            stTxt = "BE AKTIVNE";
+                        }
                         return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>' + escapeHtml(stTxt) + '</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
