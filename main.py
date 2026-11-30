@@ -847,12 +847,9 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>
-"
-            f"<b>Par:</b> {okx_symbol}
-"
-            f"<b>Vstup:</b> {current_price:.4f}
-"
+            f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>Par:</b> {okx_symbol}\n"
+            f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
         )
 
@@ -953,10 +950,8 @@ async def close_trade_position(coin: str, reason: str):
             LAST_TRADE_TIME[coin] = time.time()
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
-                f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>
-"
-                f"<b>Par:</b> {symbol}
-"
+                f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>\n"
+                f"<b>Par:</b> {symbol}\n"
                 f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)"
             )
         except Exception as e:
