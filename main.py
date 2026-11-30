@@ -107,6 +107,13 @@ SETTINGS = {
     "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
+    "sl_enabled": True,
+    "sl_pct": 1.20,
+    "tp_enabled": True,
+    "tp_pct": 1.80,
+    "be_enabled": True,
+    "be_trigger_pct": 0.90,
+    "be_lock_pct": 0.15,
 }
 
 
@@ -662,29 +669,131 @@ async def update_top_liquid_symbols():
 # TU VLOZIS SVOJU STRATEGIU (JEDINE MIESTO PRE LOGIKU BUY / SELL)
 # ==============================================================================
 
+def _calc_ema(values: list[float], period: int) -> list[float]:
+    if not values:
+        return []
+    k = 2.0 / (max(1, period) + 1.0)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def _calc_rsi(values: list[float], period: int = 14) -> list[float]:
+    if not values:
+        return []
+    out = [50.0] * len(values)
+    if len(values) <= period:
+        return out
+    gains = []
+    losses = []
+    for i in range(1, len(values)):
+        diff = values[i] - values[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    if avg_loss == 0:
+        out[period] = 100.0 if avg_gain > 0 else 50.0
+    else:
+        rs = avg_gain / avg_loss
+        out[period] = 100.0 - (100.0 / (1.0 + rs))
+    for i in range(period + 1, len(values)):
+        g = gains[i - 1]
+        l = losses[i - 1]
+        avg_gain = (avg_gain * (period - 1) + g) / period
+        avg_loss = (avg_loss * (period - 1) + l) / period
+        if avg_loss == 0:
+            out[i] = 100.0 if avg_gain > 0 else 50.0
+        else:
+            rs = avg_gain / avg_loss
+            out[i] = 100.0 - (100.0 / (1.0 + rs))
+    return out
+
+
+def _calc_tsi(closes: list[float], short_len: int = 13, long_len: int = 25, sig_len: int = 13) -> tuple[list[float], list[float]]:
+    n = len(closes)
+    if n < 3:
+        return [0.0] * n, [0.0] * n
+    mom = [0.0] + [closes[i] - closes[i - 1] for i in range(1, n)]
+    abs_mom = [abs(m) for m in mom]
+    m1 = _calc_ema(mom, long_len)
+    m2 = _calc_ema(m1, short_len)
+    a1 = _calc_ema(abs_mom, long_len)
+    a2 = _calc_ema(a1, short_len)
+    tsi_vals = []
+    for num, den in zip(m2, a2):
+        tsi_vals.append(100.0 * (num / den) if abs(den) > 1e-12 else 0.0)
+    sig_vals = _calc_ema(tsi_vals, sig_len)
+    return tsi_vals, sig_vals
+
+
+def _gd_series(values: list[float], length: int, alpha: float = 0.7) -> list[float]:
+    e1 = _calc_ema(values, length)
+    e2 = _calc_ema(e1, length)
+    return [a * (1.0 + alpha) - b * alpha for a, b in zip(e1, e2)]
+
+
+def _t3_series(values: list[float], length: int, alpha: float = 0.7) -> list[float]:
+    return _gd_series(_gd_series(_gd_series(values, length, alpha), length, alpha), length, alpha)
+
+
+def _evaluate_position_risk_exits(coin_key: str, current_price: float) -> tuple[bool, str]:
+    if coin_key not in ACTIVE_TRADES or current_price <= 0:
+        return False, ""
+    trade = ACTIVE_TRADES[coin_key]
+    entry_p = safe_float(trade.get("entry_price"), current_price)
+    if entry_p <= 0:
+        return False, ""
+
+    invested = safe_float(trade.get("invested_usdc"), safe_float(trade.get("amount"), 0.0) * entry_p)
+    gross_pnl_pct = ((current_price - entry_p) / entry_p) * 100.0
+    gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
+    curr_val_usdc = max(0.0, invested + gross_pnl_usdc)
+    _, _, total_fee_u = calc_simulated_fee_metrics(invested, curr_val_usdc)
+    net_pnl_usdc = gross_pnl_usdc - total_fee_u
+    net_pnl_pct = (net_pnl_usdc / invested * 100.0) if invested > 0 else 0.0
+
+    peak_net_pct = max(safe_float(trade.get("peak_net_pnl_pct"), net_pnl_pct), net_pnl_pct)
+    trade["peak_net_pnl_pct"] = peak_net_pct
+
+    # Break-Even (BE) ochrana po dosiahnuti ziskoveho prahu
+    be_enabled = bool(SETTINGS.get("be_enabled", True))
+    be_trigger = safe_float(SETTINGS.get("be_trigger_pct"), 0.90)
+    be_lock = safe_float(SETTINGS.get("be_lock_pct"), 0.15)
+    if be_enabled and peak_net_pct >= be_trigger:
+        trade["be_active"] = True
+
+    if be_enabled and bool(trade.get("be_active", False)) and net_pnl_pct <= be_lock:
+        return True, f"BE lock ({net_pnl_pct:+.2f}% <= {be_lock:+.2f}%)"
+
+    # Take-Profit (TP)
+    tp_enabled = bool(SETTINGS.get("tp_enabled", True))
+    tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.80)
+    if tp_enabled and net_pnl_pct >= tp_pct:
+        return True, f"TP ({net_pnl_pct:+.2f}% >= {tp_pct:+.2f}%)"
+
+    # Stop-Loss (SL)
+    sl_enabled = bool(SETTINGS.get("sl_enabled", True))
+    sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 1.20))
+    if sl_enabled and net_pnl_pct <= -sl_pct:
+        return True, f"SL ({net_pnl_pct:+.2f}% <= -{sl_pct:.2f}%)"
+
+    return False, ""
+
+
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     """
-    Cista sablona strategie.
-    Nacita sviecky z OKX v chronologickom poradi (najstarsia -> najnovsia):
-      candles[-1] = aktualna (neuzavreta) sviecka
-      candles[-2] = posledna uzavreta sviecka
-      Format sviecky: [ts, open, high, low, close, vol, volCcy, volCcyQuote, confirm]
-
-    Navratova hodnota:
-      {
-          "buy": bool,             # True = otvorit nakup
-          "sell": bool,            # True = uzavriet otvorenu poziciu
-          "sell_reason": str,      # Popis dovodu predaja do logu a historie
-          "block_reason": str,     # Volitelny dovod blokovania (zobrazi sa v skeneri)
-          "signal_note": str,      # Kratky text do stlpca 'Stav / Indikator' v skeneri
-      }
+    Upravena Bjorgum (TRM TSI + RSI + T3 trend filter) strategia pre spotove obchody.
+    Vyhodnocuje signaly na uzavretych svieckach (closed_candles) a kontroluje
+    aj nastavitelne SL / TP / BE pravidla pre otvorene pozicie.
     """
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
 
     try:
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=200")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 25:
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 35:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
                 "price": 0.0,
@@ -700,24 +809,65 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         live_candle = candles[-1]
         current_price = safe_float(live_candle[4], 0.0)
 
-        # ----------------------------------------------------------------------
-        # TODO: SEM PRIDAJ VYPOCET INDIKATOROV A PRAVIDLA PRE BUY / SELL
-        # ----------------------------------------------------------------------
-        buy_signal = False
-        sell_signal = False
-        sell_reason = ""
+        closes = [safe_float(c[4], 0.0) for c in closed_candles if safe_float(c[4], 0.0) > 0]
+        if len(closes) < 30:
+            return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "MALO DAT"}
+
+        last_closed_close = closes[-1]
+        prev_closed_close = closes[-2]
+
+        tsi_list, tsl_list = _calc_tsi(closes, short_len=13, long_len=25, sig_len=13)
+        rsi_list = _calc_rsi(closes, period=14)
+        t3_fast = _t3_series(closes, length=5, alpha=0.7)
+        t3_slow = _t3_series(closes, length=8, alpha=0.7)
+
+        tsi_now, tsi_prev = tsi_list[-1], tsi_list[-2]
+        tsl_now, tsl_prev = tsl_list[-1], tsl_list[-2]
+        rsi_now = rsi_list[-1]
+        t3f_now = t3_fast[-1]
+        t3s_now, t3s_prev = t3_slow[-1], t3_slow[-2]
+
+        trm_bull = (tsi_now > tsl_now) and (rsi_now > 52.0)
+        trm_cross_up = ((tsi_prev <= tsl_prev and tsi_now > tsl_now) or (rsi_list[-2] <= 50.0 and rsi_now > 50.0)) and (tsi_now > tsl_now) and (rsi_now > 50.0)
+        trend_ok = (t3f_now >= t3s_now) and (t3s_now >= t3s_prev) and (last_closed_close > t3s_now)
+        not_overbought = rsi_now < 75.0
+
+        buy_signal = bool(trm_bull and trend_ok and not_overbought and (trm_cross_up or (last_closed_close > prev_closed_close and tsi_now > tsi_prev)))
+
         block_reason = ""
-        signal_note = "Cista sablona (bez strategie)"
-        # ----------------------------------------------------------------------
+        if not buy_signal and rsi_now >= 75.0:
+            block_reason = f"RSI {rsi_now:.0f}>=75"
 
         is_in_trade = coin_key in ACTIVE_TRADES
+        risk_sell, risk_reason = _evaluate_position_risk_exits(coin_key, current_price if current_price > 0 else last_closed_close)
+        trm_bear_exit = (tsi_now < tsl_now) and (rsi_now < 48.0)
+        t3_breakdown = (last_closed_close < t3s_now) and (tsi_now < tsl_now)
+
+        sell_signal = False
+        sell_reason = ""
+        if is_in_trade:
+            if risk_sell:
+                sell_signal = True
+                sell_reason = risk_reason
+            elif trm_bear_exit:
+                sell_signal = True
+                sell_reason = f"Bjorgum TRM Bear (RSI {rsi_now:.1f})"
+            elif t3_breakdown:
+                sell_signal = True
+                sell_reason = "Prieraz pod T3 trend"
+
+        be_tag = ""
+        if is_in_trade and bool(ACTIVE_TRADES[coin_key].get("be_active", False)):
+            be_tag = " · BE ON"
+
+        signal_note = f"RSI {rsi_now:.1f} | TSI {tsi_now:+.1f}/{tsl_now:+.1f} | T3 {'UP' if trend_ok else 'FLAT'}{be_tag}"
 
         if is_in_trade:
-            exec_sig = f"PREDAT ({sell_reason})" if sell_signal else "V POZICII"
-            status_color = "red" if sell_signal else "cyan"
-            sig_code = "SELL" if sell_signal else "HOLD"
+            exec_sig = f"PREDAT ({sell_reason})" if sell_signal else f"V POZICII{be_tag}"
+            status_color = "red" if sell_signal else ("cyan" if be_tag else "yellow")
+            sig_code = "SELL" if sell_signal else ("BE" if be_tag else "HOLD")
         elif buy_signal and not exit_only_for_active:
-            exec_sig = "NAKUPIT"
+            exec_sig = "NAKUPIT (BJORGUM)"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -725,7 +875,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             status_color = "red"
             sig_code = "BLOK"
         else:
-            exec_sig = "CAKAJ (BEZ STRATEGIE)"
+            exec_sig = "CAKAJ NA SIGNAL"
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -741,7 +891,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         return {
             "buy": False if exit_only_for_active else buy_signal,
             "sell": sell_signal,
-            "sell_reason": sell_reason or "Strategia SELL signal",
+            "sell_reason": sell_reason or "Bjorgum SELL signal",
             "block_reason": block_reason,
             "signal_note": signal_note,
         }
@@ -1015,6 +1165,13 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_pct"] = pnl_pct
                 trade["live_pnl_usdc"] = pnl_usdc
 
+                # Okamzita kontrola SL / TP / BE pred plnym vyhodnotenim strategie
+                fast_exit, fast_reason = _evaluate_position_risk_exits(coin, current_price)
+                if fast_exit:
+                    log_event(f"OCHRANA POZICIE [{symbol}]: {fast_reason} -> odosielam predaj.")
+                    await close_trade_position(coin, fast_reason)
+                    continue
+
                 # Kontrola vystupneho signalu priamo z evaluate_strategy
                 sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                 if sig.get("sell", False):
@@ -1186,8 +1343,20 @@ async def update_engine_settings(request: Request):
         SETTINGS["reentry_cooldown_sec"] = max(0, min(86400, int(p.get("reentry_cooldown_sec", SETTINGS["reentry_cooldown_sec"]))))
         SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
+        SETTINGS["sl_enabled"] = bool(p.get("sl_enabled", SETTINGS["sl_enabled"]))
+        SETTINGS["sl_pct"] = max(0.05, min(50.0, float(p.get("sl_pct", SETTINGS["sl_pct"]))))
+        SETTINGS["tp_enabled"] = bool(p.get("tp_enabled", SETTINGS["tp_enabled"]))
+        SETTINGS["tp_pct"] = max(0.05, min(100.0, float(p.get("tp_pct", SETTINGS["tp_pct"]))))
+        SETTINGS["be_enabled"] = bool(p.get("be_enabled", SETTINGS["be_enabled"]))
+        SETTINGS["be_trigger_pct"] = max(0.05, min(100.0, float(p.get("be_trigger_pct", SETTINGS["be_trigger_pct"]))))
+        SETTINGS["be_lock_pct"] = max(-10.0, min(50.0, float(p.get("be_lock_pct", SETTINGS["be_lock_pct"]))))
         save_persistent_data()
-        log_event("Zakladne nastavenia motora aktualizovane.", persist=True)
+        log_event(
+            f"Nastavenia SL/TP/BE aktualizovane | SL: {'ON' if SETTINGS['sl_enabled'] else 'OFF'} (-{SETTINGS['sl_pct']}%) | "
+            f"TP: {'ON' if SETTINGS['tp_enabled'] else 'OFF'} (+{SETTINGS['tp_pct']}%) | "
+            f"BE: {'ON' if SETTINGS['be_enabled'] else 'OFF'} (trig +{SETTINGS['be_trigger_pct']}%, lock {SETTINGS['be_lock_pct']:+.2f}%)",
+            persist=True,
+        )
         return JSONResponse({"status": "success", "settings": SETTINGS})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -1438,11 +1607,28 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
                 <div class="engine-field">
                     <input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                    <label for="s-sim-fees">Simulovat poplatky</label>
+                    <label for="s-sim-fees">Poplatky</label>
                 </div>
                 <div class="engine-field">
-                    <label for="s-fee-pct">Poplatok 1 strana (%):</label>
+                    <label for="s-fee-pct">Fee (%):</label>
                     <input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                </div>
+                <div class="engine-field">
+                    <input type="checkbox" id="s-sl-en" class="setting-checkbox" {% if SETTINGS.sl_enabled %}checked{% endif %}>
+                    <label for="s-sl-pct">SL (-%):</label>
+                    <input type="number" id="s-sl-pct" class="setting-input" step="0.05" value="{{ SETTINGS.sl_pct }}">
+                </div>
+                <div class="engine-field">
+                    <input type="checkbox" id="s-tp-en" class="setting-checkbox" {% if SETTINGS.tp_enabled %}checked{% endif %}>
+                    <label for="s-tp-pct">TP (+%):</label>
+                    <input type="number" id="s-tp-pct" class="setting-input" step="0.05" value="{{ SETTINGS.tp_pct }}">
+                </div>
+                <div class="engine-field">
+                    <input type="checkbox" id="s-be-en" class="setting-checkbox" {% if SETTINGS.be_enabled %}checked{% endif %}>
+                    <label for="s-be-trig">BE trig (+%):</label>
+                    <input type="number" id="s-be-trig" class="setting-input" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
+                    <label for="s-be-lock">Lock (%):</label>
+                    <input type="number" id="s-be-lock" class="setting-input" step="0.05" value="{{ SETTINGS.be_lock_pct }}">
                 </div>
             </div>
             <button class="btn btn-on" onclick="saveEngineSettings()">ULOZIT</button>
@@ -1603,6 +1789,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 reentry_cooldown_sec: parseInt(document.getElementById("s-cooldown").value, 10),
                 simulate_fees: document.getElementById("s-sim-fees").checked,
                 taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
+                sl_enabled: document.getElementById("s-sl-en").checked,
+                sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
+                tp_enabled: document.getElementById("s-tp-en").checked,
+                tp_pct: parseFloat(document.getElementById("s-tp-pct").value),
+                be_enabled: document.getElementById("s-be-en").checked,
+                be_trigger_pct: parseFloat(document.getElementById("s-be-trig").value),
+                be_lock_pct: parseFloat(document.getElementById("s-be-lock").value),
             };
             const r = await fetch("/api/update-engine-settings", {
                 method: "POST",
@@ -1668,7 +1861,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const p = Number(t.live_pnl_pct || 0);
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin('' + escapeHtml(c) + '')">SELL</button></td></tr>';
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin('" + escapeHtml(c) + "')">SELL</button></td></tr>';
                     }).join("");
                 }
 
