@@ -95,6 +95,7 @@ _BALANCE_429_BACKOFF_UNTIL = 0.0
 
 ALLOWED_TIMEFRAMES = ["3m", "5m", "8m", "10m", "15m", "20m", "30m", "45m", "1h", "2h", "4h"]
 ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
+TARGET_TOP_PAIRS_COUNT = 20
 
 EXCLUDED_SYMBOLS = {
     "BTC-USDC", "ETH-USDC",
@@ -127,9 +128,10 @@ INITIAL_TOP_SYMBOLS = [
     "AVAX-USDC", "LINK-USDC", "TON-USDC", "NEAR-USDC",
     "APT-USDC", "TRX-USDC", "LTC-USDC", "PEPE-USDC",
     "AAVE-USDC", "UNI-USDC", "POL-USDC", "TIA-USDC",
-    "PUMP-USDC"
+    "PUMP-USDC", "WIF-USDC", "ARB-USDC", "OP-USDC",
+    "INJ-USDC", "SEI-USDC", "FIL-USDC", "DOT-USDC",
 ]
-TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS]
+TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS][:TARGET_TOP_PAIRS_COUNT]
 
 ACTIVE_TRADES: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
@@ -1109,19 +1111,39 @@ def update_top_liquid_symbols_sync():
         if res.get("code") != "0" or not res.get("data"):
             log_event(f"Nepodarilo sa nacitat tickery pre symboly: {res.get('msg')}")
             return
-        candidates = []
+        candidates_above_min = []
+        candidates_any_vol = []
         for t in res["data"]:
-            inst = t.get("instId", "")
+            inst = str(t.get("instId", "")).upper().strip()
             if inst.endswith("-USDC") and inst not in EXCLUDED_SYMBOLS:
                 vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
+                candidates_any_vol.append((vol_ccy, inst))
                 if vol_ccy >= 500000.0:
-                    candidates.append((vol_ccy, inst))
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        top = [inst for _, inst in candidates[:20] if inst not in EXCLUDED_SYMBOLS]
-        if len(top) >= 5:
-            TOP_LIQUID_SYMBOLS = top
+                    candidates_above_min.append((vol_ccy, inst))
+
+        candidates_above_min.sort(key=lambda x: x[0], reverse=True)
+        candidates_any_vol.sort(key=lambda x: x[0], reverse=True)
+
+        top = [inst for _, inst in candidates_above_min[:TARGET_TOP_PAIRS_COUNT] if inst not in EXCLUDED_SYMBOLS]
+        if len(top) < TARGET_TOP_PAIRS_COUNT:
+            for _, inst in candidates_any_vol:
+                if inst not in EXCLUDED_SYMBOLS and inst not in top:
+                    top.append(inst)
+                if len(top) >= TARGET_TOP_PAIRS_COUNT:
+                    break
+
+        if len(top) < TARGET_TOP_PAIRS_COUNT:
+            for inst in INITIAL_TOP_SYMBOLS:
+                inst_u = inst.upper().strip()
+                if inst_u not in EXCLUDED_SYMBOLS and inst_u not in top:
+                    top.append(inst_u)
+                if len(top) >= TARGET_TOP_PAIRS_COUNT:
+                    break
+
+        if top:
+            TOP_LIQUID_SYMBOLS = top[:TARGET_TOP_PAIRS_COUNT]
         else:
-            TOP_LIQUID_SYMBOLS = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS]
+            TOP_LIQUID_SYMBOLS = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS][:TARGET_TOP_PAIRS_COUNT]
     except Exception as e:
         log_event(f"Chyba pri aktualizacii top symbolov: {e}")
 
@@ -1133,6 +1155,7 @@ async def update_top_liquid_symbols():
 def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_active: bool = False) -> dict:
     global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
     coin_key = symbol.split("-")[0].upper()
+    is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
 
     try:
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=200")
@@ -1145,8 +1168,9 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_
                 "sar_state": "--",
                 "cycle_state": COIN_CYCLE_STATE.get(coin_key, "READY_BUY"),
                 "status_color": "muted",
-                "exec_signal": "CAKAJ",
+                "exec_signal": "DEMO BLOK (SAR SKENER)" if is_demo_cooldown else "CAKAJ",
                 "signal": "CHYBA DAT",
+                "demo_unsupported": is_demo_cooldown,
             }
             return {"buy": False, "sell": False, "sell_reason": "", "sar_val": 0.0, "atr_val": 0.0, "block_reason": ""}
 
@@ -1213,7 +1237,7 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_
                 status_color = "cyan"
                 sig_code = "HOLD"
         elif final_buy:
-            exec_sig = "BUY (SAR MODRY)"
+            exec_sig = "BUY (SAR MODRY · DEMO BLOK)" if is_demo_cooldown else "BUY (SAR MODRY)"
             status_color = "green"
             sig_code = "BUY"
         elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
@@ -1221,7 +1245,8 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_
             status_color = "yellow"
             sig_code = "WAIT_SELL_CYCLE"
         else:
-            exec_sig = "MODRY SAR (CAKA NA OBRAT)" if sar_is_bull else "CERVENY SAR (CAKA NA MODRY)"
+            base_lbl = "MODRY SAR (CAKA NA OBRAT)" if sar_is_bull else "CERVENY SAR (CAKA NA MODRY)"
+            exec_sig = f"{base_lbl} · DEMO BLOK" if is_demo_cooldown else base_lbl
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -1235,6 +1260,7 @@ def evaluate_sar_long_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_
             "status_color": status_color,
             "exec_signal": exec_sig,
             "signal": sig_code,
+            "demo_unsupported": is_demo_cooldown,
         }
 
         return {
@@ -1310,7 +1336,7 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
         if order_res.get("code") != "0":
             err_msg = order_res.get("msg", "Neznama chyba OKX")
             DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty v Demo rezime ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+            log_event(f"Par {okx_symbol} odmietnuty v Demo rezime ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min. (v skeneri ostava zobrazeny).")
             return
 
         coin_amount = float(formatted_sz)
@@ -1655,11 +1681,14 @@ async def autonomous_scanner_loop():
                     continue
                 coin_name = symbol.split("-")[0].upper()
                 now_ts = time.time()
-                if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
-                    continue
 
+                # Vzdy vyhodnotime SAR stav pre zobrazenie v skeneri (aj ked Demo nakup odmietlo)
                 sig = await evaluate_sar_long_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
                 update_shadow_trades_from_scanner()
+
+                if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
+                    await asyncio.sleep(0.15)
+                    continue
 
                 if not can_buy_now or len(ACTIVE_TRADES) >= max_allowed or coin_name in ACTIVE_TRADES:
                     await asyncio.sleep(0.2)
@@ -2137,7 +2166,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .settings-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 11px; }
         .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
         .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
-        .table-scroll { max-height: 260px; overflow-y: auto; }
+        .table-scroll { max-height: 360px; overflow-y: auto; }
         table { width: 100%; border-collapse: collapse; text-align: left; font-family: var(--font-mono); font-size: 0.7rem; }
         th { color: var(--text-muted); padding: 9px 11px; border-bottom: 1px solid var(--border-subtle); font-size: 0.62rem; text-transform: uppercase; background: rgba(10, 17, 34, 0.96); position: sticky; top: 0; }
         td { padding: 9px 11px; border-bottom: 1px solid rgba(56, 189, 248, 0.08); }
@@ -2282,11 +2311,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Skener parov (Bjorgum SAR Modry=Buy / Cerveny=Sell · Cyklus BUY&rarr;SELL&rarr;BUY)</span></div>
+            <div class="section-header">
+                <span class="section-title">Skener parov · TOP 20 likvidnych (okrem BTC/ETH · Bjorgum SAR Modry=Buy / Cerveny=Sell · Cyklus BUY&rarr;SELL&rarr;BUY)</span>
+                <span id="scanner-top20-count" class="badge badge-cyan">TOP 20</span>
+            </div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>Cena</th><th>SAR</th><th>ATR</th><th>SAR Stav</th><th>Cyklus</th><th>Signal</th></tr></thead>
-                    <tbody id="scanner-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
+                    <thead><tr><th>#</th><th>Par</th><th>Cena</th><th>SAR</th><th>ATR</th><th>SAR Stav</th><th>Cyklus</th><th>Signal</th></tr></thead>
+                    <tbody id="scanner-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam data...</td></tr></tbody>
                 </table>
             </div>
         </section>
@@ -2532,16 +2564,37 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 }
 
                 const sc = d.scanner || {};
-                const scKeys = Object.keys(sc);
+                const topSymbols = Array.isArray(d.top_symbols) && d.top_symbols.length
+                    ? d.top_symbols.slice(0, 20)
+                    : Object.keys(sc).slice(0, 20).map((c) => (sc[c] && sc[c].symbol) || (c + "-USDC"));
+                const cntBadge = document.getElementById("scanner-top20-count");
+                if (cntBadge) {
+                    cntBadge.textContent = "TOP " + topSymbols.length + " PÁROV (BEZ BTC/ETH)";
+                }
                 const scBody = document.getElementById("scanner-body");
-                if (scKeys.length) {
-                    scBody.innerHTML = scKeys.map((c) => {
-                        const x = sc[c];
+                if (topSymbols.length) {
+                    scBody.innerHTML = topSymbols.map((sym, idx) => {
+                        const coinK = String(sym).split("-")[0].toUpperCase();
+                        const x = sc[coinK] || {
+                            symbol: sym,
+                            price: 0,
+                            sar_val: 0,
+                            atr_val: 0,
+                            sar_state: "CAKA NA SKEN",
+                            cycle_state: (d.cycle_states && d.cycle_states[coinK]) || "READY_BUY",
+                            status_color: "muted",
+                            exec_signal: "CAKA NA SAR SKENER",
+                            demo_unsupported: false,
+                        };
                         const col = x.status_color || "muted";
                         const badgeCls = "badge badge-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
-                        const sarBadge = String(x.sar_state || "").includes("MODRY") ? "badge badge-cyan" : "badge badge-red";
-                        return '<tr class="' + rowCls + '"><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(4) + '</td><td>' + Number(x.sar_val || 0).toFixed(4) + '</td><td>' + Number(x.atr_val || 0).toFixed(4) + '</td><td><span class="' + sarBadge + '">' + escapeHtml(x.sar_state || "--") + '</span></td><td><span class="badge badge-muted">' + escapeHtml(x.cycle_state || "") + '</span></td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
+                        const sarStr = String(x.sar_state || "--");
+                        const sarBadge = sarStr.includes("MODRY")
+                            ? "badge badge-cyan"
+                            : (sarStr.includes("CERVENY") ? "badge badge-red" : "badge badge-muted");
+                        const demoTag = x.demo_unsupported ? ' <span class="badge badge-yellow">DEMO LIMIT</span>' : "";
+                        return '<tr class="' + rowCls + '"><td style="color:var(--text-muted);">' + (idx + 1) + '</td><td><b>' + escapeHtml(x.symbol || sym) + '</b>' + demoTag + '</td><td>' + Number(x.price || 0).toFixed(4) + '</td><td>' + Number(x.sar_val || 0).toFixed(4) + '</td><td>' + Number(x.atr_val || 0).toFixed(4) + '</td><td><span class="' + sarBadge + '">' + escapeHtml(sarStr) + '</span></td><td><span class="badge badge-muted">' + escapeHtml(x.cycle_state || "") + '</span></td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal || "CAKAJ") + '</span></td></tr>';
                     }).join("");
                 }
 
@@ -2620,6 +2673,7 @@ async def get_status():
         "top_gainers": TOP_GAINER_SCANNER_CACHE,
         "top_gainer_pick": TOP_GAINER_PICK,
         "last_top_gainer_scan": LAST_TOP_GAINER_SCAN_STR,
+        "top_symbols": TOP_LIQUID_SYMBOLS[:TARGET_TOP_PAIRS_COUNT],
         "active_trades": ACTIVE_TRADES,
         "cycle_states": COIN_CYCLE_STATE,
         "scanner": MARKET_SCANNER_CACHE,
