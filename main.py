@@ -128,7 +128,7 @@ SETTINGS = {
     "use_atr_risk": False,
     "atr_len": 14,
     "atr_sl_mult": 1.5,
-    "atr_tp_mult": 3.0,
+    "tp_pct": 1.0,
     "use_fixed_sl": False,
     "fixed_sl_pct": 1.5,
     "use_trailing": False,
@@ -246,6 +246,9 @@ def load_persistent_data():
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
+            # Spetna kompatibilita ak bol v ulozenych nastaveniach stary kluc atr_tp_mult bez tp_pct
+            if "tp_pct" not in saved_settings and "atr_tp_mult" in saved_settings:
+                SETTINGS["tp_pct"] = safe_float(saved_settings.get("atr_tp_mult"), 1.0)
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -867,18 +870,21 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
         sar_start = safe_float(SETTINGS.get("sar_start"), 0.043)
         sar_inc = safe_float(SETTINGS.get("sar_inc"), 0.043)
         sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
+        atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
         only_confirmed = bool(SETTINGS.get("only_confirmed", True))
         strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
 
         for chg_pct, vol_24h, last_p, inst in top_candidates:
-            coin_k = inst.split("-")[0]
+            coin_k = inst.split("-")[0].upper()
             c_res = okx_public_request_sync(f"/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=200")
             sar_val = 0.0
+            atr_val = 0.0
             sar_state_lbl = "SAR NEUTRAL"
             status_color = "muted"
             exec_sig = "CAKAJ"
             ai_score = 40.0
-            risk_note = "Zakladny SAR skener"
+            risk_note = "SAR Long-Only skener"
+            can_buy_candidate = False
 
             if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= 10:
                 candles = list(reversed(c_res["data"]))
@@ -887,8 +893,10 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
                 l_s = [safe_float(c[3]) for c in use_candles]
                 c_s = [safe_float(c[4]) for c in use_candles]
                 sar_series, bull_series = calc_parabolic_sar_series(h_s, l_s, c_s, sar_start, sar_inc, sar_max)
+                atr_series = calc_atr_series(h_s, l_s, c_s, atr_len)
                 idx = len(c_s) - 1
                 sar_val = sar_series[idx]
+                atr_val = atr_series[idx] if atr_series else 0.0
                 is_bull = bull_series[idx]
                 prev_bull = bull_series[idx - 1] if idx >= 1 else is_bull
                 turn_bull = is_bull and (not prev_bull)
@@ -897,6 +905,13 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
                 cyc_state = COIN_CYCLE_STATE.get(coin_k, "READY_BUY")
                 if coin_k in ACTIVE_TRADES:
                     cyc_state = "IN_POSITION"
+                elif cyc_state == "IN_POSITION":
+                    cyc_state = "AWAITING_NEW_BUY"
+                    COIN_CYCLE_STATE[coin_k] = "AWAITING_NEW_BUY"
+
+                if cyc_state == "AWAITING_NEW_BUY" and turn_bull:
+                    cyc_state = "READY_BUY"
+                    COIN_CYCLE_STATE[coin_k] = "READY_BUY"
 
                 sar_state_lbl = "MODRY SAR (BULL)" if is_bull else "CERVENY SAR (BEAR)"
                 score = 50.0 + (15.0 if is_bull else -20.0) + (18.0 if turn_bull else 0.0) - (15.0 if turn_bear else 0.0)
@@ -923,6 +938,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
                     status_color = "green"
                     exec_sig = "BUY (SAR MODRY)"
                     risk_note = "Novy obrat SAR na modry"
+                    can_buy_candidate = True
                 else:
                     status_color = "muted"
                     exec_sig = "MODRY SAR (BEZ OBRATU)" if is_bull else "CERVENY SAR"
@@ -935,14 +951,16 @@ def scan_top_gainers_ai_sync(bar_tf: str = "15m") -> dict:
                 "vol_24h_m": round(vol_24h / 1e6, 2),
                 "price": round(last_p, 5),
                 "sar_val": round(sar_val, 5),
+                "atr_val": round(atr_val, 5),
                 "sar_state": sar_state_lbl,
                 "ai_score": ai_score,
                 "status_color": status_color,
                 "exec_signal": exec_sig,
                 "risk_note": risk_note,
+                "can_buy": can_buy_candidate,
             }
             new_cache[coin_k] = entry
-            if status_color == "green" and ai_score > best_score:
+            if can_buy_candidate and ai_score > best_score:
                 best_score = ai_score
                 best_pick = dict(entry)
 
@@ -1199,7 +1217,7 @@ async def evaluate_sar_long_strategy(symbol: str, bar_tf: str = "15m", exit_only
     return await asyncio.to_thread(evaluate_sar_long_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
-async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0):
+async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_tag: str = "SAR_AUTO"):
     global ACTIVE_TRADES, LAST_TRADE_TIME, COIN_CYCLE_STATE
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1271,9 +1289,9 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0):
 
         use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
         atr_sl_mult = safe_float(SETTINGS.get("atr_sl_mult"), 1.5)
-        atr_tp_mult = safe_float(SETTINGS.get("atr_tp_mult"), 3.0)
+        tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.0)
         atr_sl_price = (current_price - atr_val * atr_sl_mult) if (use_atr_risk and atr_val > 0) else None
-        atr_tp_price = (current_price + atr_val * atr_tp_mult) if (use_atr_risk and atr_val > 0) else None
+        tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (use_atr_risk and tp_pct_val > 0) else None
 
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
@@ -1283,7 +1301,8 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0):
             "fixed_sl_price": fixed_sl_price,
             "fixed_sl_pct": fixed_sl_pct,
             "atr_sl_price": atr_sl_price,
-            "atr_tp_price": atr_tp_price,
+            "tp_pct": tp_pct_val,
+            "tp_price": tp_price,
             "be_active": False,
             "trail_stop_price": None,
             "amount": coin_amount,
@@ -1299,16 +1318,17 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0):
             "live_pnl_pct": round(init_net_pct, 3),
             "live_pnl_usdc": round(init_net_usdc, 4),
             "tf": CURRENT_TIMEFRAME,
-            "source": "SAR_AUTO",
+            "source": source_tag,
         }
         COIN_CYCLE_STATE[coin_name] = "IN_POSITION"
         save_persistent_data()
 
-        atr_info = f" | ATR SL/TP: {atr_sl_price:.4f}/{atr_tp_price:.4f}" if (atr_sl_price and atr_tp_price) else ""
-        sl_info = f" | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
+        sl_part = f" | ATR SL: {atr_sl_price:.4f}" if atr_sl_price else ""
+        tp_part = f" | TP (+{tp_pct_val}%): {tp_price:.4f}" if tp_price else ""
+        fixed_sl_info = f" | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [SAR Modry Long] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{atr_info}{sl_info}",
+            f"NAKUP [SAR Modry Long · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_part}{tp_part}{fixed_sl_info}",
             persist=True,
         )
         send_telegram_msg(
@@ -1316,7 +1336,8 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0):
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
-            + (f"\n<b>ATR SL / TP:</b> {atr_sl_price:.4f} / {atr_tp_price:.4f}" if (atr_sl_price and atr_tp_price) else "")
+            + (f"\n<b>ATR SL:</b> {atr_sl_price:.4f}" if atr_sl_price else "")
+            + (f"\n<b>TP (+{tp_pct_val}%):</b> {tp_price:.4f}" if tp_price else "")
             + (f"\n<b>Fixny SL:</b> -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else "")
         )
 
@@ -1446,6 +1467,7 @@ async def positions_exit_monitor_loop():
             use_ts = bool(SETTINGS.get("use_trailing", False))
             ts_pct = safe_float(SETTINGS.get("trail_pct"), 1.5)
             use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
+            tp_pct_now = safe_float(SETTINGS.get("tp_pct"), 1.0)
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -1479,12 +1501,17 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_usdc"] = pnl_usdc
 
                 atr_sl_p = safe_float(trade.get("atr_sl_price"), 0.0)
-                atr_tp_p = safe_float(trade.get("atr_tp_price"), 0.0)
+                tp_p = safe_float(trade.get("tp_price"), 0.0)
+                if use_atr_risk and tp_pct_now > 0 and entry_p > 0:
+                    tp_p = entry_p * (1.0 + (tp_pct_now / 100.0))
+                    trade["tp_pct"] = tp_pct_now
+                    trade["tp_price"] = tp_p
+
                 if use_atr_risk and atr_sl_p > 0 and current_price <= atr_sl_p:
                     await close_trade_position(coin, f"ATR Stop-Loss ({atr_sl_p:.4f})")
                     continue
-                if use_atr_risk and atr_tp_p > 0 and current_price >= atr_tp_p:
-                    await close_trade_position(coin, f"ATR Take-Profit ({atr_tp_p:.4f})")
+                if use_atr_risk and tp_p > 0 and current_price >= tp_p:
+                    await close_trade_position(coin, f"TP +{tp_pct_now:.2f}% ({tp_p:.4f})")
                     continue
 
                 use_fixed_sl_now = bool(SETTINGS.get("use_fixed_sl", False))
@@ -1567,12 +1594,26 @@ async def autonomous_scanner_loop():
                     continue
 
                 if sig.get("buy", False):
-                    await execute_autonomous_buy(symbol, atr_val=safe_float(sig.get("atr_val"), 0.0))
+                    await execute_autonomous_buy(symbol, atr_val=safe_float(sig.get("atr_val"), 0.0), source_tag="SAR_AUTO")
                 elif sig.get("block_reason"):
                     log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
                 await asyncio.sleep(0.25)
-            await scan_top_gainers_ai(tf_str)
+
+            pick = await scan_top_gainers_ai(tf_str)
+            if can_buy_now and len(ACTIVE_TRADES) < max_allowed and pick and pick.get("can_buy"):
+                g_sym = str(pick.get("symbol", "")).upper()
+                g_coin = str(pick.get("coin", "")).upper()
+                now_ts = time.time()
+                if (
+                    g_sym
+                    and g_coin
+                    and g_sym not in EXCLUDED_SYMBOLS
+                    and g_coin not in ACTIVE_TRADES
+                    and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
+                    and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 30)))
+                ):
+                    await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_SAR")
         except Exception as e:
             log_event(f"Chyba v autonomnom skeneri: {e}")
         await asyncio.sleep(10)
@@ -1720,6 +1761,21 @@ async def toggle_shadow():
 @app.post("/api/scan-top-gainers")
 async def api_scan_top_gainers():
     pick = await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
+    max_allowed = int(SETTINGS.get("max_parallel", 1))
+    can_buy_now = IS_BOT_ACTIVE and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
+    if can_buy_now and pick and pick.get("can_buy"):
+        g_sym = str(pick.get("symbol", "")).upper()
+        g_coin = str(pick.get("coin", "")).upper()
+        now_ts = time.time()
+        if (
+            g_sym
+            and g_coin
+            and g_sym not in EXCLUDED_SYMBOLS
+            and g_coin not in ACTIVE_TRADES
+            and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
+            and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 30)))
+        ):
+            await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_SAR")
     return JSONResponse({"status": "success", "pick": pick, "top_gainers": TOP_GAINER_SCANNER_CACHE})
 
 
@@ -1757,6 +1813,11 @@ async def api_clear_logs():
     return JSONResponse({"status": "success"})
 
 
+@app.post("/api/remove-history-section")
+async def api_remove_history_section():
+    return JSONResponse({"status": "success", "removed": True})
+
+
 @app.post("/api/update-strategy-settings")
 async def update_strategy_settings(request: Request):
     global MARKET_SCANNER_CACHE
@@ -1771,7 +1832,8 @@ async def update_strategy_settings(request: Request):
         SETTINGS["use_atr_risk"] = bool(p.get("use_atr_risk", SETTINGS["use_atr_risk"]))
         SETTINGS["atr_len"] = max(1, min(100, int(p.get("atr_len", SETTINGS["atr_len"]))))
         SETTINGS["atr_sl_mult"] = max(0.1, min(20.0, float(p.get("atr_sl_mult", SETTINGS["atr_sl_mult"]))))
-        SETTINGS["atr_tp_mult"] = max(0.1, min(30.0, float(p.get("atr_tp_mult", SETTINGS["atr_tp_mult"]))))
+        raw_tp = p.get("tp_pct", p.get("atr_tp_mult", SETTINGS.get("tp_pct", 1.0)))
+        SETTINGS["tp_pct"] = max(0.05, min(500.0, float(raw_tp)))
 
         SETTINGS["use_fixed_sl"] = bool(p.get("use_fixed_sl", SETTINGS["use_fixed_sl"]))
         SETTINGS["fixed_sl_pct"] = max(0.1, min(50.0, float(p.get("fixed_sl_pct", SETTINGS["fixed_sl_pct"]))))
@@ -1835,6 +1897,8 @@ async def manual_buy(coin: str):
             use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", False))
             fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.5)
             fixed_sl_price = (current_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
+            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.0)
+            tp_price = (current_price * (1.0 + (tp_pct_val / 100.0))) if (SETTINGS.get("use_atr_risk", False) and tp_pct_val > 0) else None
 
             ACTIVE_TRADES[coin_upper] = {
                 "entry_price": current_price,
@@ -1844,7 +1908,8 @@ async def manual_buy(coin: str):
                 "fixed_sl_price": fixed_sl_price,
                 "fixed_sl_pct": fixed_sl_pct,
                 "atr_sl_price": None,
-                "atr_tp_price": None,
+                "tp_pct": tp_pct_val,
+                "tp_price": tp_price,
                 "be_active": False,
                 "trail_stop_price": None,
                 "amount": coin_amount,
@@ -2083,7 +2148,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="setting-row"><label for="s-use-atr">Pouzit fixny ATR SL / TP</label><input type="checkbox" id="s-use-atr" class="setting-checkbox" {% if SETTINGS.use_atr_risk %}checked{% endif %}></div>
                         <div class="setting-row"><label for="s-atr-len">ATR dlzka</label><input type="number" id="s-atr-len" class="setting-input" value="{{ SETTINGS.atr_len }}"></div>
                         <div class="setting-row"><label for="s-atr-sl">SL nasobok ATR</label><input type="number" id="s-atr-sl" class="setting-input" step="0.1" value="{{ SETTINGS.atr_sl_mult }}"></div>
-                        <div class="setting-row"><label for="s-atr-tp">TP nasobok ATR</label><input type="number" id="s-atr-tp" class="setting-input" step="0.1" value="{{ SETTINGS.atr_tp_mult }}"></div>
+                        <div class="setting-row"><label for="s-tp-pct">TP (%)</label><input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.tp_pct }}"></div>
                     </div>
 
                     <div class="settings-group">
@@ -2137,22 +2202,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <table>
                     <thead><tr><th>Par</th><th>24h Rast</th><th>Cena</th><th>SAR</th><th>AI Score</th><th>SAR Stav</th><th>Signal</th></tr></thead>
                     <tbody id="top-gainers-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Cakam na AI Top Gainer sken...</td></tr></tbody>
-                </table>
-            </div>
-        </section>
-
-        <section>
-            <div class="section-header">
-                <span class="section-title">Historia obchodov &amp; Udrzba pozicii</span>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-mini" onclick="clearStuckTrades()">VYCISTIT ZASEKNUTE OBCHODY</button>
-                    <button class="btn btn-mini" onclick="clearHistory()">VYCISTIT HISTORIJU</button>
-                </div>
-            </div>
-            <div class="quantum-panel table-scroll">
-                <table>
-                    <thead><tr><th>Cas</th><th>Par</th><th>Dovoz</th><th>Cisty PnL</th><th>Poplatky</th></tr></thead>
-                    <tbody id="history-body"><tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr></tbody>
                 </table>
             </div>
         </section>
@@ -2244,14 +2293,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const js = await postApi("/api/scan-top-gainers");
             if (js.status === "success") { showToast("AI Top Gainer sken dokonceny."); refreshStatus(); }
         }
-        async function clearStuckTrades() {
-            const js = await postApi("/api/clear-stuck-trades");
-            if (js.status === "success") { showToast("Vycistene zaseknute obchody: " + (js.cleared || 0)); refreshStatus(); }
-        }
-        async function clearHistory() {
-            const js = await postApi("/api/clear-history");
-            if (js.status === "success") { showToast("Vycistena historia: " + (js.cleared || 0)); refreshStatus(); }
-        }
         async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
         async function manualBuyCustom() {
             const inp = document.getElementById("custom-coin");
@@ -2271,7 +2312,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 use_atr_risk: document.getElementById("s-use-atr").checked,
                 atr_len: parseInt(document.getElementById("s-atr-len").value, 10),
                 atr_sl_mult: parseFloat(document.getElementById("s-atr-sl").value),
-                atr_tp_mult: parseFloat(document.getElementById("s-atr-tp").value),
+                tp_pct: parseFloat(document.getElementById("s-tp-pct").value),
                 use_fixed_sl: document.getElementById("s-use-sl").checked,
                 fixed_sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
                 use_trailing: document.getElementById("s-use-ts").checked,
@@ -2378,16 +2419,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         const sarBadge = String(g.sar_state || "").includes("MODRY") ? "badge badge-cyan" : "badge badge-red";
                         return '<tr class="' + rowCls + '"><td><b>' + escapeHtml(g.symbol) + '</b></td><td class="text-green">+' + Number(g.gain_24h_pct || 0).toFixed(2) + '%</td><td>' + Number(g.price || 0).toFixed(4) + '</td><td>' + Number(g.sar_val || 0).toFixed(4) + '</td><td><b>' + Number(g.ai_score || 0).toFixed(1) + '</b></td><td><span class="' + sarBadge + '">' + escapeHtml(g.sar_state || "--") + '</span></td><td><span class="' + badgeCls + '">' + escapeHtml(g.exec_signal || "") + '</span></td></tr>';
-                    }).join("");
-                }
-
-                const hist = d.history || [];
-                const hBody = document.getElementById("history-body");
-                if (hist.length) {
-                    hBody.innerHTML = hist.slice(0, 30).map((h) => {
-                        const u = Number(h.pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
-                        return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
                     }).join("");
                 }
 
