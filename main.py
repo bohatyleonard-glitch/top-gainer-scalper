@@ -67,9 +67,8 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: Bot bezi (Cista logika Bjorgum TSI + RSI)..."
+CURRENT_STAGE = "STAV: Bot bezi (Drzi poziciu kym plati podmienka, predava pri signale predaja)..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
-LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
 _BALANCE_CACHE: dict[str, tuple[float, float, str]] = {}
 
@@ -89,7 +88,7 @@ SYSTEM_LOG_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
-# Ciste nastavenia presne podla Bjorgum TSI + RSI logiky
+# Ciste nastavenia: drzi obchod kym plati podmienka, pri signale predaja preda
 SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
@@ -100,7 +99,7 @@ SETTINGS = {
     "tsi_signal": 13,
     "rsi_len": 14,
     "rsi_threshold": 50.0,
-    "require_cross_entry": False,  # False = (tsi > tsl and rsi > 50); True = vyzaduje aj crossover TSI/RSI
+    "require_cross_entry": False,  # False = drzi kym plati podmienka; True = len pri pretini
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
 }
@@ -206,14 +205,6 @@ def log_event(msg: str, persist: bool = False):
         save_persistent_data()
 
 
-def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
-    key = f"{symbol}:{reason}"
-    now_ts = time.time()
-    if now_ts - LAST_BLOCK_LOG_TS.get(key, 0.0) >= cooldown_sec:
-        LAST_BLOCK_LOG_TS[key] = now_ts
-        log_event(f"Signal {symbol} [{CURRENT_TIMEFRAME}] caka: {reason}")
-
-
 def send_telegram_msg(text: str):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
@@ -228,7 +219,7 @@ def send_telegram_msg(text: str):
         pass
 
 
-# --- INDIKATORY: EMA, RSI, TSI (presne podla logiky TSI + RSI) ---
+# --- INDIKATORY: EMA, RSI, TSI ---
 
 def calc_ema_series(values: list[float], length: int) -> list[float]:
     if not values:
@@ -287,7 +278,6 @@ def calc_tsi_series(closes: list[float], short_len: int = 13, long_len: int = 25
         mom[i] = d
         abs_mom[i] = abs(d)
 
-    # Double smoothed momentum / double smoothed abs momentum (ako Pine ta.tsi)
     mom_s1 = calc_ema_series(mom, long_len)
     mom_s2 = calc_ema_series(mom_s1, short_len)
 
@@ -630,14 +620,13 @@ async def update_top_liquid_symbols():
     await asyncio.to_thread(update_top_liquid_symbols_sync)
 
 
-# --- CISTA LOGIKA NAKUPU A PREDAJA (TSI + RSI z Bjorgum skriptu) ---
+# --- LOGIKA NAKUPU A PREDAJA (DRZI KYM PLATI PODMIENKA, PREDA PRI SIGNALE PREDAJA) ---
 
 def evaluate_tsi_rsi_logic_sync(symbol: str, bar_tf: str = "15m") -> dict:
     """
-    Cista logika nakupu a predaja podla Bjorgum skriptu (TSI + RSI):
-      - Nakup:  tsi > tsl a zaroven rsi > 50 (volitelne aj crossover)
-      - Predaj: tsi < tsl a zaroven rsi < 50 (volitelne aj crossunder)
-    Vsetky ostatne pravidla z povodneho kodu su vynechane.
+    - Nakup:  tsi > tsl a zaroven rsi > hranica (volitelne len pri pretini)
+    - Drzanie: pozicia sa drzi, kym nenastane predajny signal
+    - Predaj: tsi < tsl a zaroven rsi < hranica (alebo crossunder ked je zapnute require_cross_entry)
     """
     coin_key = symbol.split("-")[0]
     try:
@@ -649,7 +638,6 @@ def evaluate_tsi_rsi_logic_sync(symbol: str, bar_tf: str = "15m") -> dict:
             }
             return {"buy": False, "sell": False, "sell_reason": "", "price": 0.0}
 
-        # Pouzivame uzavrete sviecky (bez aktualne sa tvoriacej [-1]), aby signaly nepreblikovali
         candles = list(reversed(res["data"]))[:-1]
         closes = [safe_float(c[4]) for c in candles if safe_float(c[4]) > 0]
         if len(closes) < 28:
@@ -671,29 +659,24 @@ def evaluate_tsi_rsi_logic_sync(symbol: str, bar_tf: str = "15m") -> dict:
         cur_tsl = tsl[idx]
         cur_rsi = rsi[idx]
 
-        # Zakladne podmienky zo skriptu:
-        # buy  = tsi > tsl and rsi > 50
-        # sell = tsi < tsl and rsi < 50
         base_buy = (cur_tsi > cur_tsl) and (cur_rsi > rsi_mid)
         base_sell = (cur_tsi < cur_tsl) and (cur_rsi < rsi_mid)
 
         if require_cross:
-            cross_buy = _crossover(tsi, tsl, idx) or _cross_scalar_up(rsi, rsi_mid, idx)
-            cross_sell = _crossunder(tsi, tsl, idx) or _cross_scalar_down(rsi, rsi_mid, idx)
-            buy_signal = base_buy and cross_buy
-            sell_signal = base_sell and cross_sell
+            buy_signal = base_buy and (_crossover(tsi, tsl, idx) or _cross_scalar_up(rsi, rsi_mid, idx))
+            sell_signal = base_sell and (_crossunder(tsi, tsl, idx) or _cross_scalar_down(rsi, rsi_mid, idx))
         else:
             buy_signal = base_buy
             sell_signal = base_sell
 
         if sell_signal:
-            sig_label = "SELL (TSI < TSL & RSI < 50)"
+            sig_label = f"SELL (TSI < TSL & RSI < {rsi_mid:.0f})"
             color_code = "red"
         elif buy_signal:
-            sig_label = "BUY (TSI > TSL & RSI > 50)"
+            sig_label = f"BUY / DRZAT (TSI > TSL & RSI > {rsi_mid:.0f})"
             color_code = "green"
         else:
-            sig_label = "WAIT"
+            sig_label = "HOLD / CAKAT"
             color_code = "muted"
 
         MARKET_SCANNER_CACHE[coin_key] = {
@@ -709,7 +692,7 @@ def evaluate_tsi_rsi_logic_sync(symbol: str, bar_tf: str = "15m") -> dict:
         return {
             "buy": buy_signal,
             "sell": sell_signal,
-            "sell_reason": "TSI < TSL a RSI < 50" if sell_signal else "",
+            "sell_reason": f"Signal predaja: TSI < TSL a RSI < {rsi_mid:.0f}" if sell_signal else "",
             "price": cur_price,
         }
     except Exception as e:
@@ -786,8 +769,8 @@ async def execute_autonomous_buy(okx_symbol: str):
             "tf": CURRENT_TIMEFRAME,
         }
         save_persistent_data()
-        log_event(f"NAKUP [TSI+RSI] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} ({actual_spent:.2f} {ACTIVE_BALANCE_CCY})", persist=True)
-        send_telegram_msg(f"<b>NAKUP [TSI > TSL &amp; RSI &gt; 50]</b>\n<b>Par:</b> {okx_symbol}\n<b>Cena:</b> {current_price:.4f}")
+        log_event(f"NAKUP [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} ({actual_spent:.2f} {ACTIVE_BALANCE_CCY}) - drzim do signalu predaja.", persist=True)
+        send_telegram_msg(f"<b>NAKUP [{CURRENT_TIMEFRAME}]</b>\n<b>Par:</b> {okx_symbol}\n<b>Cena:</b> {current_price:.4f}")
 
 
 async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
@@ -859,15 +842,15 @@ async def close_trade_position(coin: str, reason: str):
 
 async def positions_monitor_loop():
     """
-    Sleduje otvorene pozicie a predava cisto vtedy, ked nastane predajny signal (TSI < TSL and RSI < 50).
-    Ziadne ine automaticke stop/TP/trailing pravidla.
+    Drzi otvorenu poziciu kym nepride signal k predaju.
+    Ked pride signal k predaju, okamzite poziciu preda.
     """
     global CURRENT_STAGE
     await asyncio.sleep(3)
     while True:
         try:
             if not ACTIVE_TRADES:
-                CURRENT_STAGE = f"STAV: {'Aktivny' if IS_BOT_ACTIVE else 'Pozastaveny'} ({CURRENT_TIMEFRAME} · Cista logika TSI + RSI)"
+                CURRENT_STAGE = f"STAV: {'Aktivny' if IS_BOT_ACTIVE else 'Pozastaveny'} ({CURRENT_TIMEFRAME} · Drzi kym plati podmienka, preda pri signale predaja)"
                 await asyncio.sleep(4)
                 continue
 
@@ -900,10 +883,10 @@ async def positions_monitor_loop():
 
                 sig = await evaluate_tsi_rsi_logic(symbol, bar_tf=tf_str)
                 if sig.get("sell", False):
-                    await close_trade_position(coin, sig.get("sell_reason") or "TSI < TSL & RSI < 50")
+                    await close_trade_position(coin, sig.get("sell_reason") or "Signal predaja")
                     continue
 
-                CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
+                CURRENT_STAGE = f"STAV: Drzim {len(ACTIVE_TRADES)} poz. | {symbol} ({pnl_pct:+.2f}%) - cakam na signal predaja"
                 await asyncio.sleep(0.25)
         except Exception as e:
             log_event(f"Chyba v monitore pozicii: {e}")
@@ -911,11 +894,8 @@ async def positions_monitor_loop():
 
 
 async def scanner_loop():
-    """
-    Skenuje pary a nakupuje cisto vtedy, ked nastane nakupny signal (TSI > TSL and RSI > 50).
-    """
     await asyncio.sleep(3)
-    log_event(f"Skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} parov (Cista logika TSI + RSI).")
+    log_event(f"Skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} parov.")
     while True:
         try:
             _prune_old_logs()
@@ -962,7 +942,7 @@ async def top_symbols_loop():
 async def lifespan(app: FastAPI):
     load_persistent_data()
     await update_top_liquid_symbols()
-    log_event(f"Bot (Cista logika TSI + RSI) spusteny | Stav: {STATE_FILE}", persist=True)
+    log_event(f"Bot spusteny | Stav: {STATE_FILE}", persist=True)
     t1 = asyncio.create_task(positions_monitor_loop())
     t2 = asyncio.create_task(scanner_loop())
     t3 = asyncio.create_task(top_symbols_loop())
@@ -982,7 +962,7 @@ app = FastAPI(lifespan=lifespan)
 async def toggle_bot():
     global IS_BOT_ACTIVE, CURRENT_STAGE
     IS_BOT_ACTIVE = not IS_BOT_ACTIVE
-    CURRENT_STAGE = f"STAV: {'Aktivny' if IS_BOT_ACTIVE else 'Pozastaveny'} ({CURRENT_TIMEFRAME} · Cista logika TSI + RSI)"
+    CURRENT_STAGE = f"STAV: {'Aktivny' if IS_BOT_ACTIVE else 'Pozastaveny'} ({CURRENT_TIMEFRAME})"
     log_event(f"Bot: {'AKTIVNY' if IS_BOT_ACTIVE else 'POZASTAVENY'}", persist=True)
     return JSONResponse({"status": "success", "is_bot_active": IS_BOT_ACTIVE})
 
@@ -1038,7 +1018,7 @@ async def update_strategy_settings(request: Request):
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
-        log_event("Nastavenia TSI + RSI ulozene.", persist=True)
+        log_event("Nastavenia ulozene.", persist=True)
         return JSONResponse({"status": "success", "settings": SETTINGS})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -1135,7 +1115,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BJORGUM TSI + RSI BOT</title>
+    <title>BJORGUM BOT</title>
     <style>
         body { background: #050811; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; padding: 18px; }
         .wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
@@ -1163,10 +1143,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <div class="card">
         <div class="row">
             <div>
-                <h2 style="margin:0;">BJORGUM TSI + RSI BOT</h2>
+                <h2 style="margin:0;">BJORGUM BOT</h2>
                 <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
                     Zostatok: <b id="bal">-- USDC</b> | TF: <b id="tf">{{ CURRENT_TIMEFRAME }}</b> |
-                    Logika: <b>BUY (TSI &gt; TSL &amp; RSI &gt; {{ SETTINGS.rsi_threshold }})</b> / <b>SELL (TSI &lt; TSL &amp; RSI &lt; {{ SETTINGS.rsi_threshold }})</b>
+                    Rezim: <b>Drzi kym plati podmienka, preda pri signale predaja</b>
                 </div>
             </div>
             <div class="btns">
@@ -1206,7 +1186,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-        <b>Parametre TSI + RSI</b>
+        <b>Parametre strategie</b>
         <div class="btns" style="margin-top:8px;">
             <label>TSI Short <input id="p-short" type="number" value="{{ SETTINGS.tsi_short }}" style="width:60px;"></label>
             <label>TSI Long <input id="p-long" type="number" value="{{ SETTINGS.tsi_long }}" style="width:60px;"></label>
@@ -1227,7 +1207,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-        <b>Skener (TSI + RSI)</b>
+        <b>Skener</b>
         <table>
             <thead><tr><th>Par</th><th>Cena</th><th>TSI</th><th>TSL</th><th>RSI</th><th>Signal</th></tr></thead>
             <tbody id="sc-body"><tr><td colspan="6" style="color:#64748b;">Nacitavam...</td></tr></tbody>
