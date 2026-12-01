@@ -14,7 +14,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from jinja2 import Template
 import uvicorn
 
@@ -115,6 +115,8 @@ CURRENT_TIMEFRAME = "20M"
 CURRENT_STAGE = "STAV: Cisty start bota (20M · Bjorgum SAR Long-Only · TP 0.9% + TTP)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
+REGIME_CONFIRM_STREAK = 0
+PENDING_MARKET_REGIME = "BULL"
 LAST_SIDEWAYS_ALERT_TS = 0.0
 SIDEWAYS_ALERT_COOLDOWN_SEC = 1800
 LAST_BALANCE_ERROR_LOG_TS = 0.0
@@ -178,6 +180,7 @@ SETTINGS = {
     "max_budget_cap": 1000.0,
     "compounding_enabled": False,
     "use_btc_filter": False,
+    "block_bear_sideways_buys": True,
     "reentry_cooldown_sec": 30,
     "shadow_sim_enabled": True,
     **TF_20M_PRESET,
@@ -381,7 +384,7 @@ def load_persistent_data():
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
         saved_log_24h = payload.get("log_entries_24h")
         if isinstance(saved_log_24h, list):
-            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:1500]
+            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:5000]
         saved_log_2h = payload.get("log_entries")
         if isinstance(saved_log_2h, list):
             SYSTEM_LOG_ENTRIES[:] = saved_log_2h[:500]
@@ -412,8 +415,8 @@ def log_event(msg: str, persist: bool = False):
     if len(SYSTEM_LOG_ENTRIES) > 500:
         del SYSTEM_LOG_ENTRIES[500:]
     SYSTEM_LOG_24H_ENTRIES.insert(0, entry_obj)
-    if len(SYSTEM_LOG_24H_ENTRIES) > 1500:
-        del SYSTEM_LOG_24H_ENTRIES[1500:]
+    if len(SYSTEM_LOG_24H_ENTRIES) > 5000:
+        del SYSTEM_LOG_24H_ENTRIES[5000:]
     _prune_old_logs(now_ts)
     print(line, flush=True)
     if persist:
@@ -1775,6 +1778,42 @@ async def positions_exit_monitor_loop():
         await asyncio.sleep(4)
 
 
+def update_confirmed_market_regime(raw_regime: str, raw_sideways: bool, required_streak: int = 2) -> tuple[str, bool]:
+    """Vyhladi kratkodobe preblikavanie medzi BULL / SIDEWAYS / BEAR."""
+    global MARKET_REGIME, IS_SIDEWAYS_MARKET, REGIME_CONFIRM_STREAK, PENDING_MARKET_REGIME
+    normalized = "SIDEWAYS" if raw_sideways else str(raw_regime or "BULL").upper()
+    if normalized == MARKET_REGIME:
+        PENDING_MARKET_REGIME = normalized
+        REGIME_CONFIRM_STREAK = 0
+        return MARKET_REGIME, (MARKET_REGIME == "SIDEWAYS")
+
+    if normalized == PENDING_MARKET_REGIME:
+        REGIME_CONFIRM_STREAK += 1
+    else:
+        PENDING_MARKET_REGIME = normalized
+        REGIME_CONFIRM_STREAK = 1
+
+    if REGIME_CONFIRM_STREAK >= max(1, required_streak):
+        old_reg = MARKET_REGIME
+        MARKET_REGIME = normalized
+        IS_SIDEWAYS_MARKET = (MARKET_REGIME == "SIDEWAYS")
+        REGIME_CONFIRM_STREAK = 0
+        log_event(f"Zmena trzoveho rezimu: {old_reg} -> {MARKET_REGIME}", persist=True)
+
+    return MARKET_REGIME, (MARKET_REGIME == "SIDEWAYS")
+
+
+def is_auto_buy_blocked_by_regime() -> tuple[bool, str]:
+    """Vrati (True, dovod) ak je zapnuty filter a trh je SIDEWAYS alebo BEAR."""
+    if not bool(SETTINGS.get("block_bear_sideways_buys", True)):
+        return False, ""
+    if IS_SIDEWAYS_MARKET or MARKET_REGIME == "SIDEWAYS":
+        return True, "Bocny trh (SIDEWAYS) - automaticke nakupy pozastavene"
+    if MARKET_REGIME == "BEAR":
+        return True, "Medvedi trh (BEAR) - automaticke nakupy pozastavene"
+    return False, ""
+
+
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME
     await asyncio.sleep(3)
@@ -1785,11 +1824,16 @@ async def autonomous_scanner_loop():
             tf_str = CURRENT_TIMEFRAME.lower()
             max_allowed = int(SETTINGS.get("max_parallel", 1))
 
-            regime_now, sideways_now = await get_market_regime_and_sideways(tf_str)
-            MARKET_REGIME = regime_now
-            IS_SIDEWAYS_MARKET = sideways_now
+            raw_regime, raw_sideways = await get_market_regime_and_sideways(tf_str)
+            regime_now, sideways_now = update_confirmed_market_regime(raw_regime, raw_sideways, required_streak=2)
+            regime_blocked, regime_block_reason = is_auto_buy_blocked_by_regime()
 
-            can_buy_now = IS_BOT_ACTIVE and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
+            can_buy_now = (
+                IS_BOT_ACTIVE
+                and (not regime_blocked)
+                and (len(ACTIVE_TRADES) < max_allowed)
+                and (await check_btc_health())
+            )
 
             for symbol in list(TOP_LIQUID_SYMBOLS):
                 if symbol in EXCLUDED_SYMBOLS:
@@ -1797,10 +1841,17 @@ async def autonomous_scanner_loop():
                 coin_name = symbol.split("-")[0].upper()
                 now_ts = time.time()
 
+                # Vyhodnotenie SAR + Shadow simulator bezia vzdy aj pocas BEAR / SIDEWAYS
                 sig = await evaluate_sar_long_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
                 update_shadow_trades_from_scanner()
 
                 if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
+                    await asyncio.sleep(0.15)
+                    continue
+
+                if regime_blocked:
+                    if sig.get("buy", False):
+                        log_block_throttled(symbol, regime_block_reason, cooldown_sec=300.0)
                     await asyncio.sleep(0.15)
                     continue
 
@@ -1819,7 +1870,11 @@ async def autonomous_scanner_loop():
                 await asyncio.sleep(0.25)
 
             pick = await scan_top_gainers_ai(tf_str)
-            if can_buy_now and len(ACTIVE_TRADES) < max_allowed and pick and pick.get("can_buy"):
+            if pick and pick.get("can_buy") and regime_blocked:
+                g_sym = str(pick.get("symbol", "")).upper()
+                if g_sym:
+                    log_block_throttled(g_sym, f"Top Gainer ({regime_block_reason})", cooldown_sec=300.0)
+            elif can_buy_now and len(ACTIVE_TRADES) < max_allowed and pick and pick.get("can_buy"):
                 g_sym = str(pick.get("symbol", "")).upper()
                 g_coin = str(pick.get("coin", "")).upper()
                 now_ts = time.time()
@@ -1985,8 +2040,11 @@ async def set_tf(tf_val: str):
 async def api_scan_top_gainers():
     pick = await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
     max_allowed = int(SETTINGS.get("max_parallel", 1))
-    can_buy_now = IS_BOT_ACTIVE and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
-    if can_buy_now and pick and pick.get("can_buy"):
+    regime_blocked, regime_block_reason = is_auto_buy_blocked_by_regime()
+    can_buy_now = IS_BOT_ACTIVE and (not regime_blocked) and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
+    if pick and pick.get("can_buy") and regime_blocked:
+        log_block_throttled(str(pick.get("symbol", "TOP_GAINER")).upper(), regime_block_reason, cooldown_sec=180.0)
+    elif can_buy_now and pick and pick.get("can_buy"):
         g_sym = str(pick.get("symbol", "")).upper()
         g_coin = str(pick.get("coin", "")).upper()
         now_ts = time.time()
@@ -2027,6 +2085,75 @@ async def api_clear_logs():
     LAST_LOG_PRUNE_STR = get_sk_time_str()
     log_event("Systemove logy precistene.", persist=True)
     return JSONResponse({"status": "success"})
+
+
+@app.post("/api/toggle-regime-filter")
+async def toggle_regime_filter():
+    SETTINGS["block_bear_sideways_buys"] = not SETTINGS.get("block_bear_sideways_buys", True)
+    status_str = "ZAPNUTY" if SETTINGS["block_bear_sideways_buys"] else "VYPNUTY"
+    save_persistent_data()
+    log_event(f"Filter zakazu nakupov pri BEAR/SIDEWAYS: {status_str}", persist=True)
+    return JSONResponse({
+        "status": "success",
+        "block_bear_sideways_buys": SETTINGS["block_bear_sideways_buys"],
+        "market_regime": MARKET_REGIME,
+    })
+
+
+@app.get("/api/download-logs-24h")
+async def download_logs_24h(fmt: str = "log", category: str = "ALL"):
+    """Stiahne logy za poslednych 24 hodin ako .log alebo .json subor."""
+    now_ts = time.time()
+    _prune_old_logs(now_ts)
+    cutoff_24h = now_ts - LOG_24H_RETENTION_SEC
+    cat_filter = str(category or "ALL").upper().strip()
+
+    entries_24h = [
+        e for e in reversed(SYSTEM_LOG_24H_ENTRIES)
+        if safe_float(e.get("ts"), 0.0) >= cutoff_24h
+        and (cat_filter == "ALL" or str(e.get("category", "")).upper() == cat_filter)
+    ]
+
+    try:
+        sk_tz = ZoneInfo("Europe/Bratislava")
+    except Exception:
+        sk_tz = timezone(timedelta(hours=1))
+    stamp = datetime.now(sk_tz).strftime("%Y-%m-%d_%H-%M")
+
+    if str(fmt).lower() == "json":
+        payload = {
+            "exported_at": datetime.now(sk_tz).isoformat(),
+            "window_hours": 24,
+            "market_regime": MARKET_REGIME,
+            "block_bear_sideways_buys": bool(SETTINGS.get("block_bear_sideways_buys", True)),
+            "count": len(entries_24h),
+            "entries": entries_24h,
+        }
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+        filename = f"apex_sar_logs_24h_{stamp}.json"
+        return Response(
+            content=content,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    header_lines = [
+        f"=== APEX SAR BOT - EXPORT LOGOV ZA POSLEDNYCH 24H ({stamp}) ===",
+        f"Aktualny rezim trhu: {MARKET_REGIME} | Filter BEAR/SIDEWAYS: {'ON' if SETTINGS.get('block_bear_sideways_buys', True) else 'OFF'}",
+        f"Kategoria: {cat_filter} | Pocet zaznamov: {len(entries_24h)}",
+        "=" * 72,
+        "",
+    ]
+    body_lines = [e.get("line", "") for e in entries_24h if e.get("line")]
+    if not body_lines:
+        body_lines = ["Ziadne zaznamy v 24h okne pre zvoleny filter."]
+    content = "\n".join(header_lines + body_lines) + "\n"
+    filename = f"apex_sar_logs_24h_{stamp}.log"
+    return Response(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/api/update-strategy-settings")
@@ -3649,7 +3776,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                                     "<td class='" + cls + "'>" + sign + netP.toFixed(2) + "% (" + sign + netU.toFixed(2) + " $)</td>" +
                                     "<td>" + (grU >= 0 ? "+" : "") + grU.toFixed(2) + " $</td>" +
                                     "<td>" + prot + "</td>" +
-                                    "<td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + coin + "\")'>SELL</button></td>" +
+                                    "<td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + coin + "\")'>SELL</button>
+<a href="/api/download-logs-24h?fmt=log" download class="btn-chip" style="text-decoration:none;">Stiahnuť 24h logy (.log)</a>
+<button type="button" class="btn-chip" onclick="postAction('/api/toggle-regime-filter')">BEAR/SIDEWAYS Filter</button></td>" +
                                 "</tr>"
                             );
                         }).join("");
