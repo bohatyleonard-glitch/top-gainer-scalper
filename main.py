@@ -3118,7 +3118,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <button class="btn btn-mini" id="log-filter-TRADE" onclick="setLogFilter('TRADE')">Obchody</button>
                     <button class="btn btn-mini" id="log-filter-FILTER" onclick="setLogFilter('FILTER')">Filtre</button>
                     <button class="btn btn-mini" id="log-filter-ERROR" onclick="setLogFilter('ERROR')">Chyby</button>
-                    <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.45);color:#fda4af;" onclick="clearSystemLogs()">VYCISTIT LOGY</button>
+                    <a href="/api/download-logs-24h?fmt=log" download class="btn btn-mini" style="text-decoration:none;">STIAHNUŤ 24H LOGY (.LOG)</a><a href="/api/download-logs-24h?fmt=json" download class="btn btn-mini" style="text-decoration:none;">24H (.JSON)</a><button type="button" class="btn btn-mini" id="regime-filter-btn" onclick="toggleRegimeFilter()">BEAR/SIDEWAYS: ON</button><button class="btn btn-mini" style="border-color:rgba(244,63,94,0.45);color:#fda4af;" onclick="clearSystemLogs()">VYCISTIT LOGY</button>
                 </div>
             </div>
             <div class="quantum-panel logs-box" id="logs-container">
@@ -3578,6 +3578,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js && js.status === "success") showToast("Logy precistene.", "ok");
         }
 
+        async function toggleRegimeFilter() {
+            const js = await postAction("/api/toggle-regime-filter");
+            if (js && js.status === "success") {
+                showToast("Filter BEAR/SIDEWAYS: " + (js.block_bear_sideways_buys ? "ZAPNUTY" : "VYPNUTY"), "ok");
+            }
+        }
+
         function syncInputsFromSettings(s) {
             if (!s) return;
             if (document.getElementById("sar-start")) document.getElementById("sar-start").value = s.sar_start;
@@ -3697,6 +3704,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     compBtn.textContent = "COMPOUND: " + (compoundingEnabled ? "ON" : "OFF");
                     compBtn.classList.toggle("btn-active-pill", compoundingEnabled);
                 }
+                const regBtn = document.getElementById("regime-filter-btn");
+                if (regBtn) {
+                    const regEnabled = s.block_bear_sideways_buys !== false;
+                    regBtn.textContent = "BEAR/SIDEWAYS: " + (regEnabled ? "ON" : "OFF");
+                    regBtn.classList.toggle("btn-active-pill", regEnabled);
+                }
 
                 document.querySelectorAll(".tf-btn").forEach((b) => {
                     b.classList.toggle("btn-active-pill", String(b.dataset.tf || "").toUpperCase() === String(currentTf).toUpperCase());
@@ -3776,9 +3789,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                                     "<td class='" + cls + "'>" + sign + netP.toFixed(2) + "% (" + sign + netU.toFixed(2) + " $)</td>" +
                                     "<td>" + (grU >= 0 ? "+" : "") + grU.toFixed(2) + " $</td>" +
                                     "<td>" + prot + "</td>" +
-                                    "<td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + coin + "\")'>SELL</button>
-<a href="/api/download-logs-24h?fmt=log" download class="btn-chip" style="text-decoration:none;">Stiahnuť 24h logy (.log)</a>
-<button type="button" class="btn-chip" onclick="postAction('/api/toggle-regime-filter')">BEAR/SIDEWAYS Filter</button></td>" +
+                                    "<td><button class='btn btn-mini btn-sell' onclick='sellSingleCoin(\"" + coin + "\")'>SELL</button></td>" +
                                 "</tr>"
                             );
                         }).join("");
