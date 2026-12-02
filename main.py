@@ -71,9 +71,9 @@ def _resolve_state_file_path() -> str:
         with open(test_p, "w", encoding="utf-8") as tf:
             tf.write("ok")
         os.remove(test_p)
-        return "/var/data/apex_bjorgum_sar_state.json"
+        return "/var/data/apex_t3_fast_state.json"
     except Exception:
-        return "apex_bjorgum_sar_state.json"
+        return "apex_t3_fast_state.json"
 
 
 def _resolve_shadow_trades_path() -> str:
@@ -82,8 +82,8 @@ def _resolve_shadow_trades_path() -> str:
         return custom_path
     state_dir = os.path.dirname(_resolve_state_file_path())
     if state_dir and os.path.isdir(state_dir):
-        return os.path.join(state_dir, "shadow_sar_trades.json")
-    return "shadow_sar_trades.json"
+        return os.path.join(state_dir, "shadow_t3_trades.json")
+    return "shadow_t3_trades.json"
 
 
 STATE_FILE = _resolve_state_file_path()
@@ -112,7 +112,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "20M"
-CURRENT_STAGE = "STAV: Cisty start bota (20M · Bjorgum SAR Long-Only + T3 Fast Exit)..."
+CURRENT_STAGE = "STAV: Cisty start bota (20M · T3 Fast Long-Only + T3 Fast Exit)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 REGIME_CONFIRM_STREAK = 0
@@ -157,7 +157,7 @@ TF_20M_PRESET = {
     "sar_inc": 0.043,
     "sar_max": 0.340,
     "exit_mode": "T3_FAST",
-    "t3_len": 8,
+    "t3_len": 5,
     "t3_vfactor": 0.7,
     "only_confirmed": True,
     "strict_buy_sell_cycle": True,
@@ -501,6 +501,67 @@ def calc_t3_fast_series(closes: list[float], length: int = 8, vfactor: float = 0
             e6.append(v6)
 
     return [c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i] for i in range(len(closes))]
+
+
+def evaluate_t3_fast_colors(
+    closes: list[float],
+    length: int = 5,
+    vfactor: float = 0.7,
+    live_price: float | None = None,
+) -> dict:
+    """
+    Vyhodnoti farbu a preklopenie Tillson T3 Fast ciary:
+    - modra (rastuca): curr_t3 >= prev_t3
+    - cervena (klesajuca): curr_t3 < prev_t3
+    - turned_blue: predosla sviecka bola cervena (prev_t3 < prev2_t3) a aktualna je modra (curr_t3 >= prev_t3)
+    - turned_red: predosla sviecka bola modra (prev_t3 >= prev2_t3) a aktualna je cervena (curr_t3 < prev_t3)
+    """
+    series = list(closes)
+    if live_price is not None and live_price > 0:
+        if series:
+            series[-1] = live_price
+        else:
+            series.append(live_price)
+    if len(series) < 3:
+        last_val = series[-1] if series else 0.0
+        return {
+            "t3_val": last_val,
+            "prev_t3": last_val,
+            "is_blue": False,
+            "is_red": False,
+            "turned_blue": False,
+            "turned_red": False,
+            "t3_slope_pct": 0.0,
+        }
+    t3 = calc_t3_fast_series(series, length=length, vfactor=vfactor)
+    idx = len(t3) - 1
+    curr_t3 = t3[idx]
+    prev_t3 = t3[idx - 1]
+    prev2_t3 = t3[idx - 2]
+
+    is_blue = curr_t3 >= prev_t3
+    was_blue = prev_t3 >= prev2_t3
+    turned_blue = (not was_blue) and is_blue
+    turned_red = was_blue and (not is_blue)
+    slope_pct = ((curr_t3 - prev_t3) / prev_t3 * 100.0) if prev_t3 > 0 else 0.0
+
+    return {
+        "t3_val": curr_t3,
+        "prev_t3": prev_t3,
+        "is_blue": is_blue,
+        "is_red": not is_blue,
+        "turned_blue": turned_blue,
+        "turned_red": turned_red,
+        "t3_slope_pct": slope_pct,
+    }
+
+
+def get_breakeven_fee_buffer_pct() -> float:
+    """Vypocita minimalny buffer (%) nad vstupnou cenou pre Break-Even, aby pokryl poplatky za nakup aj predaj."""
+    if not SETTINGS.get("simulate_fees", True):
+        return 0.0
+    one_side = max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.05))
+    return round(one_side * 2.0, 4)
 
 
 def check_t3_fast_turned_red(
@@ -1058,7 +1119,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
         only_confirmed = bool(SETTINGS.get("only_confirmed", True))
         strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
         exit_mode = str(SETTINGS.get("exit_mode", "T3_FAST")).upper()
-        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
+        t3_len = max(1, int(SETTINGS.get("t3_len", 5)))
         t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
 
         for chg_pct, vol_24h, last_p, inst in top_candidates:
@@ -1085,14 +1146,17 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                 idx = len(c_s) - 1
                 sar_val = sar_series[idx]
                 atr_val = atr_series[idx] if atr_series else 0.0
-                is_bull = bull_series[idx]
-                prev_bull = bull_series[idx - 1] if idx >= 1 else is_bull
-                turn_bull = is_bull and (not prev_bull)
+                is_sar_bull = bull_series[idx]
+                prev_sar_bull = bull_series[idx - 1] if idx >= 1 else is_sar_bull
+
+                t3_eval = evaluate_t3_fast_colors(c_s, length=t3_len, vfactor=t3_vf, live_price=None)
+                is_bull = bool(t3_eval["is_blue"])
+                turn_bull = bool(t3_eval["turned_blue"])
 
                 if exit_mode == "T3_FAST":
                     turn_exit, _ = check_t3_fast_turned_red(c_s, length=t3_len, vfactor=t3_vf, live_price=last_p)
                 else:
-                    turn_exit = (not is_bull) and prev_bull
+                    turn_exit = (not is_sar_bull) and prev_sar_bull
 
                 cyc_state = COIN_CYCLE_STATE.get(coin_k, "READY_BUY")
                 if coin_k in ACTIVE_TRADES:
@@ -1105,8 +1169,8 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                     cyc_state = "READY_BUY"
                     COIN_CYCLE_STATE[coin_k] = "READY_BUY"
 
-                sar_state_lbl = "MODRY SAR" if is_bull else "CERVENY SAR"
-                score = 50.0 + (15.0 if is_bull else -20.0) + (18.0 if turn_bull else 0.0) - (15.0 if turn_exit else 0.0)
+                sar_state_lbl = "T3 MODRA" if is_bull else "T3 CERVENA"
+                score = 50.0 + (15.0 if is_bull else -20.0) + (20.0 if turn_bull else 0.0) - (15.0 if turn_exit else 0.0)
                 if vol_24h >= 2000000:
                     score += 8.0
                 if chg_pct > 25.0:
@@ -1124,17 +1188,17 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                         risk_note = "Pozicia otvorena"
                 elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
                     status_color = "yellow"
-                    exec_sig = "CAKA NA NOVY SAR BUY"
-                    risk_note = "Po predaji caka na dalsi obrat na modry SAR"
+                    exec_sig = "CAKA NA NOVY T3 BUY"
+                    risk_note = "Po predaji caka na dalsi obrat T3 z cervenej na modru"
                 elif turn_bull:
                     status_color = "green"
-                    exec_sig = "BUY (SAR MODRY)"
-                    risk_note = "Novy obrat SAR na modry"
+                    exec_sig = "BUY (T3 CERVENA -> MODRA)"
+                    risk_note = "Novy obrat T3 Fast z cervenej na modru"
                     can_buy_candidate = True
                 else:
                     status_color = "muted"
                     exec_sig = sar_state_lbl
-                    risk_note = "Caka na obrat na modry SAR"
+                    risk_note = "Caka na obrat T3 Fast z cervenej na modru"
 
             entry = {
                 "symbol": inst,
@@ -1302,7 +1366,7 @@ def evaluate_sar_long_strategy_sync(
     exit_only_for_active: bool = False,
     live_tick_price: float | None = None,
 ) -> dict:
-    """Vyhodnoti Bjorgum SAR Long-Only strategiu + prepinatelny predaj cez T3_FAST alebo SAR_RED_DOT."""
+    """Vyhodnoti T3 Fast Long-Only strategiu + prepinatelny predaj cez T3_FAST alebo SAR_RED_DOT."""
     global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
     coin_key = symbol.split("-")[0].upper()
     is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
@@ -1344,7 +1408,7 @@ def evaluate_sar_long_strategy_sync(
         sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
         atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
         exit_mode = str(SETTINGS.get("exit_mode", "T3_FAST")).upper()
-        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
+        t3_len = max(1, int(SETTINGS.get("t3_len", 5)))
         t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
 
         sar_series, bull_series = calc_parabolic_sar_series(highs, lows, closes, sar_start, sar_inc, sar_max)
@@ -1357,10 +1421,15 @@ def evaluate_sar_long_strategy_sync(
 
         sar_is_bull = bull_series[idx]
         prev_sar_is_bull = bull_series[idx - 1] if idx >= 1 else sar_is_bull
-
-        sar_turn_bull = sar_is_bull and (not prev_sar_is_bull)
         sar_turn_bear = (not sar_is_bull) and prev_sar_is_bull
 
+        # 1) NAKUPNY VYPOCET (z uzavretej sviecky -> ziadne falosne preblikovanie pocas sviecky)
+        t3_buy_eval = evaluate_t3_fast_colors(closes, length=t3_len, vfactor=t3_vf, live_price=None)
+        t3_is_blue = bool(t3_buy_eval["is_blue"])
+        t3_turn_blue = bool(t3_buy_eval["turned_blue"])
+        t3_slope_pct = safe_float(t3_buy_eval["t3_slope_pct"], 0.0)
+
+        # 2) PREDAJNY VYPOCET (nazivo podla aktualnej ceny -> okamzity exit bez cakania na koniec sviecky)
         t3_turned_red, curr_t3_val = check_t3_fast_turned_red(
             closes,
             length=t3_len,
@@ -1386,7 +1455,7 @@ def evaluate_sar_long_strategy_sync(
             cyc_state = "AWAITING_NEW_BUY"
             COIN_CYCLE_STATE[coin_key] = "AWAITING_NEW_BUY"
 
-        if cyc_state == "AWAITING_NEW_BUY" and sar_turn_bull:
+        if cyc_state == "AWAITING_NEW_BUY" and t3_turn_blue:
             cyc_state = "READY_BUY"
             COIN_CYCLE_STATE[coin_key] = "READY_BUY"
 
@@ -1395,14 +1464,16 @@ def evaluate_sar_long_strategy_sync(
 
         if not is_in_trade:
             if strict_cycle and cyc_state == "AWAITING_NEW_BUY":
-                block_reason = "Caka na dalsi obrat SAR na modry po predaji (BUY->SELL->BUY)"
-            elif sar_turn_bull:
+                block_reason = "Caka na dalsi obrat T3 z cervenej na modru po predaji (BUY->SELL->BUY)"
+            elif t3_turn_blue:
                 final_buy = True
 
-        sar_state_lbl = "MODRY SAR" if sar_is_bull else "CERVENY SAR"
-        sar_dist_pct = ((curr_price - curr_sar) / curr_price * 100.0) if curr_price > 0 else 0.0
+        t3_state_lbl = "T3 MODRA" if t3_is_blue else "T3 CERVENA"
+        t3_dist_pct = ((curr_price - curr_t3_val) / curr_price * 100.0) if (curr_price > 0 and curr_t3_val > 0) else 0.0
 
         use_be = bool(SETTINGS.get("use_breakeven", True))
+        be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.50)
+        be_buf = get_breakeven_fee_buffer_pct()
         use_ttp = bool(SETTINGS.get("use_ttp", True))
         ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.26)
         tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 0.75)
@@ -1413,8 +1484,10 @@ def evaluate_sar_long_strategy_sync(
 
         if is_in_trade:
             t_ref = ACTIVE_TRADES[coin_key]
-            trade_status_txt = f"{safe_float(t_ref.get('entry_price')):.4f}"
-            be_status_txt = f"{safe_float(t_ref.get('entry_price')):.4f}" if (use_be and t_ref.get("be_active", False)) else ("CAKA" if use_be else "VYPNUTY")
+            ent_ref = safe_float(t_ref.get("entry_price"))
+            be_target_p = ent_ref * (1.0 + be_buf / 100.0)
+            trade_status_txt = f"{ent_ref:.4f}"
+            be_status_txt = f"{be_target_p:.4f}" if (use_be and t_ref.get("be_active", False)) else ("CAKA" if use_be else "VYPNUTY")
             ttp_stop_live = t_ref.get("ttp_stop_price")
             ttp_status_txt = f"{safe_float(ttp_stop_live):.4f}" if (use_ttp and t_ref.get("ttp_active", False) and ttp_stop_live) else (f"@{tp_pct_val}%" if use_ttp else "VYPNUTY")
             if bool(t_ref.get("use_fixed_sl", False)) and safe_float(t_ref.get("fixed_sl_price"), 0.0) > 0:
@@ -1425,7 +1498,7 @@ def evaluate_sar_long_strategy_sync(
                 ts_status_txt = "T3 FAST" if exit_mode == "T3_FAST" else f"SAR {curr_sar:.4f}"
         else:
             trade_status_txt = "---"
-            be_status_txt = f"+{safe_float(SETTINGS.get('be_trigger_pct'), 0.5):.2f}%" if use_be else "VYPNUTY"
+            be_status_txt = f"+{be_trig:.2f}% (-> +{be_buf:.2f}%)" if use_be else "VYPNUTY"
             ttp_status_txt = f"+{tp_pct_val}% / -{ttp_trail_pct}%" if use_ttp else "VYPNUTY"
             ts_status_txt = f"SL -{fixed_sl_pct}%" if use_fixed_sl else (f"TS -{trail_pct}%" if use_trailing else ("T3 FAST" if exit_mode == "T3_FAST" else f"SAR {curr_sar:.4f}"))
 
@@ -1439,19 +1512,19 @@ def evaluate_sar_long_strategy_sync(
                 status_color = "cyan"
                 sig_code = "HOLD"
         elif final_buy:
-            exec_sig = "BUY (SAR MODRY · DEMO BLOK)" if is_demo_cooldown else "BUY (SAR MODRY)"
+            exec_sig = "BUY (T3 CERVENA -> MODRA · DEMO BLOK)" if is_demo_cooldown else "BUY (T3 CERVENA -> MODRA)"
             status_color = "green"
             sig_code = "BUY"
         elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
-            exec_sig = "PO PREDAJI · CAKA NA NOVY BUY"
+            exec_sig = "PO PREDAJI · CAKA NA T3 BUY"
             status_color = "yellow"
             sig_code = "WAIT_SELL_CYCLE"
         else:
-            exec_sig = f"{sar_state_lbl} · DEMO BLOK" if is_demo_cooldown else sar_state_lbl
+            exec_sig = f"{t3_state_lbl} · DEMO BLOK" if is_demo_cooldown else t3_state_lbl
             status_color = "muted"
             sig_code = "WAIT"
 
-        sar_conf_score = max(10.0, min(98.0, 50.0 + sar_dist_pct * 8.0 + (22.0 if sar_turn_bull else 0.0)))
+        t3_conf_score = max(10.0, min(98.0, 50.0 + t3_slope_pct * 45.0 + (24.0 if t3_turn_blue else 0.0)))
 
         MARKET_SCANNER_CACHE[coin_key] = {
             "symbol": symbol,
@@ -1459,10 +1532,10 @@ def evaluate_sar_long_strategy_sync(
             "sar_val": round(curr_sar, 5),
             "t3_val": round(curr_t3_val, 5),
             "atr_val": round(curr_atr, 5),
-            "oscillator": round(sar_dist_pct, 2),
-            "sar_state": sar_state_lbl,
-            "impulse": sar_state_lbl,
-            "ai_score": f"{sar_conf_score:.0f}% (SAR)",
+            "oscillator": round(t3_dist_pct, 2),
+            "sar_state": t3_state_lbl,
+            "impulse": t3_state_lbl,
+            "ai_score": f"{t3_conf_score:.0f}% (T3)",
             "trade_status": trade_status_txt,
             "be_status": be_status_txt,
             "ttp_status": ttp_status_txt,
@@ -1471,6 +1544,8 @@ def evaluate_sar_long_strategy_sync(
             "status_color": status_color,
             "exec_signal": exec_sig,
             "signal": sig_code,
+            "t3_turned_blue": t3_turn_blue,
+            "t3_turned_red": t3_turned_red,
             "demo_unsupported": is_demo_cooldown,
         }
 
@@ -1503,7 +1578,7 @@ async def evaluate_sar_long_strategy(
     )
 
 
-async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_tag: str = "SAR_AUTO"):
+async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_tag: str = "T3_FAST_AUTO"):
     global ACTIVE_TRADES, LAST_TRADE_TIME, COIN_CYCLE_STATE
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1624,12 +1699,12 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
             tp_part = ""
         fixed_sl_info = f" | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [SAR Modry Long · Exit: {exit_tag} · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [T3 Fast Cervena -> Modra · Exit: {exit_tag} · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_part}{tp_part}{fixed_sl_info}",
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [SAR Modry Long · Exit: {exit_tag} · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>NAKUP [T3 Fast Cervena -> Modra · Exit: {exit_tag} · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
@@ -1730,7 +1805,7 @@ async def close_trade_position(coin: str, reason: str):
             )
             LAST_TRADE_TIME[coin_upper] = time.time()
             COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-            log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $) -> caka na novy SAR BUY", persist=False)
+            log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $) -> caka na novy T3 BUY", persist=False)
             send_telegram_msg(
                 f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>\n"
                 f"<b>Par:</b> {symbol}\n"
@@ -1845,13 +1920,15 @@ async def positions_exit_monitor_loop():
                 trade["fixed_sl_pct"] = fixed_sl_pct_now
                 trade["fixed_sl_price"] = fixed_sl_price_now
 
+                be_fee_buf = get_breakeven_fee_buffer_pct()
+                be_stop_price = entry_p * (1.0 + (be_fee_buf / 100.0))
                 if use_be and not trade.get("be_active", False):
                     if current_price >= entry_p * (1.0 + (be_trig / 100.0)):
                         trade["be_active"] = True
-                        log_event(f"Break-Even aktivovany pre {symbol} pri +{pnl_pct:.2f}%.")
+                        log_event(f"Break-Even aktivovany pre {symbol} pri +{pnl_pct:.2f}% (ochrana na {be_stop_price:.4f}, +{be_fee_buf:.2f}% na poplatky).")
 
-                if use_be and trade.get("be_active", False) and current_price <= entry_p:
-                    await close_trade_position(coin, "Break-Even Exit (ochrana vstupu)")
+                if use_be and trade.get("be_active", False) and current_price <= be_stop_price:
+                    await close_trade_position(coin, f"Break-Even Exit (ochrana vstupu +{be_fee_buf:.2f}%)")
                     continue
 
                 if use_fixed_sl_now and current_price <= fixed_sl_price_now:
@@ -1861,7 +1938,7 @@ async def positions_exit_monitor_loop():
                 if use_ts and highest_p > entry_p:
                     ts_stop = highest_p * (1.0 - (ts_pct / 100.0))
                     if use_be and trade.get("be_active", False):
-                        ts_stop = max(ts_stop, entry_p)
+                        ts_stop = max(ts_stop, be_stop_price)
                     trade["trail_stop_price"] = ts_stop
                     if current_price <= ts_stop:
                         await close_trade_position(coin, f"Trailing Stop (-{ts_pct}% z maxima)")
@@ -1972,7 +2049,7 @@ async def autonomous_scanner_loop():
                     continue
 
                 if sig.get("buy", False):
-                    await execute_autonomous_buy(symbol, atr_val=safe_float(sig.get("atr_val"), 0.0), source_tag="SAR_AUTO")
+                    await execute_autonomous_buy(symbol, atr_val=safe_float(sig.get("atr_val"), 0.0), source_tag="T3_FAST_AUTO")
                 elif sig.get("block_reason"):
                     log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
@@ -1995,7 +2072,7 @@ async def autonomous_scanner_loop():
                     and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
                     and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 30)))
                 ):
-                    await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_SAR")
+                    await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_T3")
         except Exception as e:
             log_event(f"Chyba v autonomnom skeneri: {e}")
         await asyncio.sleep(10)
@@ -2159,7 +2236,7 @@ async def api_scan_top_gainers():
             and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
             and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 30)))
         ):
-            await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_SAR")
+            await execute_autonomous_buy(g_sym, atr_val=safe_float(pick.get("atr_val"), 0.0), source_tag="TOP_GAINER_T3")
     return JSONResponse({"status": "success", "pick": pick, "top_gainers": TOP_GAINER_SCANNER_CACHE})
 
 
@@ -2271,7 +2348,7 @@ async def update_strategy_settings(request: Request):
         req_mode = str(p.get("exit_mode", SETTINGS.get("exit_mode", "T3_FAST"))).upper().strip()
         if req_mode in {"T3_FAST", "SAR_RED_DOT"}:
             SETTINGS["exit_mode"] = req_mode
-        SETTINGS["t3_len"] = max(1, min(100, int(p.get("t3_len", SETTINGS.get("t3_len", 8)))))
+        SETTINGS["t3_len"] = max(1, min(100, int(p.get("t3_len", SETTINGS.get("t3_len", 5)))))
         SETTINGS["t3_vfactor"] = max(0.0, min(1.0, float(p.get("t3_vfactor", SETTINGS.get("t3_vfactor", 0.7)))))
 
         SETTINGS["only_confirmed"] = bool(p.get("only_confirmed", SETTINGS["only_confirmed"]))
@@ -2805,7 +2882,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <span><i class="legend-dot" style="background:#22d3ee;"></i>BJORGUM_SAR_LONG_ONLY</span>
                         <span><i class="legend-dot" style="background:#10b981;"></i>Prísny cyklus BUY -&gt; SELL -&gt; BUY</span>
                     </div>
-                    <span id="ai-card-file-lbl" class="text-cyan">shadow_sar_trades.json</span>
+                    <span id="ai-card-file-lbl" class="text-cyan">shadow_t3_trades.json</span>
                 </div>
             </div>
 
@@ -2866,7 +2943,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Nastavenia Bjorgum SAR Long-Only (Predaj T3 Fast / SAR červené bodky)</span>
+                <span class="section-title">Nastavenia T3 Fast Long-Only (Predaj T3 Fast / SAR červené bodky)</span>
                 <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">Exit: {{ SETTINGS.exit_mode }} · SAR ({{ SETTINGS.sar_start }}/{{ SETTINGS.sar_inc }}/{{ SETTINGS.sar_max }})</span>
             </div>
             <div class="quantum-panel settings-panel">
@@ -3595,7 +3672,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         async function saveStrategySettings() {
             const payload = {
                 exit_mode: String(document.getElementById("sar-exit-mode")?.value || "T3_FAST"),
-                t3_len: parseInt(document.getElementById("sar-t3-len")?.value || "8", 10),
+                t3_len: parseInt(document.getElementById("sar-t3-len")?.value || "5", 10),
                 t3_vfactor: parseFloat(document.getElementById("sar-t3-vfactor")?.value || "0.7"),
                 sar_start: parseFloat(document.getElementById("sar-start")?.value || "0.043"),
                 sar_inc: parseFloat(document.getElementById("sar-inc")?.value || "0.043"),
@@ -3664,7 +3741,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const exEl = document.getElementById("header-exit-mode");
                 if (exEl) exEl.textContent = s.exit_mode || "T3_FAST";
                 const t3El = document.getElementById("header-t3-cfg");
-                if (t3El) t3El.textContent = (s.t3_len ?? 8) + " / " + (s.t3_vfactor ?? 0.7);
+                if (t3El) t3El.textContent = (s.t3_len ?? 5) + " / " + (s.t3_vfactor ?? 0.7);
                 const hdrAi = document.getElementById("header-ai");
                 if (hdrAi) hdrAi.textContent = "+" + Number(s.tp_pct || 0.75).toFixed(2) + "% / -" + Number(s.ttp_trail_pct || 0.26).toFixed(2) + "%";
 
@@ -3860,7 +3937,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 facEl.textContent = (s.exit_mode === "T3_FAST" ? "Okamžitý predaj T3 Fast (modrá -> červená)" : "Predaj SAR červené bodky") + " · TP +" + Number(s.tp_pct || 0.75) + "% -> TTP -" + Number(s.ttp_trail_pct || 0.26) + "% | SL -" + Number(s.fixed_sl_pct || 1.2) + "%";
             }
             const rTxt = document.getElementById("ai-card-readiness-txt");
-            if (rTxt) rTxt.textContent = "SAR (" + Number(s.sar_start || 0.043) + "/" + Number(s.sar_inc || 0.043) + "/" + Number(s.sar_max || 0.34) + ") · T3 (" + (s.t3_len ?? 8) + "/" + (s.t3_vfactor ?? 0.7) + ")";
+            if (rTxt) rTxt.textContent = "SAR (" + Number(s.sar_start || 0.043) + "/" + Number(s.sar_inc || 0.043) + "/" + Number(s.sar_max || 0.34) + ") · T3 (" + (s.t3_len ?? 5) + "/" + (s.t3_vfactor ?? 0.7) + ")";
             const lastTrEl = document.getElementById("ai-card-last-trade");
             if (lastTrEl) {
                 if (recent.length > 0) {
