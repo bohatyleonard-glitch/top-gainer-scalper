@@ -112,7 +112,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "20M"
-CURRENT_STAGE = "STAV: Cisty start bota (20M · Bjorgum SAR Long-Only · HA + Okamzity cerveny exit)..."
+CURRENT_STAGE = "STAV: Cisty start bota (20M · Bjorgum SAR Long-Only + T3 Fast Exit)..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 REGIME_CONFIRM_STREAK = 0
@@ -152,13 +152,13 @@ SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
-# Predvoleny profil pre 20M TF s prepinacmi Heikin Ashi + Okamzity cerveny SAR exit
 TF_20M_PRESET = {
     "sar_start": 0.043,
     "sar_inc": 0.043,
     "sar_max": 0.340,
-    "use_heikin_ashi": True,
-    "instant_red_sar_exit": True,
+    "exit_mode": "T3_FAST",
+    "t3_len": 8,
+    "t3_vfactor": 0.7,
     "only_confirmed": True,
     "strict_buy_sell_cycle": True,
     "use_atr_risk": False,
@@ -224,7 +224,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
             break
     if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
         cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW", "TTP"]):
+    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW", "TTP", "T3"]):
         cat = "TRADE"
     elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA", "ZAKAZ", "CAKA"]):
         cat = "FILTER"
@@ -466,23 +466,66 @@ def calc_ema_series(values: list[float], length: int) -> list[float]:
     return ema
 
 
-def calc_heikin_ashi_candles(
-    opens: list[float],
-    highs: list[float],
-    lows: list[float],
+def calc_t3_fast_series(closes: list[float], length: int = 8, vfactor: float = 0.7) -> list[float]:
+    """Vypocita Tillson T3 Fast seriu cez 6 kaskadovych EMA."""
+    if not closes:
+        return []
+    a = max(0.0, min(1.0, safe_float(vfactor, 0.7)))
+    c1 = -(a ** 3)
+    c2 = 3.0 * (a ** 2) + 3.0 * (a ** 3)
+    c3 = -6.0 * (a ** 2) - 3.0 * a - 3.0 * (a ** 3)
+    c4 = 1.0 + 3.0 * a + (a ** 3) + 3.0 * (a ** 2)
+    alpha = 2.0 / (max(1, int(length)) + 1.0)
+
+    e1, e2, e3, e4, e5, e6 = [], [], [], [], [], []
+    for i, c in enumerate(closes):
+        if i == 0:
+            e1.append(c)
+            e2.append(c)
+            e3.append(c)
+            e4.append(c)
+            e5.append(c)
+            e6.append(c)
+        else:
+            v1 = c * alpha + e1[-1] * (1.0 - alpha)
+            v2 = v1 * alpha + e2[-1] * (1.0 - alpha)
+            v3 = v2 * alpha + e3[-1] * (1.0 - alpha)
+            v4 = v3 * alpha + e4[-1] * (1.0 - alpha)
+            v5 = v4 * alpha + e5[-1] * (1.0 - alpha)
+            v6 = v5 * alpha + e6[-1] * (1.0 - alpha)
+            e1.append(v1)
+            e2.append(v2)
+            e3.append(v3)
+            e4.append(v4)
+            e5.append(v5)
+            e6.append(v6)
+
+    return [c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i] for i in range(len(closes))]
+
+
+def check_t3_fast_turned_red(
     closes: list[float],
-) -> tuple[list[float], list[float], list[float], list[float]]:
-    """Vypocita Heikin Ashi sviecky (HA_Open, HA_High, HA_Low, HA_Close)."""
-    n = len(closes)
-    if n == 0:
-        return [], [], [], []
-    ha_closes = [(opens[i] + highs[i] + lows[i] + closes[i]) / 4.0 for i in range(n)]
-    ha_opens: list[float] = [(opens[0] + closes[0]) / 2.0]
-    for i in range(1, n):
-        ha_opens.append((ha_opens[i - 1] + ha_closes[i - 1]) / 2.0)
-    ha_highs = [max(highs[i], ha_opens[i], ha_closes[i]) for i in range(n)]
-    ha_lows = [min(lows[i], ha_opens[i], ha_closes[i]) for i in range(n)]
-    return ha_opens, ha_highs, ha_lows, ha_closes
+    length: int = 8,
+    vfactor: float = 0.7,
+    live_price: float | None = None,
+) -> tuple[bool, float]:
+    """Vrati (True, t3_val), ked ciara T3 Fast zmeni farbu z modrej (rastucej) na cervenu (klesajucu)."""
+    series = list(closes)
+    if live_price is not None and live_price > 0:
+        if series:
+            series[-1] = live_price
+        else:
+            series.append(live_price)
+    if len(series) < 3:
+        return False, (series[-1] if series else 0.0)
+    t3 = calc_t3_fast_series(series, length=length, vfactor=vfactor)
+    idx = len(t3) - 1
+    curr_t3 = t3[idx]
+    prev_t3 = t3[idx - 1]
+    prev2_t3 = t3[idx - 2]
+    was_blue = prev_t3 >= prev2_t3
+    turned_red = was_blue and (curr_t3 < prev_t3)
+    return turned_red, curr_t3
 
 
 def calc_parabolic_sar_series(
@@ -579,33 +622,6 @@ def calc_atr_series(highs: list[float], lows: list[float], closes: list[float], 
         else:
             atr_vals.append((atr_vals[-1] * (length - 1) + trs[i]) / length)
     return atr_vals
-
-
-def _extract_ohlc_series(
-    raw_candles: list,
-    only_confirmed: bool = True,
-    use_heikin_ashi: bool = False,
-    include_live_tick_price: float | None = None,
-) -> tuple[list[float], list[float], list[float], list[float]]:
-    """Extrahuje O/H/L/C; pri instant_red_sar_exit vie pripojit aktualnu cenovu sviecku pre okamzity cerveny obrat."""
-    candles = list(reversed(raw_candles))
-    use_candles = candles[:-1] if (only_confirmed and len(candles) >= 2) else candles
-
-    opens = [safe_float(c[1]) for c in use_candles]
-    highs = [safe_float(c[2]) for c in use_candles]
-    lows = [safe_float(c[3]) for c in use_candles]
-    closes = [safe_float(c[4]) for c in use_candles]
-
-    if include_live_tick_price is not None and include_live_tick_price > 0 and closes:
-        last_c = closes[-1]
-        opens.append(last_c)
-        highs.append(max(last_c, include_live_tick_price))
-        lows.append(min(last_c, include_live_tick_price))
-        closes.append(include_live_tick_price)
-
-    if use_heikin_ashi and closes:
-        return calc_heikin_ashi_candles(opens, highs, lows, closes)
-    return opens, highs, lows, closes
 
 
 def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
@@ -967,7 +983,7 @@ def update_shadow_trades_from_scanner():
 
             exit_reason = None
             if str(sc.get("signal", "")) == "SELL":
-                exit_reason = "Shadow SAR SELL (Cerveny SAR)"
+                exit_reason = "Shadow Exit (T3 Fast / SAR)"
             elif st.get("ttp_active", False) and cur_p <= hi_p * (1.0 - ttp_trail / 100.0):
                 exit_reason = f"Shadow TTP (-{ttp_trail:.2f}%)"
             elif gross_pct <= -fixed_sl:
@@ -978,7 +994,7 @@ def update_shadow_trades_from_scanner():
                     "time": get_sk_time_str(),
                     "symbol": sym,
                     "tf": CURRENT_TIMEFRAME,
-                    "mode": "SAR_HA_HYBRID" if SETTINGS.get("use_heikin_ashi") else "SAR_LONG",
+                    "mode": str(SETTINGS.get("exit_mode", "T3_FAST")),
                     "entry_price": round(ent_p, 6),
                     "exit_price": round(cur_p, 6),
                     "pnl_pct": round(net_pct, 2),
@@ -994,7 +1010,7 @@ def update_shadow_trades_from_scanner():
                 SHADOW_OPEN_TRADES[coin_key] = {
                     "symbol": sym,
                     "tf": CURRENT_TIMEFRAME,
-                    "mode": "SAR_HA_HYBRID" if SETTINGS.get("use_heikin_ashi") else "SAR_LONG",
+                    "mode": str(SETTINGS.get("exit_mode", "T3_FAST")),
                     "entry_price": cur_p,
                     "current_price": cur_p,
                     "highest_price": cur_p,
@@ -1040,9 +1056,10 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
         sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
         atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
         only_confirmed = bool(SETTINGS.get("only_confirmed", True))
-        use_ha = bool(SETTINGS.get("use_heikin_ashi", True))
-        instant_red_exit = bool(SETTINGS.get("instant_red_sar_exit", True))
         strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
+        exit_mode = str(SETTINGS.get("exit_mode", "T3_FAST")).upper()
+        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
+        t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
 
         for chg_pct, vol_24h, last_p, inst in top_candidates:
             coin_k = inst.split("-")[0].upper()
@@ -1057,12 +1074,12 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
             can_buy_candidate = False
 
             if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= 10:
-                _, h_s, l_s, c_s = _extract_ohlc_series(
-                    c_res["data"],
-                    only_confirmed=only_confirmed,
-                    use_heikin_ashi=use_ha,
-                    include_live_tick_price=None,
-                )
+                candles = list(reversed(c_res["data"]))
+                use_candles = candles[:-1] if (only_confirmed and len(candles) >= 2) else candles
+                h_s = [safe_float(c[2]) for c in use_candles]
+                l_s = [safe_float(c[3]) for c in use_candles]
+                c_s = [safe_float(c[4]) for c in use_candles]
+
                 sar_series, bull_series = calc_parabolic_sar_series(h_s, l_s, c_s, sar_start, sar_inc, sar_max)
                 atr_series = calc_atr_series(h_s, l_s, c_s, atr_len)
                 idx = len(c_s) - 1
@@ -1072,18 +1089,10 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                 prev_bull = bull_series[idx - 1] if idx >= 1 else is_bull
                 turn_bull = is_bull and (not prev_bull)
 
-                if coin_k in ACTIVE_TRADES and instant_red_exit and use_ha:
-                    _, rh_s, rl_s, rc_s = _extract_ohlc_series(
-                        c_res["data"],
-                        only_confirmed=False,
-                        use_heikin_ashi=False,
-                        include_live_tick_price=last_p,
-                    )
-                    _, r_bull = calc_parabolic_sar_series(rh_s, rl_s, rc_s, sar_start, sar_inc, sar_max)
-                    r_idx = len(rc_s) - 1
-                    turn_bear = (not r_bull[r_idx]) and (r_bull[r_idx - 1] if r_idx >= 1 else True)
+                if exit_mode == "T3_FAST":
+                    turn_exit, _ = check_t3_fast_turned_red(c_s, length=t3_len, vfactor=t3_vf, live_price=last_p)
                 else:
-                    turn_bear = (not is_bull) and prev_bull
+                    turn_exit = (not is_bull) and prev_bull
 
                 cyc_state = COIN_CYCLE_STATE.get(coin_k, "READY_BUY")
                 if coin_k in ACTIVE_TRADES:
@@ -1096,9 +1105,8 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                     cyc_state = "READY_BUY"
                     COIN_CYCLE_STATE[coin_k] = "READY_BUY"
 
-                mode_tag = "HA" if use_ha else "RAW"
-                sar_state_lbl = f"MODRY SAR ({mode_tag})" if is_bull else f"CERVENY SAR ({mode_tag})"
-                score = 50.0 + (15.0 if is_bull else -20.0) + (18.0 if turn_bull else 0.0) - (15.0 if turn_bear else 0.0)
+                sar_state_lbl = "MODRY SAR" if is_bull else "CERVENY SAR"
+                score = 50.0 + (15.0 if is_bull else -20.0) + (18.0 if turn_bull else 0.0) - (15.0 if turn_exit else 0.0)
                 if vol_24h >= 2000000:
                     score += 8.0
                 if chg_pct > 25.0:
@@ -1106,13 +1114,13 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                 ai_score = max(0.0, min(99.0, round(score, 1)))
 
                 if cyc_state == "IN_POSITION":
-                    if turn_bear:
+                    if turn_exit:
                         status_color = "red"
-                        exec_sig = "SELL (SAR CERVENY)"
-                        risk_note = "Signal na predaj otvorenej pozicie"
+                        exec_sig = "SELL (T3 FAST CERVENA)" if exit_mode == "T3_FAST" else "SELL (SAR CERVENY)"
+                        risk_note = "Signal na okamzity predaj otvorenej pozicie"
                     else:
                         status_color = "cyan"
-                        exec_sig = "DRZ (CAKA NA SELL)"
+                        exec_sig = "DRZ (CAKA NA T3 CERVENU)" if exit_mode == "T3_FAST" else "DRZ (CAKA NA SAR SELL)"
                         risk_note = "Pozicia otvorena"
                 elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
                     status_color = "yellow"
@@ -1120,12 +1128,12 @@ def scan_top_gainers_ai_sync(bar_tf: str = "20m") -> dict:
                     risk_note = "Po predaji caka na dalsi obrat na modry SAR"
                 elif turn_bull:
                     status_color = "green"
-                    exec_sig = f"BUY (SAR MODRY · {mode_tag})"
+                    exec_sig = "BUY (SAR MODRY)"
                     risk_note = "Novy obrat SAR na modry"
                     can_buy_candidate = True
                 else:
                     status_color = "muted"
-                    exec_sig = f"MODRY SAR ({mode_tag})" if is_bull else f"CERVENY SAR ({mode_tag})"
+                    exec_sig = sar_state_lbl
                     risk_note = "Caka na obrat na modry SAR"
 
             entry = {
@@ -1294,11 +1302,7 @@ def evaluate_sar_long_strategy_sync(
     exit_only_for_active: bool = False,
     live_tick_price: float | None = None,
 ) -> dict:
-    """Vyhodnoti Bjorgum SAR Long-Only strategiu:
-    - Entry/SAR skener pouziva normalne alebo Heikin Ashi sviecky podla SETTINGS['use_heikin_ashi'].
-    - Pri otvorenej pozicii ak je zapnute SETTINGS['instant_red_sar_exit'] a pouziva sa HA,
-      cerveny obrat SAR sa vyhodnocuje okamzite z aktualnej trhovej ceny na normalnych svieckach.
-    """
+    """Vyhodnoti Bjorgum SAR Long-Only strategiu + prepinatelny predaj cez T3_FAST alebo SAR_RED_DOT."""
     global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
     coin_key = symbol.split("-")[0].upper()
     is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
@@ -1327,21 +1331,21 @@ def evaluate_sar_long_strategy_sync(
             }
             return {"buy": False, "sell": False, "sell_reason": "", "sar_val": 0.0, "atr_val": 0.0, "block_reason": ""}
 
+        candles = list(reversed(res["data"]))
         only_confirmed = bool(SETTINGS.get("only_confirmed", True))
-        use_ha = bool(SETTINGS.get("use_heikin_ashi", True))
-        instant_red_exit = bool(SETTINGS.get("instant_red_sar_exit", True))
+        use_candles = candles[:-1] if (only_confirmed and len(candles) >= 2) else candles
 
-        _, highs, lows, closes = _extract_ohlc_series(
-            res["data"],
-            only_confirmed=only_confirmed,
-            use_heikin_ashi=use_ha,
-            include_live_tick_price=None,
-        )
+        highs = [safe_float(c[2]) for c in use_candles]
+        lows = [safe_float(c[3]) for c in use_candles]
+        closes = [safe_float(c[4]) for c in use_candles]
 
         sar_start = safe_float(SETTINGS.get("sar_start"), 0.043)
         sar_inc = safe_float(SETTINGS.get("sar_inc"), 0.043)
         sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
         atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
+        exit_mode = str(SETTINGS.get("exit_mode", "T3_FAST")).upper()
+        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
+        t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
 
         sar_series, bull_series = calc_parabolic_sar_series(highs, lows, closes, sar_start, sar_inc, sar_max)
         atr_series = calc_atr_series(highs, lows, closes, atr_len)
@@ -1355,27 +1359,23 @@ def evaluate_sar_long_strategy_sync(
         prev_sar_is_bull = bull_series[idx - 1] if idx >= 1 else sar_is_bull
 
         sar_turn_bull = sar_is_bull and (not prev_sar_is_bull)
-
-        # Okamzity predaj na cerveny SAR (bez cakania na uzavretie sviecky / HA lag)
         sar_turn_bear = (not sar_is_bull) and prev_sar_is_bull
-        sell_reason = f"SAR obrat na cerveny (SELL) ({symbol})" if sar_turn_bear else ""
+
+        t3_turned_red, curr_t3_val = check_t3_fast_turned_red(
+            closes,
+            length=t3_len,
+            vfactor=t3_vf,
+            live_price=live_tick_price,
+        )
+
+        if exit_mode == "T3_FAST":
+            exit_signal_active = t3_turned_red
+            sell_reason = f"T3 Fast zmena z modrej na cervenu ({symbol} @ {curr_t3_val:.4f})" if exit_signal_active else ""
+        else:
+            exit_signal_active = sar_turn_bear
+            sell_reason = f"SAR cervene bodky (SELL) ({symbol})" if exit_signal_active else ""
 
         is_in_trade = coin_key in ACTIVE_TRADES
-        if is_in_trade and instant_red_exit:
-            _, raw_h, raw_l, raw_c = _extract_ohlc_series(
-                res["data"],
-                only_confirmed=False,
-                use_heikin_ashi=False,
-                include_live_tick_price=live_tick_price,
-            )
-            if len(raw_c) >= 2:
-                _, raw_bull = calc_parabolic_sar_series(raw_h, raw_l, raw_c, sar_start, sar_inc, sar_max)
-                r_idx = len(raw_c) - 1
-                raw_turn_bear = (not raw_bull[r_idx]) and raw_bull[r_idx - 1]
-                if raw_turn_bear:
-                    sar_turn_bear = True
-                    sell_reason = f"OKAMZITY cerveny SAR exit ({symbol})"
-
         strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
         cyc_state = COIN_CYCLE_STATE.get(coin_key, "READY_BUY")
 
@@ -1399,8 +1399,7 @@ def evaluate_sar_long_strategy_sync(
             elif sar_turn_bull:
                 final_buy = True
 
-        mode_lbl = "HA" if use_ha else "RAW"
-        sar_state_lbl = f"MODRY SAR ({mode_lbl})" if sar_is_bull else f"CERVENY SAR ({mode_lbl})"
+        sar_state_lbl = "MODRY SAR" if sar_is_bull else "CERVENY SAR"
         sar_dist_pct = ((curr_price - curr_sar) / curr_price * 100.0) if curr_price > 0 else 0.0
 
         use_be = bool(SETTINGS.get("use_breakeven", True))
@@ -1423,24 +1422,24 @@ def evaluate_sar_long_strategy_sync(
             elif use_trailing and safe_float(t_ref.get("trail_stop_price"), 0.0) > 0:
                 ts_status_txt = f"TS {safe_float(t_ref.get('trail_stop_price')):.4f}"
             else:
-                ts_status_txt = f"SAR {curr_sar:.4f}"
+                ts_status_txt = "T3 FAST" if exit_mode == "T3_FAST" else f"SAR {curr_sar:.4f}"
         else:
             trade_status_txt = "---"
             be_status_txt = f"+{safe_float(SETTINGS.get('be_trigger_pct'), 0.5):.2f}%" if use_be else "VYPNUTY"
             ttp_status_txt = f"+{tp_pct_val}% / -{ttp_trail_pct}%" if use_ttp else "VYPNUTY"
-            ts_status_txt = f"SL -{fixed_sl_pct}%" if use_fixed_sl else (f"TS -{trail_pct}%" if use_trailing else f"SAR {curr_sar:.4f}")
+            ts_status_txt = f"SL -{fixed_sl_pct}%" if use_fixed_sl else (f"TS -{trail_pct}%" if use_trailing else ("T3 FAST" if exit_mode == "T3_FAST" else f"SAR {curr_sar:.4f}"))
 
         if is_in_trade:
-            if sar_turn_bear:
-                exec_sig = "SELL (SAR CERVENY)"
+            if exit_signal_active:
+                exec_sig = "SELL (T3 FAST CERVENA)" if exit_mode == "T3_FAST" else "SELL (SAR CERVENE BODKY)"
                 status_color = "red"
                 sig_code = "SELL"
             else:
-                exec_sig = "DRZ (CAKA NA SELL)"
+                exec_sig = "DRZ (CAKA NA T3 CERVENU)" if exit_mode == "T3_FAST" else "DRZ (CAKA NA SAR SELL)"
                 status_color = "cyan"
                 sig_code = "HOLD"
         elif final_buy:
-            exec_sig = f"BUY (SAR MODRY · {mode_lbl} · DEMO BLOK)" if is_demo_cooldown else f"BUY (SAR MODRY · {mode_lbl})"
+            exec_sig = "BUY (SAR MODRY · DEMO BLOK)" if is_demo_cooldown else "BUY (SAR MODRY)"
             status_color = "green"
             sig_code = "BUY"
         elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
@@ -1448,8 +1447,7 @@ def evaluate_sar_long_strategy_sync(
             status_color = "yellow"
             sig_code = "WAIT_SELL_CYCLE"
         else:
-            base_lbl = f"MODRY SAR ({mode_lbl})" if sar_is_bull else f"CERVENY SAR ({mode_lbl})"
-            exec_sig = f"{base_lbl} · DEMO BLOK" if is_demo_cooldown else base_lbl
+            exec_sig = f"{sar_state_lbl} · DEMO BLOK" if is_demo_cooldown else sar_state_lbl
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -1459,6 +1457,7 @@ def evaluate_sar_long_strategy_sync(
             "symbol": symbol,
             "price": round(curr_price, 5),
             "sar_val": round(curr_sar, 5),
+            "t3_val": round(curr_t3_val, 5),
             "atr_val": round(curr_atr, 5),
             "oscillator": round(sar_dist_pct, 2),
             "sar_state": sar_state_lbl,
@@ -1477,9 +1476,10 @@ def evaluate_sar_long_strategy_sync(
 
         return {
             "buy": False if exit_only_for_active else final_buy,
-            "sell": sar_turn_bear,
+            "sell": exit_signal_active,
             "sell_reason": sell_reason,
             "sar_val": curr_sar,
+            "t3_val": curr_t3_val,
             "atr_val": curr_atr,
             "block_reason": block_reason,
         }
@@ -1614,7 +1614,7 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
         COIN_CYCLE_STATE[coin_name] = "IN_POSITION"
         save_persistent_data()
 
-        candle_tag = "HA" if SETTINGS.get("use_heikin_ashi", True) else "RAW"
+        exit_tag = str(SETTINGS.get("exit_mode", "T3_FAST")).upper()
         sl_part = f" | ATR SL: {atr_sl_price:.4f}" if atr_sl_price else ""
         if use_ttp and tp_pct_val > 0 and tp_price:
             tp_part = f" | TTP aktivacia @{tp_pct_val}% ({tp_price:.4f}) / odstup {ttp_trail_pct}%"
@@ -1624,12 +1624,12 @@ async def execute_autonomous_buy(okx_symbol: str, atr_val: float = 0.0, source_t
             tp_part = ""
         fixed_sl_info = f" | Fixny SL: -{fixed_sl_pct}% ({fixed_sl_price:.4f})" if (use_fixed_sl and fixed_sl_price) else ""
         log_event(
-            f"NAKUP [SAR Modry Long · {candle_tag} · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [SAR Modry Long · Exit: {exit_tag} · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_part}{tp_part}{fixed_sl_info}",
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [SAR Modry Long · {candle_tag} · TF: {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>NAKUP [SAR Modry Long · Exit: {exit_tag} · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
             f"<b>Vstup:</b> {current_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
@@ -1751,7 +1751,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR Long-Only · TP {SETTINGS.get('tp_pct', 0.75)}% + TTP · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR Long-Only · Exit: {SETTINGS.get('exit_mode', 'T3_FAST')} · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1876,7 +1876,7 @@ async def positions_exit_monitor_loop():
                     live_tick_price=current_price,
                 )
                 if sig.get("sell", False):
-                    sell_rsn = sig.get("sell_reason") or "SAR obrat na cerveny (SELL)"
+                    sell_rsn = sig.get("sell_reason") or "Okamzity predaj"
                     log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam okamzity predaj.")
                     await close_trade_position(coin, sell_rsn)
                     continue
@@ -1927,7 +1927,7 @@ def is_auto_buy_blocked_by_regime() -> tuple[bool, str]:
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME
     await asyncio.sleep(3)
-    log_event(f"Autonomny SAR skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (TF: {CURRENT_TIMEFRAME} · TP {SETTINGS.get('tp_pct', 0.75)}% + TTP).")
+    log_event(f"Autonomny SAR skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (TF: {CURRENT_TIMEFRAME} · Exit: {SETTINGS.get('exit_mode', 'T3_FAST')}).")
     while True:
         try:
             _prune_old_logs()
@@ -2021,13 +2021,13 @@ async def lifespan(app: FastAPI):
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · SAR Long-Only · TP {SETTINGS.get('tp_pct', 0.75)}% + TTP) spusteny",
+        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · SAR Long-Only · Exit: {SETTINGS.get('exit_mode', 'T3_FAST')}) spusteny",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · SAR Long-Only · TP {SETTINGS.get('tp_pct', 0.75)}% + TTP) pripraveny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · Exit: {SETTINGS.get('exit_mode', 'T3_FAST')}) pripraveny!")
     try:
         yield
     finally:
@@ -2267,8 +2267,13 @@ async def update_strategy_settings(request: Request):
         SETTINGS["sar_start"] = max(0.001, min(0.5, float(p.get("sar_start", SETTINGS["sar_start"]))))
         SETTINGS["sar_inc"] = max(0.001, min(0.5, float(p.get("sar_inc", SETTINGS["sar_inc"]))))
         SETTINGS["sar_max"] = max(SETTINGS["sar_start"], min(1.0, float(p.get("sar_max", SETTINGS["sar_max"]))))
-        SETTINGS["use_heikin_ashi"] = bool(p.get("use_heikin_ashi", SETTINGS.get("use_heikin_ashi", True)))
-        SETTINGS["instant_red_sar_exit"] = bool(p.get("instant_red_sar_exit", SETTINGS.get("instant_red_sar_exit", True)))
+
+        req_mode = str(p.get("exit_mode", SETTINGS.get("exit_mode", "T3_FAST"))).upper().strip()
+        if req_mode in {"T3_FAST", "SAR_RED_DOT"}:
+            SETTINGS["exit_mode"] = req_mode
+        SETTINGS["t3_len"] = max(1, min(100, int(p.get("t3_len", SETTINGS.get("t3_len", 8)))))
+        SETTINGS["t3_vfactor"] = max(0.0, min(1.0, float(p.get("t3_vfactor", SETTINGS.get("t3_vfactor", 0.7)))))
+
         SETTINGS["only_confirmed"] = bool(p.get("only_confirmed", SETTINGS["only_confirmed"]))
         SETTINGS["strict_buy_sell_cycle"] = bool(p.get("strict_buy_sell_cycle", SETTINGS["strict_buy_sell_cycle"]))
 
@@ -2295,10 +2300,7 @@ async def update_strategy_settings(request: Request):
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
-        log_event(
-            f"Nastavenia SAR aktualizovane (Sviecky: {'HEIKIN ASHI' if SETTINGS['use_heikin_ashi'] else 'NORMALNE'} · Okamzity cerveny exit: {'ON' if SETTINGS['instant_red_sar_exit'] else 'OFF'}).",
-            persist=True,
-        )
+        log_event(f"Nastavenia SAR aktualizovane (Rezim predaja: {SETTINGS['exit_mode']} · T3 len={SETTINGS['t3_len']}, vf={SETTINGS['t3_vfactor']}).", persist=True)
         return JSONResponse({"status": "success", "settings": get_strategy_settings_dict()})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -2421,7 +2423,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX MATRIX_SCALPER_v1_BOT + SAR (HA + Instant Exit)</title>
+    <title>APEX MATRIX_SCALPER_v1_BOT + SAR (T3 Fast / SAR Red Dot)</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -2602,7 +2604,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .settings-group-title { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
         .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.72rem; color: var(--text-secondary); }
         .setting-row label { flex: 1; cursor: pointer; }
-        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; outline: none; width: 74px; text-align: right; }
+        .setting-input, .setting-select { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; outline: none; text-align: right; }
+        .setting-input { width: 74px; }
+        .setting-select { width: 126px; text-align: left; }
         .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
         details.adv-box { background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 9px 12px; }
         details.adv-box > summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; list-style: none; }
@@ -2652,8 +2656,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <span class="telemetry-item">Zostatok: <span id="header-balance" class="telemetry-val">-- USDC</span></span>
                         <span class="telemetry-item">Aktivny TF: <span id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</span></span>
                         <span class="telemetry-item">SAR: <span id="header-fib" class="telemetry-val">{{ SETTINGS.sar_start }} / {{ SETTINGS.sar_inc }} / {{ SETTINGS.sar_max }}</span></span>
-                        <span class="telemetry-item">Sviecky: <span id="header-candle-mode" class="telemetry-val-cyan">{% if SETTINGS.use_heikin_ashi %}HA{% else %}NORMALNE{% endif %}</span></span>
-                        <span class="telemetry-item">Cerveny Exit: <span id="header-red-exit" class="telemetry-val">{% if SETTINGS.instant_red_sar_exit %}OKAMZITY{% else %}SVIECKA{% endif %}</span></span>
+                        <span class="telemetry-item">Predaj: <span id="header-exit-mode" class="telemetry-val-cyan">{{ SETTINGS.exit_mode }}</span></span>
+                        <span class="telemetry-item">T3: <span id="header-t3-cfg" class="telemetry-val">{{ SETTINGS.t3_len }} / {{ SETTINGS.t3_vfactor }}</span></span>
                         <span class="telemetry-item">TP + TTP: <span id="header-ai" class="telemetry-val-cyan">+{{ SETTINGS.tp_pct }}% / -{{ SETTINGS.ttp_trail_pct }}%</span></span>
                         <span class="telemetry-item">Shadow SAR WR: <span id="header-shadow-wr" class="telemetry-val-cyan">0.0% (0W / 0L)</span></span>
                     </div>
@@ -2781,11 +2785,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-family:var(--font-mono);font-size:0.66rem;">
                         <span>TOP Gainer SAR Favorit: <b class="text-cyan" id="ai-card-prob">--</b></span>
-                        <span>Režim: <b class="text-yellow" id="ai-card-mode">SAR LONG-ONLY</b></span>
+                        <span>Režim predaja: <b class="text-yellow" id="ai-card-mode">{{ SETTINGS.exit_mode }}</b></span>
                         <span>Sledované páry: <b id="ai-card-memory">{{ TOP_LIQUID_SYMBOLS|length }} párov</b></span>
                     </div>
                     <div style="font-family:var(--font-mono);font-size:0.64rem;color:var(--text-secondary);">
-                        Aktívne pravidlo výstupu: <b class="text-cyan" id="ai-card-factors">TP +{{ SETTINGS.tp_pct }}% -> TTP -{{ SETTINGS.ttp_trail_pct }}% | BE +{{ SETTINGS.be_trigger_pct }}% | SL -{{ SETTINGS.fixed_sl_pct }}% | Červený SAR</b>
+                        Aktívne pravidlo výstupu: <b class="text-cyan" id="ai-card-factors">TP +{{ SETTINGS.tp_pct }}% -> TTP -{{ SETTINGS.ttp_trail_pct }}% | BE +{{ SETTINGS.be_trigger_pct }}% | SL -{{ SETTINGS.fixed_sl_pct }}%</b>
                     </div>
                     <div class="progress-track">
                         <div id="ai-card-readiness-bar" class="progress-fill"></div>
@@ -2862,13 +2866,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Nastavenia Bjorgum SAR Long-Only (HA / Normalne sviecky + Okamzity cerveny exit)</span>
-                <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">SAR ({{ SETTINGS.sar_start }}/{{ SETTINGS.sar_inc }}/{{ SETTINGS.sar_max }}) · TP {{ SETTINGS.tp_pct }}% + TTP</span>
+                <span class="section-title">Nastavenia Bjorgum SAR Long-Only (Predaj T3 Fast / SAR červené bodky)</span>
+                <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">Exit: {{ SETTINGS.exit_mode }} · SAR ({{ SETTINGS.sar_start }}/{{ SETTINGS.sar_inc }}/{{ SETTINGS.sar_max }})</span>
             </div>
             <div class="quantum-panel settings-panel">
                 <div class="ai-readiness-box">
                     <div class="ai-readiness-top">
-                        <span id="ai-learned-summary" class="text-yellow">Logika: Bjorgum Parabolic SAR Long-Only · Volitelne Heikin Ashi + Okamzity predaj na cerveny SAR</span>
+                        <span id="ai-learned-summary" class="text-yellow">Logika: Bjorgum Parabolic SAR Long-Only · Okamžitý predaj na T3 Fast (modrá -> červená) alebo na SAR červené bodky</span>
                         <button class="btn btn-mini btn-on" onclick="manualScanGainers()">OBNOVIT SAR SKENER</button>
                     </div>
                     <div class="progress-track">
@@ -2881,14 +2885,21 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 <div class="quick-grid">
                     <div class="settings-group">
-                        <div class="settings-group-title">1. Bjorgum Parabolic SAR &amp; HA</div>
+                        <div class="settings-group-title">1. Bjorgum SAR &amp; Režim predaja</div>
                         <div class="setting-row">
-                            <label for="sar-use-ha">Pouzit Heikin Ashi sviecky</label>
-                            <input type="checkbox" id="sar-use-ha" class="setting-checkbox" {% if SETTINGS.use_heikin_ashi %}checked{% endif %}>
+                            <label for="sar-exit-mode">Režim predaja</label>
+                            <select id="sar-exit-mode" class="setting-select">
+                                <option value="T3_FAST" {% if SETTINGS.exit_mode == 'T3_FAST' %}selected{% endif %}>T3 FAST (modrá -> červená)</option>
+                                <option value="SAR_RED_DOT" {% if SETTINGS.exit_mode == 'SAR_RED_DOT' %}selected{% endif %}>SAR červené bodky</option>
+                            </select>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-instant-red-exit">Okamzity predaj pri cervenom SAR</label>
-                            <input type="checkbox" id="sar-instant-red-exit" class="setting-checkbox" {% if SETTINGS.instant_red_sar_exit %}checked{% endif %}>
+                            <label for="sar-t3-len">Perióda T3 Fast</label>
+                            <input type="number" id="sar-t3-len" class="setting-input" min="1" max="100" step="1" value="{{ SETTINGS.t3_len }}">
+                        </div>
+                        <div class="setting-row">
+                            <label for="sar-t3-vfactor">Faktor T3 Fast</label>
+                            <input type="number" id="sar-t3-vfactor" class="setting-input" min="0.0" max="1.0" step="0.05" value="{{ SETTINGS.t3_vfactor }}">
                         </div>
                         <div class="setting-row">
                             <label for="sar-start">SAR Start (AF init)</label>
@@ -2989,7 +3000,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </details>
 
                 <div class="settings-footer">
-                    <span id="pine-save-status" class="save-status">Pripravene (HA + Okamzity cerveny SAR exit).</span>
+                    <span id="pine-save-status" class="save-status">Pripravene (T3 Fast / SAR červené bodky).</span>
                     <div class="ribbon-group">
                         <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.55);color:#fda4af;" onclick="cleanResetLearning()">CISTY RESET SHADOW &amp; CYKLOV</button>
                         <button class="btn btn-on" onclick="saveStrategySettings()">ULOZIT NASTAVENIA</button>
@@ -3077,7 +3088,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                                 <th>Pozicia</th>
                                 <th>Break-Even</th>
                                 <th>Trailing TP</th>
-                                <th>Stop (SL / SAR)</th>
+                                <th>Stop / Exit</th>
                                 <th>Signal</th>
                             </tr>
                         </thead>
@@ -3394,7 +3405,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     "<tr>" +
                         "<td>" + (t.time || "--") + "</td>" +
                         "<td><b>" + (t.symbol || "--") + "</b> <span style='color:var(--text-muted)'>(" + (t.tf || "") + ")</span></td>" +
-                        "<td>" + (t.mode || "SAR_LONG") + "</td>" +
+                        "<td>" + (t.mode || "T3_FAST") + "</td>" +
                         "<td>" + formatPriceSmart(t.entry_price) + " &rarr; " + formatPriceSmart(t.exit_price) + "</td>" +
                         "<td>" + (t.reason || "--") + "</td>" +
                         "<td class='" + cls + "'>" + sign + pnlP.toFixed(2) + "% (" + sign + pnlU.toFixed(2) + " $)</td>" +
@@ -3556,8 +3567,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         function syncInputsFromSettings(s) {
             if (!s) return;
-            if (document.getElementById("sar-use-ha")) document.getElementById("sar-use-ha").checked = Boolean(s.use_heikin_ashi);
-            if (document.getElementById("sar-instant-red-exit")) document.getElementById("sar-instant-red-exit").checked = Boolean(s.instant_red_sar_exit);
+            if (document.getElementById("sar-exit-mode")) document.getElementById("sar-exit-mode").value = s.exit_mode || "T3_FAST";
+            if (document.getElementById("sar-t3-len")) document.getElementById("sar-t3-len").value = s.t3_len ?? 8;
+            if (document.getElementById("sar-t3-vfactor")) document.getElementById("sar-t3-vfactor").value = s.t3_vfactor ?? 0.7;
             if (document.getElementById("sar-start")) document.getElementById("sar-start").value = s.sar_start;
             if (document.getElementById("sar-inc")) document.getElementById("sar-inc").value = s.sar_inc;
             if (document.getElementById("sar-max")) document.getElementById("sar-max").value = s.sar_max;
@@ -3582,8 +3594,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         async function saveStrategySettings() {
             const payload = {
-                use_heikin_ashi: Boolean(document.getElementById("sar-use-ha")?.checked),
-                instant_red_sar_exit: Boolean(document.getElementById("sar-instant-red-exit")?.checked),
+                exit_mode: String(document.getElementById("sar-exit-mode")?.value || "T3_FAST"),
+                t3_len: parseInt(document.getElementById("sar-t3-len")?.value || "8", 10),
+                t3_vfactor: parseFloat(document.getElementById("sar-t3-vfactor")?.value || "0.7"),
                 sar_start: parseFloat(document.getElementById("sar-start")?.value || "0.043"),
                 sar_inc: parseFloat(document.getElementById("sar-inc")?.value || "0.043"),
                 sar_max: parseFloat(document.getElementById("sar-max")?.value || "0.340"),
@@ -3616,7 +3629,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     const stEl = document.getElementById("pine-save-status");
                     if (stEl) stEl.textContent = "Ulozene o " + new Date().toLocaleTimeString("sk-SK");
                     await refreshStatus();
-                    showToast("Nastavenia SAR ulozene.", "ok");
+                    showToast("Nastavenia SAR ulozene (" + payload.exit_mode + ").", "ok");
                 } else {
                     showToast(js.message || "Chyba ukladania.", "err");
                 }
@@ -3648,16 +3661,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (tfEl) tfEl.textContent = currentTf;
                 const fibEl = document.getElementById("header-fib");
                 if (fibEl) fibEl.textContent = Number(s.sar_start || 0.043) + " / " + Number(s.sar_inc || 0.043) + " / " + Number(s.sar_max || 0.34);
-                const cmEl = document.getElementById("header-candle-mode");
-                if (cmEl) cmEl.textContent = s.use_heikin_ashi ? "HA" : "NORMALNE";
-                const reEl = document.getElementById("header-red-exit");
-                if (reEl) reEl.textContent = s.instant_red_sar_exit ? "OKAMZITY" : "SVIECKA";
+                const exEl = document.getElementById("header-exit-mode");
+                if (exEl) exEl.textContent = s.exit_mode || "T3_FAST";
+                const t3El = document.getElementById("header-t3-cfg");
+                if (t3El) t3El.textContent = (s.t3_len ?? 8) + " / " + (s.t3_vfactor ?? 0.7);
                 const hdrAi = document.getElementById("header-ai");
                 if (hdrAi) hdrAi.textContent = "+" + Number(s.tp_pct || 0.75).toFixed(2) + "% / -" + Number(s.ttp_trail_pct || 0.26).toFixed(2) + "%";
 
                 const badgeEl = document.getElementById("pine-active-badge");
                 if (badgeEl) {
-                    badgeEl.textContent = (s.use_heikin_ashi ? "HA" : "RAW") + " · SAR (" + Number(s.sar_start || 0.043) + "/" + Number(s.sar_inc || 0.043) + "/" + Number(s.sar_max || 0.34) + ") · TP " + Number(s.tp_pct || 0.75) + "% + TTP";
+                    badgeEl.textContent = "Exit: " + (s.exit_mode || "T3_FAST") + " · SAR (" + Number(s.sar_start || 0.043) + "/" + Number(s.sar_inc || 0.043) + "/" + Number(s.sar_max || 0.34) + ")";
                 }
 
                 renderShadowTradesTable(d.shadow_simulator);
@@ -3840,12 +3853,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (pnlEl) pnlEl.textContent = "Spolu: " + (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
             const probEl = document.getElementById("ai-card-prob");
             if (probEl) probEl.textContent = pick.symbol ? (pick.symbol + " (" + pick.ai_score + "%)") : "Sledujem trh";
+            const modeEl = document.getElementById("ai-card-mode");
+            if (modeEl) modeEl.textContent = s.exit_mode || "T3_FAST";
             const facEl = document.getElementById("ai-card-factors");
             if (facEl) {
-                facEl.textContent = (s.use_heikin_ashi ? "HA" : "RAW") + " · TP +" + Number(s.tp_pct || 0.75) + "% -> TTP -" + Number(s.ttp_trail_pct || 0.26) + "% | BE +" + Number(s.be_trigger_pct || 0.5) + "% | SL -" + Number(s.fixed_sl_pct || 1.2) + "% | " + (s.instant_red_sar_exit ? "Okamzity cerveny SAR" : "Cerveny SAR");
+                facEl.textContent = (s.exit_mode === "T3_FAST" ? "Okamžitý predaj T3 Fast (modrá -> červená)" : "Predaj SAR červené bodky") + " · TP +" + Number(s.tp_pct || 0.75) + "% -> TTP -" + Number(s.ttp_trail_pct || 0.26) + "% | SL -" + Number(s.fixed_sl_pct || 1.2) + "%";
             }
             const rTxt = document.getElementById("ai-card-readiness-txt");
-            if (rTxt) rTxt.textContent = "Parabolic SAR (Start " + Number(s.sar_start || 0.043) + " · Inc " + Number(s.sar_inc || 0.043) + " · Max " + Number(s.sar_max || 0.34) + ")";
+            if (rTxt) rTxt.textContent = "SAR (" + Number(s.sar_start || 0.043) + "/" + Number(s.sar_inc || 0.043) + "/" + Number(s.sar_max || 0.34) + ") · T3 (" + (s.t3_len ?? 8) + "/" + (s.t3_vfactor ?? 0.7) + ")";
             const lastTrEl = document.getElementById("ai-card-last-trade");
             if (lastTrEl) {
                 if (recent.length > 0) {
