@@ -41,13 +41,13 @@ def _load_local_env_file(env_path: str = ".env"):
 _load_local_env_file()
 
 # --- OKX KLUCE & BEZPECNOST (nacitavane z .env alebo systemovych premennych) ---
-OKX_API_KEY = os.getenv("OKX_API_KEY", "").strip()
-OKX_SECRET = os.getenv("OKX_SECRET", "").strip()
-OKX_PASSPHRASE = os.getenv("OKX_PASSPHRASE", "").strip()
+OKX_API_KEY = os.getenv("54ebe9fe-1fd0-443d-8f76-0cd1a3439ddb", "").strip()
+OKX_SECRET = os.getenv("FBD5C8332D88E3ED5662470CA9C3E813", "").strip()
+OKX_PASSPHRASE = os.getenv("Novyzeland111/", "").strip()
 
 # --- TELEGRAM NOTIFIKACIE & INTERAKTIVNY BOT ---
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("9227883965:AAE__b-pnlQFeLMs2tz8NT2alUTxD5fal8U", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("9130979784", "").strip()
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
 # Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA
