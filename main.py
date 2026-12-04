@@ -223,7 +223,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
         cat = "ERROR"
     elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW", "TTP", "RSI", "AI PORADCA", "FILL", "BREAK-EVEN"]):
         cat = "TRADE"
-    elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA", "ZAKAZ", "CAKA"]):
+    elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA", "ZAKAZ", "CAKA", "DRZANY"]):
         cat = "FILTER"
     else:
         cat = "INFO"
@@ -255,11 +255,35 @@ def _ensure_parent_dir(file_path: str):
         os.makedirs(parent, exist_ok=True)
 
 
+def _normalize_coin_key(symbol_or_coin: str) -> str:
+    raw = str(symbol_or_coin or "").upper().strip()
+    return raw.split("-")[0] if "-" in raw else raw
+
+
+def is_token_currently_held(symbol_or_coin: str) -> bool:
+    """
+    Prisna kontrola, ci je dany token uz otvoreny v ACTIVE_TRADES.
+    Kym nie je predany, ziadny dalsi nakup nesmie prebehnut.
+    """
+    coin_u = _normalize_coin_key(symbol_or_coin)
+    if not coin_u:
+        return False
+    if coin_u in ACTIVE_TRADES:
+        return True
+    target_pair = f"{coin_u}-USDC"
+    for k, pos in ACTIVE_TRADES.items():
+        if _normalize_coin_key(k) == coin_u:
+            return True
+        if str(pos.get("market_pair", "")).upper().strip() == target_pair:
+            return True
+    return False
+
+
 def _sync_cycle_states_with_trades():
     for coin_k in list(ACTIVE_TRADES.keys()):
-        COIN_CYCLE_STATE[coin_k.upper()] = "IN_POSITION"
+        COIN_CYCLE_STATE[_normalize_coin_key(coin_k)] = "IN_POSITION"
     for coin_k, st_val in list(COIN_CYCLE_STATE.items()):
-        if st_val == "IN_POSITION" and coin_k not in ACTIVE_TRADES:
+        if st_val == "IN_POSITION" and not is_token_currently_held(coin_k):
             COIN_CYCLE_STATE[coin_k] = "AWAITING_NEW_BUY"
 
 
@@ -336,7 +360,7 @@ def calc_ema_series(values: list[float], length: int) -> list[float]:
 def calc_rsi_series(closes: list[float], length: int = 14) -> list[float]:
     """
     Klasicky Wilderov RSI vypocitany na realnych zatvaracich cenach (close) sviecok.
-    Zodpoveda ta.rsi(close, length) v Pine Scripte.
+    Zodpoveda ta.rsi(close, length) v Pine Scripte (TradingView).
     """
     n = len(closes)
     if n == 0:
@@ -490,7 +514,7 @@ def record_ai_learning_outcome(
     entry_context: dict | None = None,
     source_type: str = "REAL",
 ):
-    coin_u = symbol.split("-")[0].upper()
+    coin_u = _normalize_coin_key(symbol)
     is_win = pnl_usdc > 0
     ctx = entry_context or {}
 
@@ -566,11 +590,13 @@ def record_ai_learning_outcome(
 def maybe_send_ai_telegram_advice(symbol: str, tf: str, price: float, ai_prob: float, reason_txt: str):
     if not bool(SETTINGS.get("ai_tg_notify", True)):
         return
+    if is_token_currently_held(symbol):
+        return
     min_prob = safe_float(SETTINGS.get("ai_tg_min_prob"), 60.0)
     if ai_prob < min_prob:
         return
 
-    coin_u = symbol.split("-")[0].upper()
+    coin_u = _normalize_coin_key(symbol)
     now_ts = time.time()
     if now_ts - LAST_AI_TG_ALERT_TS.get(coin_u, 0.0) < 1800.0:
         return
@@ -1130,12 +1156,13 @@ def evaluate_rsi_strategy_sync(
     live_tick_price: float | None = None,
 ) -> dict:
     """
-    Vyhodnoti realne sviecky z OKX, vypocita RSI a skontroluje pretnutie hladin:
-    - BUY: RSI pretnutie spodnej hladiny (napr. 40) zdola nahor
+    Vyhodnoti realne sviecky z OKX (limit=300 pre presnu zhodu s TradingView),
+    vypocita Wilderov RSI a skontroluje pretnutie hladin:
+    - BUY: RSI pretnutie spodnej hladiny (napr. 40) zdola nahor (len ak token ESTE NIE JE drzany!)
     - SELL: RSI pretnutie hornej hladiny (napr. 60) zhora nadol
     """
     global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
-    coin_key = symbol.split("-")[0].upper()
+    coin_key = _normalize_coin_key(symbol)
     is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
 
     rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
@@ -1146,22 +1173,24 @@ def evaluate_rsi_strategy_sync(
     strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
 
     try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=200")
+        # limit=300 zabezpeci dlhu historiu pre Wilderov RSI (presna zhoda s TradingView)
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < max(20, rsi_len + 5):
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
                 "price": 0.0,
                 "rsi_val": 50.0,
+                "rsi_live_val": 50.0,
                 "oscillator": 50.0,
                 "rsi_state": "CAKA NA DATA",
                 "impulse": "CAKA NA DATA",
                 "ai_score": "--",
                 "ai_prob_num": 0.0,
-                "trade_status": "---",
+                "trade_status": "DRZANY" if is_token_currently_held(coin_key) else "---",
                 "be_status": "VYPNUTY",
                 "ttp_status": "VYPNUTY",
                 "ts_status": "VYPNUTY",
-                "cycle_state": COIN_CYCLE_STATE.get(coin_key, "READY_BUY"),
+                "cycle_state": "IN_POSITION" if is_token_currently_held(coin_key) else COIN_CYCLE_STATE.get(coin_key, "READY_BUY"),
                 "status_color": "muted",
                 "exec_signal": "CAKAJ",
                 "signal": "CHYBA DAT",
@@ -1174,8 +1203,20 @@ def evaluate_rsi_strategy_sync(
         if live_tick_price is not None and live_tick_price > 0:
             latest_live_close = live_tick_price
 
-        # Realne sviecky: ak je only_confirmed=True, berieme len uzavrete sviecky (bez poslednej zivej)
-        use_candles = candles[:-1] if (only_confirmed and len(candles) >= 3) else candles
+        # Vypocitame aj LIVE RSI (vratane aktualnej tikajucej sviecky) pre porovnanie s TradingView
+        all_closes = [safe_float(c[4]) for c in candles if safe_float(c[4]) > 0]
+        if all_closes and live_tick_price is not None and live_tick_price > 0:
+            all_closes[-1] = live_tick_price
+        live_rsi_series = calc_rsi_series(all_closes, length=rsi_len) if len(all_closes) >= rsi_len + 2 else [50.0]
+        live_rsi_val = live_rsi_series[-1]
+
+        # Realne sviecky pre signal: ak je only_confirmed=True, berieme uzavrete sviecky (confirm == "1" alebo bez poslednej)
+        if only_confirmed and len(candles) >= 3:
+            last_confirm_flag = str(candles[-1][8]) if len(candles[-1]) > 8 else "0"
+            use_candles = candles if last_confirm_flag == "1" else candles[:-1]
+        else:
+            use_candles = candles
+
         closes = [safe_float(c[4]) for c in use_candles if safe_float(c[4]) > 0]
         if len(closes) < max(15, rsi_len + 3):
             return {"buy": False, "sell": False, "sell_reason": "", "rsi_val": 50.0, "block_reason": "", "price": latest_live_close}
@@ -1190,8 +1231,8 @@ def evaluate_rsi_strategy_sync(
         rsi_slope = curr_rsi - prev_rsi
         display_price = latest_live_close if latest_live_close > 0 else closes[-1]
 
+        in_position = is_token_currently_held(coin_key)
         cyc_state = COIN_CYCLE_STATE.get(coin_key, "READY_BUY")
-        in_position = coin_key in ACTIVE_TRADES
         if in_position:
             cyc_state = "IN_POSITION"
             COIN_CYCLE_STATE[coin_key] = "IN_POSITION"
@@ -1199,7 +1240,7 @@ def evaluate_rsi_strategy_sync(
             cyc_state = "AWAITING_NEW_BUY"
             COIN_CYCLE_STATE[coin_key] = "AWAITING_NEW_BUY"
 
-        if cyc_state == "AWAITING_NEW_BUY" and crossed_up_buy:
+        if not in_position and cyc_state == "AWAITING_NEW_BUY" and crossed_up_buy:
             cyc_state = "READY_BUY"
             COIN_CYCLE_STATE[coin_key] = "READY_BUY"
 
@@ -1214,6 +1255,7 @@ def evaluate_rsi_strategy_sync(
 
         ai_ctx = {
             "rsi_val": curr_rsi,
+            "rsi_live_val": live_rsi_val,
             "rsi_slope": rsi_slope,
             "buy_level": buy_level,
             "sell_level": sell_level,
@@ -1221,15 +1263,16 @@ def evaluate_rsi_strategy_sync(
             "ai_reason": ai_reason,
         }
 
-        sell_triggered = bool(exit_on_rsi_sell and crossed_down_sell)
+        sell_triggered = bool(in_position and exit_on_rsi_sell and crossed_down_sell)
         sell_reason = f"RSI SELL ({curr_rsi:.1f} preťalo {sell_level:.0f} nadol)" if sell_triggered else ""
 
         buy_triggered = False
         block_reason = ""
 
+        # PRISNA OCHRANA: Ak je token uz nakupeny (in_position == True), NAKUP je absolutne zakazany kym sa nepreda
         if not exit_only_for_active and crossed_up_buy:
             if in_position:
-                block_reason = "Pozicia uz je otvorena"
+                block_reason = "TOKEN JE UZ NAKUPENY (caka na predaj)"
             elif is_demo_cooldown:
                 block_reason = "Demo cooldown po odmietnuti"
             elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
@@ -1252,7 +1295,7 @@ def evaluate_rsi_strategy_sync(
 
         if in_position:
             sig_code = "SELL" if sell_triggered else "HOLD"
-            exec_sig = f"RSI SELL (<{sell_level:.0f})" if sell_triggered else f"DRZ (RSI {curr_rsi:.1f})"
+            exec_sig = f"RSI SELL (<{sell_level:.0f})" if sell_triggered else f"DRZANY (RSI {curr_rsi:.1f})"
             status_color = "red" if sell_triggered else "cyan"
         elif buy_triggered:
             sig_code = "BUY"
@@ -1272,14 +1315,15 @@ def evaluate_rsi_strategy_sync(
             "symbol": symbol,
             "price": round(display_price, 6),
             "rsi_val": round(curr_rsi, 2),
+            "rsi_live_val": round(live_rsi_val, 2),
             "oscillator": round(curr_rsi, 2),
             "rsi_state": rsi_state_lbl,
-            "impulse": f"RSI {curr_rsi:.1f} · {rsi_state_lbl}",
+            "impulse": f"RSI {curr_rsi:.1f} (Live {live_rsi_val:.1f})",
             "ai_score": f"{ai_prob:.0f}% (AI)",
             "ai_prob_num": ai_prob,
             "ai_reason": ai_reason,
             "ai_ctx": ai_ctx,
-            "trade_status": "OTVORENA" if in_position else "---",
+            "trade_status": "DRZANY (LOCK)" if in_position else "---",
             "be_status": "AKTIVNY" if pos_obj.get("be_active") else ("ZAPNUTY" if SETTINGS.get("use_breakeven") else "VYPNUTY"),
             "ttp_status": "AKTIVNY" if pos_obj.get("ttp_active") else ("ZAPNUTY" if SETTINGS.get("use_ttp") else "VYPNUTY"),
             "ts_status": f"SL -{safe_float(SETTINGS.get('fixed_sl_pct'), 1.6):.1f}%" if SETTINGS.get("use_fixed_sl") else f"SELL <{sell_level:.0f}",
@@ -1295,6 +1339,7 @@ def evaluate_rsi_strategy_sync(
             "sell": sell_triggered,
             "sell_reason": sell_reason,
             "rsi_val": curr_rsi,
+            "rsi_live_val": live_rsi_val,
             "price": display_price,
             "block_reason": block_reason,
             "ai_prob": ai_prob,
@@ -1460,8 +1505,9 @@ def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
         best_score = -1.0
 
         for chg_pct, vol_24h, last_p, inst in top_candidates:
-            coin_k = inst.split("-")[0].upper()
-            c_res = okx_public_request_sync(f"/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=200")
+            coin_k = _normalize_coin_key(inst)
+            already_held = is_token_currently_held(coin_k)
+            c_res = okx_public_request_sync(f"/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=300")
             curr_rsi = 50.0
             status_color = "muted"
             exec_sig = "CAKAJ"
@@ -1471,7 +1517,11 @@ def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
 
             if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= rsi_len + 5:
                 candles = list(reversed(c_res["data"]))
-                use_candles = candles[:-1] if (only_confirmed and len(candles) >= 3) else candles
+                if only_confirmed and len(candles) >= 3:
+                    last_conf = str(candles[-1][8]) if len(candles[-1]) > 8 else "0"
+                    use_candles = candles if last_conf == "1" else candles[:-1]
+                else:
+                    use_candles = candles
                 closes = [safe_float(c[4]) for c in use_candles if safe_float(c[4]) > 0]
                 if not only_confirmed and closes:
                     closes[-1] = last_p
@@ -1480,16 +1530,14 @@ def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
                 ai_score, risk_note = compute_ai_rsi_probability(
                     coin_k, curr_rsi, curr_rsi - prev_rsi, buy_level, sell_level, crossed_up
                 )
-                if crossed_up and coin_k not in ACTIVE_TRADES:
+                if already_held:
+                    status_color = "red" if crossed_dn else "cyan"
+                    exec_sig = f"RSI SELL (<{sell_level:.0f})" if crossed_dn else f"DRZANY (RSI {curr_rsi:.1f})"
+                    can_buy_candidate = False
+                elif crossed_up:
                     status_color = "green"
                     exec_sig = f"RSI BUY (>{buy_level:.0f})"
                     can_buy_candidate = True
-                elif crossed_dn and coin_k in ACTIVE_TRADES:
-                    status_color = "red"
-                    exec_sig = f"RSI SELL (<{sell_level:.0f})"
-                elif coin_k in ACTIVE_TRADES:
-                    status_color = "cyan"
-                    exec_sig = f"DRZ (RSI {curr_rsi:.1f})"
                 else:
                     status_color = "muted"
                     exec_sig = f"RSI {curr_rsi:.1f}"
@@ -1508,7 +1556,7 @@ def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
                 "can_buy": can_buy_candidate,
             }
             new_cache[coin_k] = entry
-            if can_buy_candidate and ai_score > best_score:
+            if can_buy_candidate and not already_held and ai_score > best_score:
                 best_score = ai_score
                 best_pick = dict(entry)
 
@@ -1655,7 +1703,7 @@ async def update_top_liquid_symbols():
 async def compute_order_budget_usdc(available_bal: float) -> float:
     max_cap = max(10.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
     max_par = max(1, int(SETTINGS.get("max_parallel", 4)))
-    if compoundingEnabled := bool(SETTINGS.get("compounding_enabled", False)):
+    if bool(SETTINGS.get("compounding_enabled", False)):
         stats = calculate_stats()
         effective_cap = max(10.0, max_cap + safe_float(stats.get("total_pnl"), 0.0))
     else:
@@ -1671,12 +1719,20 @@ async def execute_autonomous_buy(
     force_manual: bool = False,
 ) -> tuple[bool, str]:
     global LAST_TRADE_TIME, COIN_CYCLE_STATE
-    coin_key = okx_symbol.split("-")[0].upper()
+    coin_key = _normalize_coin_key(okx_symbol)
     async with trade_lock:
         if not force_manual and not IS_BOT_ACTIVE:
             return False, "Bot je pozastaveny"
-        if coin_key in ACTIVE_TRADES:
-            return False, f"Pozicia pre {coin_key} uz existuje"
+
+        # NEPRIESTRELNY ZAMOK: Ak je token uz nakupeny (drzany), dalsi nakup je zakazany az do jeho predaja
+        if is_token_currently_held(coin_key) or is_token_currently_held(okx_symbol):
+            log_block_throttled(okx_symbol, "Token je uz nakupeny - dalsi nakup blokovany az do predaja", cooldown_sec=120.0)
+            return False, f"Token {coin_key} je uz nakupeny! Kym sa nepreda, nemoze sa znova nakupit."
+
+        if not force_manual and bool(SETTINGS.get("strict_buy_sell_cycle", True)):
+            if COIN_CYCLE_STATE.get(coin_key) == "IN_POSITION":
+                return False, f"Token {coin_key} je v stave IN_POSITION - caka na predaj."
+
         max_par = max(1, int(SETTINGS.get("max_parallel", 4)))
         if len(ACTIVE_TRADES) >= max_par:
             return False, f"Dosiahnuty limit {max_par} paralelnych pozicii"
@@ -1706,6 +1762,9 @@ async def execute_autonomous_buy(
         if not sz_str:
             return False, f"Mnozstvo {raw_sz:.6f} je pod minimom {min_sz} pre {okx_symbol}"
 
+        # Pred odoslanim objednavky predbezne zamkneme cyklus proti subeznej poziadavke
+        COIN_CYCLE_STATE[coin_key] = "IN_POSITION"
+
         order_payload = json.dumps({
             "instId": okx_symbol,
             "tdMode": "cash",
@@ -1715,6 +1774,7 @@ async def execute_autonomous_buy(
         })
         res = await okx_request("POST", "/api/v5/trade/order", order_payload)
         if res.get("code") != "0" or not res.get("data"):
+            COIN_CYCLE_STATE[coin_key] = "READY_BUY"
             err_msg = str(res.get("msg", "Neznama chyba nakupu"))
             if "51008" in err_msg or "not supported" in err_msg.lower():
                 DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
@@ -1777,7 +1837,7 @@ async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
 
 async def close_trade_position(coin: str, reason: str, override_price: float | None = None) -> tuple[bool, str]:
     global COIN_CYCLE_STATE
-    coin_u = coin.upper().strip()
+    coin_u = _normalize_coin_key(coin)
     async with trade_lock:
         pos = ACTIVE_TRADES.get(coin_u)
         if not pos:
@@ -1849,7 +1909,7 @@ async def close_trade_position(coin: str, reason: str, override_price: float | N
         save_persistent_data()
 
         log_event(
-            f"UZAVRETA POZICIA {inst_id} [{reason}]: PnL {net_pct:+.2f}% ({net_u:+.2f} {ACTIVE_BALANCE_CCY})",
+            f"UZAVRETA POZICIA {inst_id} [{reason}]: PnL {net_pct:+.2f}% ({net_u:+.2f} {ACTIVE_BALANCE_CCY}) -> Token odomknuty pre novy cyklus",
             persist=True,
         )
         send_telegram_msg(
@@ -1878,7 +1938,6 @@ async def evaluate_active_position_protections(coin_key: str, pos: dict, cur_px:
     pos["current_price"] = cur_px
 
     inv_usdc = safe_float(pos.get("invested_usdc"), ent_px * safe_float(pos.get("amount"), 0.0))
-    sz = safe_float(pos.get("amount"), 0.0)
     gross_pct = ((cur_px - ent_px) / ent_px) * 100.0
     max_gain_pct = ((hi_px - ent_px) / ent_px) * 100.0
     gross_u = inv_usdc * (gross_pct / 100.0)
@@ -1932,7 +1991,6 @@ async def evaluate_active_position_protections(coin_key: str, pos: dict, cur_px:
 
     pos["protection_label"] = " · ".join(protections_txt) if protections_txt else "RSI SELL"
 
-    # Kontrola vystupnych podmienok
     if use_ttp and pos.get("ttp_active", False):
         ttp_stop_price = max(hi_px * (1.0 - ttp_trail_pct / 100.0), be_floor_price if pos.get("be_active") else 0.0)
         if cur_px <= ttp_stop_price:
@@ -1985,7 +2043,6 @@ async def positions_exit_monitor_loop():
                 if exit_reason:
                     await close_trade_position(coin_key, exit_reason, override_price=cur_px)
                 else:
-                    # Kontrola, ci RSI nepretlo hornu hladinu nadol na uzavretej sviecke
                     eval_res = await evaluate_rsi_strategy(inst_id, bar_tf=CURRENT_TIMEFRAME.lower(), exit_only_for_active=True, live_tick_price=cur_px)
                     if eval_res.get("sell") and eval_res.get("sell_reason"):
                         await close_trade_position(coin_key, str(eval_res["sell_reason"]), override_price=cur_px)
@@ -2048,14 +2105,19 @@ async def autonomous_scanner_loop():
             for symbol in list(TOP_LIQUID_SYMBOLS):
                 if symbol in EXCLUDED_SYMBOLS:
                     continue
-                coin_name = symbol.split("-")[0].upper()
+                coin_name = _normalize_coin_key(symbol)
+                already_held = is_token_currently_held(coin_name)
 
-                ev = await evaluate_rsi_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
+                ev = await evaluate_rsi_strategy(
+                    symbol,
+                    bar_tf=tf_str,
+                    exit_only_for_active=already_held,
+                )
                 update_shadow_trades_from_scanner()
 
-                if ev.get("buy") and IS_BOT_ACTIVE:
+                if ev.get("buy") and IS_BOT_ACTIVE and not already_held:
                     await execute_autonomous_buy(symbol, source_tag="RSI_AUTO", ai_ctx=ev.get("ai_ctx"))
-                elif ev.get("sell") and coin_name in ACTIVE_TRADES:
+                elif ev.get("sell") and already_held:
                     await close_trade_position(coin_name, str(ev.get("sell_reason") or "RSI SELL"), override_price=safe_float(ev.get("price")))
 
                 sc_item = MARKET_SCANNER_CACHE.get(coin_name, {})
@@ -2076,7 +2138,7 @@ async def autonomous_scanner_loop():
             AI_LIVE_ADVICE_TOP3 = candidates_for_ai[:3]
 
             for top_item in AI_LIVE_ADVICE_TOP3:
-                if top_item["signal"] == "BUY":
+                if top_item["signal"] == "BUY" and not is_token_currently_held(top_item["coin"]):
                     maybe_send_ai_telegram_advice(
                         symbol=top_item["symbol"],
                         tf=CURRENT_TIMEFRAME,
@@ -2257,8 +2319,8 @@ async def api_clean_reset_learning():
 
     COIN_CYCLE_STATE.clear()
     for sym in TOP_LIQUID_SYMBOLS:
-        c_key = sym.split("-")[0].upper()
-        COIN_CYCLE_STATE[c_key] = "IN_POSITION" if c_key in ACTIVE_TRADES else "READY_BUY"
+        c_key = _normalize_coin_key(sym)
+        COIN_CYCLE_STATE[c_key] = "IN_POSITION" if is_token_currently_held(c_key) else "READY_BUY"
 
     save_persistent_data()
     log_event("UPLNY RESET STRANKY (30M RSI PRESET): Vsetko vynulovane!", persist=True)
@@ -2393,7 +2455,9 @@ async def update_strategy_settings(request: Request):
 async def manual_buy(coin: str):
     clean_c = coin.upper().strip()
     sym = clean_c if "-" in clean_c else f"{clean_c}-USDC"
-    ok, msg = await execute_autonomous_buy(sym, source_tag="MANUAL_BUY", ai_ctx=MARKET_SCANNER_CACHE.get(sym.split("-")[0], {}).get("ai_ctx"), force_manual=True)
+    if is_token_currently_held(sym):
+        return JSONResponse({"status": "error", "message": f"Token {_normalize_coin_key(sym)} je uz nakupeny! Najprv ho predajte."})
+    ok, msg = await execute_autonomous_buy(sym, source_tag="MANUAL_BUY", ai_ctx=MARKET_SCANNER_CACHE.get(_normalize_coin_key(sym), {}).get("ai_ctx"), force_manual=True)
     return JSONResponse({"status": "success" if ok else "error", "message": msg})
 
 
@@ -2622,7 +2686,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <h1>APEX RSI STRATEGY + AI (REALNE SVIECKY OKX)</h1>
                     </div>
                     <div class="telemetry-strip">
-                        <span class="telemetry-item" id="header-pair">Klasicke sviecky OKX · BUY zdola nahor / SELL zhora nadol</span>
+                        <span class="telemetry-item" id="header-pair">Klasicke sviecky OKX · 1 pozicia na token az do predaja</span>
                         <span class="telemetry-item">Zostatok: <span id="header-balance" class="telemetry-val">-- USDC</span></span>
                         <span class="telemetry-item">TF: <span id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</span></span>
                         <span class="telemetry-item">AI Presnosť (TG): <span id="header-ai-tg-acc" class="telemetry-val-cyan">0.0% (0/0)</span></span>
@@ -2763,7 +2827,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="legend-items">
                         <span><i class="legend-dot" style="background:#10b981;"></i>RSI BUY (zdola nahor)</span>
                         <span><i class="legend-dot" style="background:#f43f5e;"></i>RSI SELL (zhora nadol)</span>
-                        <span><i class="legend-dot" style="background:#22d3ee;"></i>SL + BE + TP/TTP ochrana</span>
+                        <span><i class="legend-dot" style="background:#22d3ee;"></i>Zámok 1 pozície na token</span>
                     </div>
                     <span id="ai-card-file-lbl" class="text-cyan">ai_trade_memory.json</span>
                 </div>
@@ -2834,7 +2898,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="quantum-panel settings-panel">
                 <div class="ai-readiness-box">
                     <div class="ai-readiness-top">
-                        <span id="ai-learned-summary" class="text-cyan">Aktívna logika: RSI na reálnych sviečkach OKX · Nákup pri pretnutí spodnej hladiny nahor, predaj pri pretnutí hornej hladiny nadol + SL/BE/TP/TTP.</span>
+                        <span id="ai-learned-summary" class="text-cyan">Aktívna logika: RSI na reálnych sviečkach OKX · Uzavreté sviečky (presne ako barstate.isconfirmed na TradingView) · Zámok 1 pozície na token až do predaja.</span>
                         <button class="btn btn-mini btn-on" onclick="manualScanGainers()">OBNOVIT RSI SKENER</button>
                     </div>
                     <div class="progress-track">
@@ -2865,11 +2929,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="checkbox" id="cfg-exit-rsi-sell" class="setting-checkbox" {% if SETTINGS.exit_on_rsi_sell %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="cfg-only-confirmed">Len uzavreté sviečky (bez preblikávania)</label>
+                            <label for="cfg-only-confirmed">Len uzavreté sviečky (zhoda s TV)</label>
                             <input type="checkbox" id="cfg-only-confirmed" class="setting-checkbox" {% if SETTINGS.only_confirmed %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="cfg-strict-cycle">Cyklus BUY -&gt; SELL -&gt; BUY</label>
+                            <label for="cfg-strict-cycle">Zámok BUY -&gt; SELL -&gt; BUY</label>
                             <input type="checkbox" id="cfg-strict-cycle" class="setting-checkbox" {% if SETTINGS.strict_buy_sell_cycle %}checked{% endif %}>
                         </div>
                     </div>
@@ -2985,7 +3049,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Aktivne pozicie</span>
+                <span class="section-title">Aktivne pozicie (uzamknuté proti opakovanému nákupu)</span>
                 <span id="active-positions-count" class="text-cyan mono" style="font-size: 0.68rem;">0 / {{ SETTINGS.max_parallel }}</span>
             </div>
             <div class="quantum-panel table-card">
@@ -3015,7 +3079,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Trhovy skener (realne RSI hladiny z OKX &amp; AI skore)</span>
+                <span class="section-title">Trhovy skener (Uzavreté RSI vs. Live RSI z OKX)</span>
                 <div class="filter-bar">
                     <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat par..." oninput="renderScannerTable()">
                     <button class="btn btn-mini btn-active-pill" id="filter-all" onclick="setScannerFilter('ALL')">Vsetky</button>
@@ -3030,7 +3094,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <tr>
                                 <th>Par</th>
                                 <th>Cena</th>
-                                <th>RSI</th>
+                                <th>RSI (Uzavr. / Live)</th>
                                 <th>Stav hladín</th>
                                 <th>AI Odhad</th>
                                 <th>Pozicia</th>
@@ -3226,6 +3290,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (!Array.isArray(list) || !list.length) return null;
             let best = null;
             for (const item of list) {
+                if (latestActiveTrades[item.coin]) continue;
                 const sc = latestScannerData[item.coin] || {};
                 const chg = Number(item.chg24h || 0);
                 const volM = Number(item.volUsd24h || 0) / 1e6;
@@ -3384,14 +3449,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             body.innerHTML = entries.map(([coin, info]) => {
                 const sig = info.signal || "WAIT";
                 const sigCls = sig === "BUY" ? "text-green" : (sig === "SELL" || sig === "BLOCKED" ? "text-red" : (sig === "HOLD" ? "text-cyan" : "text-yellow"));
+                const rsiConfirmed = Number(info.rsi_val || 50).toFixed(2);
+                const rsiLive = Number(info.rsi_live_val !== undefined ? info.rsi_live_val : (info.rsi_val || 50)).toFixed(2);
                 return (
                     "<tr>" +
                         "<td><b>" + info.symbol + "</b></td>" +
                         "<td>" + formatPriceSmart(info.price) + "</td>" +
-                        "<td class='text-cyan'>" + Number(info.rsi_val || 50).toFixed(1) + "</td>" +
+                        "<td class='text-cyan'>" + rsiConfirmed + " <span style='color:var(--text-muted);font-size:0.62rem;'>/ " + rsiLive + "</span></td>" +
                         "<td>" + (info.rsi_state || "--") + "</td>" +
                         "<td class='text-cyan'>" + (info.ai_score || "--") + "</td>" +
-                        "<td>" + (info.trade_status || "---") + "</td>" +
+                        "<td class='" + (latestActiveTrades[coin] ? "text-cyan" : "") + "'>" + (info.trade_status || "---") + "</td>" +
                         "<td>" + (info.be_status || "--") + "</td>" +
                         "<td>" + (info.ttp_status || "--") + "</td>" +
                         "<td>" + (info.ts_status || "--") + "</td>" +
