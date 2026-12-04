@@ -75,7 +75,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: SAR + T3 + ADX (HA Long) pripraveny..."
+CURRENT_STAGE = "STAV: SAR + T3 + ADX (Konfigurovatelny Long) pripraveny..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
@@ -107,23 +107,26 @@ SETTINGS = {
     "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-}
-
-# --- PARAMETRE STRATEGIE (SAR + T3 + EMA 200 + ADX + ATR) ---
-STRATEGY_CFG = {
-    "use_heikin_ashi_indicators": True,  # Vyhladene HA sviecky pre PSAR a T3 (realne ceny pre TP/SL a exekuciu)
+    # --- VOLITELNE PARAMETRE STRATEGIE A RIADENIA RIZIKA ---
+    "use_ha_indicators": True,
     "sar_start": 0.025,
     "sar_inc": 0.025,
     "sar_max": 0.200,
+    "use_ema_filter": True,
+    "ema_len": 200,
+    "use_t3_filter": True,
     "t3_fast_len": 8,
     "t3_slow_len": 13,
-    "t3_alpha": 0.7,
-    "ema_len": 200,
-    "adx_len": 14,
+    "use_adx_filter": True,
     "adx_min": 20.0,
-    "atr_len": 14,
-    "atr_sl_mult": 2.2,
-    "atr_tp_mult": 1.6,
+    "use_sar_exit": True,
+    "use_tp": True,
+    "tp_pct": 1.60,
+    "use_sl": True,
+    "sl_pct": 2.20,
+    "use_be": True,
+    "be_trigger_pct": 0.85,
+    "be_offset_pct": 0.22,
 }
 
 
@@ -676,12 +679,13 @@ async def update_top_liquid_symbols():
 
 
 # ==============================================================================
-# MATEMATICKA KNIZNICA PRE INDIKATORY (HA, EMA, TILLSON T3, PSAR, ADX, ATR)
+# MATEMATICKA KNIZNICA PRE INDIKATORY (HA, EMA, TILLSON T3, PSAR, ADX)
 # ==============================================================================
 
 def _calc_ema_series(values: list[float], length: int) -> list[float]:
     if not values:
         return []
+    length = max(1, int(length))
     alpha = 2.0 / (length + 1.0)
     ema = [values[0]]
     for val in values[1:]:
@@ -692,6 +696,7 @@ def _calc_ema_series(values: list[float], length: int) -> list[float]:
 def _calc_tillson_t3_series(values: list[float], length: int, vfactor: float = 0.7) -> list[float]:
     if not values:
         return []
+    length = max(1, int(length))
     e1 = _calc_ema_series(values, length)
     e2 = _calc_ema_series(e1, length)
     e3 = _calc_ema_series(e2, length)
@@ -777,10 +782,10 @@ def _calc_psar_series(highs: list[float], lows: list[float], closes: list[float]
     return sar, is_bull
 
 
-def _calc_adx_and_atr(highs: list[float], lows: list[float], closes: list[float], length: int = 14) -> tuple[float, float]:
+def _calc_adx(highs: list[float], lows: list[float], closes: list[float], length: int = 14) -> float:
     n = len(closes)
     if n < length * 2 + 2:
-        return 0.0, 0.0
+        return 0.0
 
     tr_list, plus_dm, minus_dm = [], [], []
     for i in range(1, n):
@@ -815,17 +820,17 @@ def _calc_adx_and_atr(highs: list[float], lows: list[float], closes: list[float]
         dx_list.append(dx)
 
     if len(dx_list) < length:
-        return (dx_list[-1] if dx_list else 0.0), atr_smooth
+        return dx_list[-1] if dx_list else 0.0
 
     adx = sum(dx_list[:length]) / length
     for dx_val in dx_list[length:]:
         adx = (adx * (length - 1) + dx_val) / length
 
-    return adx, atr_smooth
+    return adx
 
 
 # ==============================================================================
-# STRATEGIA: HIGH WIN-RATE SAR + T3 + EMA 200 + ADX (LONG ONLY + HA FILTER)
+# STRATEGIA: KONFIGUROVATELNY SAR + T3 + EMA + ADX + TP / BE / SL (LONG)
 # ==============================================================================
 
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
@@ -833,13 +838,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     coin_key = symbol.split("-")[0]
 
     try:
-        # Potrebujeme 250 sviecok pre presny vypocet EMA 200 a ADX
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=250")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 210:
+        ema_len = max(5, min(300, int(SETTINGS.get("ema_len", 200))))
+        need_candles = max(120, min(300, ema_len + 40))
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit={need_candles}")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 35:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
                 "price": 0.0,
-                "signal_note": "CHYBA DAT (<210 sviecok)",
+                "signal_note": "CHYBA DAT",
                 "status_color": "muted",
                 "exec_signal": "CAKAJ",
                 "signal": "NO_DATA",
@@ -847,7 +853,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA DAT"}
 
         candles = list(reversed(res["data"]))
-        closed_candles = candles[:-1]   # Iba uzavrete sviecky (ochrana proti repaintingu)
+        closed_candles = candles[:-1]
         live_candle = candles[-1]
         current_price = safe_float(live_candle[4], 0.0)
 
@@ -856,36 +862,43 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         lows = [safe_float(c[3]) for c in closed_candles]
         closes = [safe_float(c[4]) for c in closed_candles]
 
-        # 1. Realne trhove indikatory (EMA 200, ADX, ATR) na skutocnych cenach
-        ema200_series = _calc_ema_series(closes, STRATEGY_CFG["ema_len"])
-        ema200_val = ema200_series[-1]
-        last_real_close = closes[-1]
-        adx_val, atr_val = _calc_adx_and_atr(highs, lows, closes, STRATEGY_CFG["adx_len"])
+        # 1. Volitelny EMA filter (zlta ciara)
+        use_ema = bool(SETTINGS.get("use_ema_filter", True))
+        ema_val = _calc_ema_series(closes, ema_len)[-1] if use_ema else 0.0
+        ema_long_ok = (closes[-1] > ema_val) if use_ema else True
 
-        # 2. Heikin-Ashi vyhladene data pre PSAR a T3 (eliminuje falosne knoty)
-        if STRATEGY_CFG["use_heikin_ashi_indicators"]:
+        # 2. Volitelny ADX filter
+        use_adx = bool(SETTINGS.get("use_adx_filter", True))
+        adx_min = safe_float(SETTINGS.get("adx_min"), 20.0)
+        adx_val = _calc_adx(highs, lows, closes, 14) if use_adx else 99.0
+        adx_ok = (adx_val >= adx_min) if use_adx else True
+
+        # 3. Heikin-Ashi alebo klasicke sviecky pre PSAR a T3
+        use_ha = bool(SETTINGS.get("use_ha_indicators", True))
+        if use_ha:
             _, ind_h, ind_l, ind_c = _compute_heikin_ashi_ohlc(opens, highs, lows, closes)
         else:
             ind_h, ind_l, ind_c = highs, lows, closes
 
-        sar_vals, sar_bull_flags = _calc_psar_series(
-            ind_h, ind_l, ind_c,
-            start=STRATEGY_CFG["sar_start"],
-            inc=STRATEGY_CFG["sar_inc"],
-            max_af=STRATEGY_CFG["sar_max"],
-        )
-        t3_fast = _calc_tillson_t3_series(ind_c, STRATEGY_CFG["t3_fast_len"], STRATEGY_CFG["t3_alpha"])
-        t3_slow = _calc_tillson_t3_series(ind_c, STRATEGY_CFG["t3_slow_len"], STRATEGY_CFG["t3_alpha"])
+        sar_start = max(0.005, safe_float(SETTINGS.get("sar_start"), 0.025))
+        sar_inc = max(0.005, safe_float(SETTINGS.get("sar_inc"), 0.025))
+        sar_max = max(0.05, safe_float(SETTINGS.get("sar_max"), 0.200))
 
-        # Preklopenie SAR na poslednej uzavretej sviecke
+        _, sar_bull_flags = _calc_psar_series(ind_h, ind_l, ind_c, start=sar_start, inc=sar_inc, max_af=sar_max)
         sar_is_bull = sar_bull_flags[-1]
         sar_turn_bull = sar_is_bull and (not sar_bull_flags[-2])
         sar_turn_bear = (not sar_is_bull) and sar_bull_flags[-2]
 
-        # Podmienky filtrov
-        t3_long_ok = (t3_fast[-1] > t3_slow[-1]) and (ind_c[-1] > t3_fast[-1])
-        ema_long_ok = last_real_close > ema200_val
-        adx_ok = adx_val >= STRATEGY_CFG["adx_min"]
+        # 4. Volitelny Tillson T3 filter
+        use_t3 = bool(SETTINGS.get("use_t3_filter", True))
+        t3_fast_len = max(1, int(SETTINGS.get("t3_fast_len", 8)))
+        t3_slow_len = max(2, int(SETTINGS.get("t3_slow_len", 13)))
+        if use_t3:
+            t3_fast = _calc_tillson_t3_series(ind_c, t3_fast_len, 0.7)
+            t3_slow = _calc_tillson_t3_series(ind_c, t3_slow_len, 0.7)
+            t3_long_ok = (t3_fast[-1] > t3_slow[-1]) and (ind_c[-1] > t3_fast[-1])
+        else:
+            t3_long_ok = True
 
         is_in_trade = coin_key in ACTIVE_TRADES
         buy_signal = False
@@ -893,41 +906,76 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         sell_reason = ""
         block_reason = ""
 
-        # --- KONTROLA VYSTUPU (PREDAJA) PRE OTVORENU POZICIU ---
+        # --- KONTROLA VYSTUPU (TP / BE / SL / SAR EXIT) ---
         if is_in_trade:
             trade = ACTIVE_TRADES[coin_key]
-            tp_price = safe_float(trade.get("tp_price"), 0.0)
-            sl_price = safe_float(trade.get("sl_price"), 0.0)
+            entry_p = safe_float(trade.get("entry_price"), current_price)
+            highest_p = max(safe_float(trade.get("highest_price"), entry_p), current_price)
+            trade["highest_price"] = highest_p
 
-            if tp_price > 0 and current_price >= tp_price:
+            gross_pct = ((current_price - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+            max_gross_pct = ((highest_p - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+
+            # Kontrola a aktivacia Break-Even (BE)
+            if bool(SETTINGS.get("use_be", True)):
+                be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.85)
+                be_off = safe_float(SETTINGS.get("be_offset_pct"), 0.22)
+                if not trade.get("be_active", False) and max_gross_pct >= be_trig:
+                    trade["be_active"] = True
+                    trade["be_stop_price"] = round(entry_p * (1.0 + be_off / 100.0), 6)
+                    log_event(f"BREAK-EVEN aktivovany pre {symbol} @ {trade['be_stop_price']:.4f} (+{be_off:.2f}%)", persist=True)
+
+            # 1. Take-Profit (%)
+            if bool(SETTINGS.get("use_tp", True)):
+                tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.60)
+                if gross_pct >= tp_pct:
+                    sell_signal = True
+                    sell_reason = f"Take-Profit (+{gross_pct:.2f}% >= +{tp_pct:.2f}%)"
+
+            # 2. Break-Even ochranny exit
+            if not sell_signal and trade.get("be_active", False):
+                be_stop = safe_float(trade.get("be_stop_price"), 0.0)
+                if be_stop > 0 and current_price <= be_stop:
+                    sell_signal = True
+                    sell_reason = f"Break-Even Exit ({gross_pct:+.2f}%)"
+
+            # 3. Stop-Loss (%)
+            if not sell_signal and bool(SETTINGS.get("use_sl", True)):
+                sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 2.20))
+                if gross_pct <= -sl_pct:
+                    sell_signal = True
+                    sell_reason = f"Stop-Loss ({gross_pct:.2f}% <= -{sl_pct:.2f}%)"
+
+            # 4. SAR Cerveny Exit (volitelny)
+            if not sell_signal and bool(SETTINGS.get("use_sar_exit", True)) and sar_turn_bear:
                 sell_signal = True
-                sell_reason = f"ATR Take Profit ({tp_price:.4f})"
-            elif sl_price > 0 and current_price <= sl_price:
-                sell_signal = True
-                sell_reason = f"ATR Stop Loss ({sl_price:.4f})"
-            elif sar_turn_bear:
-                sell_signal = True
-                sell_reason = "SAR Cerveny Exit"
+                sell_reason = f"SAR Cerveny Exit ({gross_pct:+.2f}%)"
 
         # --- KONTROLA VSTUPU (NAKUPU) ---
         if not is_in_trade and not exit_only_for_active:
             if sar_turn_bull:
-                if not ema_long_ok:
-                    block_reason = "Cena pod EMA200"
-                elif not t3_long_ok:
+                if use_ema and not ema_long_ok:
+                    block_reason = f"Pod EMA{ema_len}"
+                elif use_t3 and not t3_long_ok:
                     block_reason = "T3 nie je Bull"
-                elif not adx_ok:
-                    block_reason = f"Slabe ADX ({adx_val:.1f} < {STRATEGY_CFG['adx_min']:.0f})"
+                elif use_adx and not adx_ok:
+                    block_reason = f"ADX {adx_val:.1f} < {adx_min:.0f}"
                 else:
                     buy_signal = True
 
-        sar_txt = "MODRY" if sar_is_bull else "CERVENY"
-        t3_txt = "BULL" if t3_long_ok else "BEAR"
-        ema_txt = "NAD" if ema_long_ok else "POD"
-        signal_note = f"SAR:{sar_txt} | T3:{t3_txt} | ADX:{adx_val:.1f} | EMA:{ema_txt}"
+        # Popis indikatora do tabulky skenera
+        parts = [f"SAR:{'MODRY' if sar_is_bull else 'CERV'}"]
+        if use_t3:
+            parts.append(f"T3:{'OK' if t3_long_ok else 'NO'}")
+        if use_ema:
+            parts.append(f"EMA{ema_len}:{'OK' if ema_long_ok else 'POD'}")
+        if use_adx:
+            parts.append(f"ADX:{adx_val:.1f}")
+        signal_note = " | ".join(parts)
 
         if is_in_trade:
-            exec_sig = f"PREDAT ({sell_reason})" if sell_signal else "V POZICII"
+            be_tag = " [BE]" if ACTIVE_TRADES[coin_key].get("be_active") else ""
+            exec_sig = f"PREDAT ({sell_reason})" if sell_signal else f"V POZICII{be_tag}"
             status_color = "red" if sell_signal else "cyan"
             sig_code = "SELL" if sell_signal else "HOLD"
         elif buy_signal:
@@ -958,11 +1006,10 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             "sell_reason": sell_reason or "Strategia SELL signal",
             "block_reason": block_reason,
             "signal_note": signal_note,
-            "atr": atr_val,
         }
     except Exception as e:
         log_event(f"Vynimka pri vyhodnocovani {symbol}: {e}")
-        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA", "atr": 0.0}
+        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA"}
 
 
 async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
@@ -973,7 +1020,7 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX)
 # ==============================================================================
 
-async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", atr_val: float = 0.0):
+async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
     global ACTIVE_TRADES, LAST_TRADE_TIME
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1008,11 +1055,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", atr_val:
         if current_price <= 0:
             return
 
-        # Ak ATR nebol odovzdany (napr. rucny nakup), pouzijeme fallback 1.0 % z ceny
-        eff_atr = atr_val if atr_val > 0 else (current_price * 0.01)
-        tp_price = current_price + (eff_atr * STRATEGY_CFG["atr_tp_mult"])
-        sl_price = max(0.0, current_price - (eff_atr * STRATEGY_CFG["atr_sl_mult"]))
-
         raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
@@ -1040,12 +1082,19 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", atr_val:
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
+        tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.60)
+        sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 2.20))
+        tp_price = round(current_price * (1.0 + tp_pct / 100.0), 6) if SETTINGS.get("use_tp") else 0.0
+        sl_price = round(current_price * (1.0 - sl_pct / 100.0), 6) if SETTINGS.get("use_sl") else 0.0
+
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
             "current_price": current_price,
             "highest_price": current_price,
-            "tp_price": round(tp_price, 6),
-            "sl_price": round(sl_price, 6),
+            "tp_price": tp_price,
+            "sl_price": sl_price,
+            "be_active": False,
+            "be_stop_price": 0.0,
             "amount": coin_amount,
             "lot_sz": lot_sz,
             "min_sz": min_sz,
@@ -1195,7 +1244,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR+T3+ADX Long · Max {SETTINGS.get('max_parallel', 4)}x). Skenujem trh..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR+T3 Long · Max {SETTINGS.get('max_parallel', 4)}x). Skenujem trh..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1238,7 +1287,6 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_pct"] = pnl_pct
                 trade["live_pnl_usdc"] = pnl_usdc
 
-                # Kontrola vystupneho signalu (ATR TP, ATR SL alebo preklopenie SAR na cerveny)
                 sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                 if sig.get("sell", False):
                     sell_rsn = sig.get("sell_reason") or "Strategia SELL signal"
@@ -1255,7 +1303,7 @@ async def positions_exit_monitor_loop():
 
 async def autonomous_scanner_loop():
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Strategia: HA SAR + T3 + EMA200 + ADX Long).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (SAR + T3 + TP/BE/SL).")
     while True:
         try:
             _prune_old_logs()
@@ -1281,7 +1329,7 @@ async def autonomous_scanner_loop():
                     continue
 
                 if sig.get("buy", False):
-                    await execute_autonomous_buy(symbol, source="AUTO", atr_val=safe_float(sig.get("atr"), 0.0))
+                    await execute_autonomous_buy(symbol, source="AUTO")
                 elif sig.get("block_reason"):
                     log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
@@ -1306,11 +1354,11 @@ async def lifespan(app: FastAPI):
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
-    log_event(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · HA SAR+T3+ADX Long) spusteny | Stav: {STATE_FILE}", persist=True)
+    log_event(f"APEX PRO BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov) spusteny | Stav: {STATE_FILE}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · HA SAR+T3+ADX Long) spusteny!")
+    send_telegram_msg(f"APEX PRO BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov) spusteny!")
     try:
         yield
     finally:
@@ -1409,8 +1457,36 @@ async def update_engine_settings(request: Request):
         SETTINGS["reentry_cooldown_sec"] = max(0, min(86400, int(p.get("reentry_cooldown_sec", SETTINGS["reentry_cooldown_sec"]))))
         SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
+
+        # Strategia a riadenie rizika z dashboardu
+        SETTINGS["use_ha_indicators"] = bool(p.get("use_ha_indicators", SETTINGS["use_ha_indicators"]))
+        SETTINGS["sar_start"] = max(0.005, min(0.5, float(p.get("sar_start", SETTINGS["sar_start"]))))
+        SETTINGS["sar_inc"] = max(0.005, min(0.5, float(p.get("sar_inc", SETTINGS["sar_inc"]))))
+        SETTINGS["sar_max"] = max(0.05, min(1.0, float(p.get("sar_max", SETTINGS["sar_max"]))))
+
+        SETTINGS["use_ema_filter"] = bool(p.get("use_ema_filter", SETTINGS["use_ema_filter"]))
+        SETTINGS["ema_len"] = max(5, min(300, int(p.get("ema_len", SETTINGS["ema_len"]))))
+
+        SETTINGS["use_t3_filter"] = bool(p.get("use_t3_filter", SETTINGS["use_t3_filter"]))
+        SETTINGS["t3_fast_len"] = max(1, min(100, int(p.get("t3_fast_len", SETTINGS["t3_fast_len"]))))
+        SETTINGS["t3_slow_len"] = max(2, min(200, int(p.get("t3_slow_len", SETTINGS["t3_slow_len"]))))
+
+        SETTINGS["use_adx_filter"] = bool(p.get("use_adx_filter", SETTINGS["use_adx_filter"]))
+        SETTINGS["adx_min"] = max(5.0, min(60.0, float(p.get("adx_min", SETTINGS["adx_min"]))))
+        SETTINGS["use_sar_exit"] = bool(p.get("use_sar_exit", SETTINGS["use_sar_exit"]))
+
+        SETTINGS["use_tp"] = bool(p.get("use_tp", SETTINGS["use_tp"]))
+        SETTINGS["tp_pct"] = max(0.1, min(50.0, float(p.get("tp_pct", SETTINGS["tp_pct"]))))
+
+        SETTINGS["use_sl"] = bool(p.get("use_sl", SETTINGS["use_sl"]))
+        SETTINGS["sl_pct"] = max(0.1, min(50.0, float(p.get("sl_pct", SETTINGS["sl_pct"]))))
+
+        SETTINGS["use_be"] = bool(p.get("use_be", SETTINGS["use_be"]))
+        SETTINGS["be_trigger_pct"] = max(0.05, min(20.0, float(p.get("be_trigger_pct", SETTINGS["be_trigger_pct"]))))
+        SETTINGS["be_offset_pct"] = max(-2.0, min(10.0, float(p.get("be_offset_pct", SETTINGS["be_offset_pct"]))))
+
         save_persistent_data()
-        log_event("Zakladne nastavenia motora aktualizovane.", persist=True)
+        log_event("Nastavenia motora a strategie aktualizovane.", persist=True)
         return JSONResponse({"status": "success", "settings": SETTINGS})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -1458,8 +1534,7 @@ async def manual_buy(coin: str):
         return JSONResponse({"status": "error", "message": f"Pozicia {okx_symbol} uz je otvorena."})
     if len(ACTIVE_TRADES) >= int(SETTINGS.get("max_parallel", 1)):
         return JSONResponse({"status": "error", "message": "Dosiahnuty limit paralelnych pozicii."})
-    sig = await evaluate_strategy(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower(), exit_only_for_active=True)
-    await execute_autonomous_buy(okx_symbol, source="MANUAL", atr_val=safe_float(sig.get("atr"), 0.0))
+    await execute_autonomous_buy(okx_symbol, source="MANUAL")
     if coin_upper in ACTIVE_TRADES:
         return JSONResponse({"status": "success", "symbol": okx_symbol})
     return JSONResponse({"status": "error", "message": f"Nakup {okx_symbol} sa nepodarilo vykonat (pozri logy)."})
@@ -1494,7 +1569,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX TRADING ENGINE · SAR + T3 + ADX</title>
+    <title>APEX PRO TRADING ENGINE</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -1559,11 +1634,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .stat-label { font-size: 0.64rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; }
         .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
         .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
-        .engine-bar { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-        .engine-fields { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 0.72rem; color: var(--text-secondary); }
+        .engine-bar { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+        .settings-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .settings-divider { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+        .settings-group-title { font-size: 0.64rem; font-weight: 800; color: var(--accent-cyan); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; }
+        .engine-fields { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.71rem; color: var(--text-secondary); }
         .engine-field { display: flex; align-items: center; gap: 6px; }
-        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; width: 76px; text-align: right; }
-        .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
+        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 6px; font-size: 0.68rem; width: 64px; text-align: right; }
+        .setting-checkbox { width: 14px; height: 14px; accent-color: var(--accent-cyan); cursor: pointer; }
         .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
         .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
         .table-scroll { max-height: 280px; overflow-y: auto; }
@@ -1596,7 +1674,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <header class="quantum-panel desk-header">
             <div class="header-top">
                 <div class="brand">
-                    <h1>APEX TRADING ENGINE · SAR + T3 + ADX (LONG)</h1>
+                    <h1>APEX PRO TRADING ENGINE · SAR + T3 + TP/BE/SL</h1>
                     <div class="telemetry-strip">
                         <span>Zostatok: <b id="header-balance" class="telemetry-val">-- USDC</b></span>
                         <span>TF: <b id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</b></span>
@@ -1655,35 +1733,98 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
 
         <section class="quantum-panel engine-bar">
-            <div class="engine-fields">
-                <div class="engine-field">
-                    <label for="s-cooldown">Pauza po predaji (s):</label>
-                    <input type="number" id="s-cooldown" class="setting-input" value="{{ SETTINGS.reentry_cooldown_sec }}">
+            <!-- RIADOK 1: RIADENIE RIZIKA (TP, SL, BREAK-EVEN) -->
+            <div class="settings-row">
+                <div class="engine-fields">
+                    <span class="settings-group-title">Riadenie Rizika:</span>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-tp" class="setting-checkbox" {% if SETTINGS.use_tp %}checked{% endif %}>
+                        <label for="s-use-tp">TP (%):</label>
+                        <input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.tp_pct }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-sl" class="setting-checkbox" {% if SETTINGS.use_sl %}checked{% endif %}>
+                        <label for="s-use-sl">SL (%):</label>
+                        <input type="number" id="s-sl-pct" class="setting-input" step="0.1" value="{{ SETTINGS.sl_pct }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-be" class="setting-checkbox" {% if SETTINGS.use_be %}checked{% endif %}>
+                        <label for="s-use-be">Break-Even od (%):</label>
+                        <input type="number" id="s-be-trig" class="setting-input" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
+                        <label for="s-be-off">Posun na (+%):</label>
+                        <input type="number" id="s-be-off" class="setting-input" step="0.05" value="{{ SETTINGS.be_offset_pct }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-sar-exit" class="setting-checkbox" {% if SETTINGS.use_sar_exit %}checked{% endif %}>
+                        <label for="s-use-sar-exit">SAR Cerveny Exit</label>
+                    </div>
                 </div>
-                <div class="engine-field">
-                    <input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                    <label for="s-sim-fees">Simulovat poplatky</label>
-                </div>
-                <div class="engine-field">
-                    <label for="s-fee-pct">Poplatok 1 strana (%):</label>
-                    <input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                <button class="btn btn-on" onclick="saveEngineSettings()">ULOZIT VSETKO</button>
+            </div>
+
+            <!-- RIADOK 2: VOLITELNE INDIKATORY A FILTRE STRATEGIE -->
+            <div class="settings-row settings-divider">
+                <div class="engine-fields">
+                    <span class="settings-group-title">Filtre Strategie:</span>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-ha" class="setting-checkbox" {% if SETTINGS.use_ha_indicators %}checked{% endif %}>
+                        <label for="s-use-ha">Heikin-Ashi SAR/T3</label>
+                    </div>
+                    <div class="engine-field">
+                        <label for="s-sar-start">SAR Start/Inc:</label>
+                        <input type="number" id="s-sar-start" class="setting-input" step="0.005" value="{{ SETTINGS.sar_start }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-ema" class="setting-checkbox" {% if SETTINGS.use_ema_filter %}checked{% endif %}>
+                        <label for="s-use-ema">EMA Filter (Zlta):</label>
+                        <input type="number" id="s-ema-len" class="setting-input" step="10" value="{{ SETTINGS.ema_len }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-t3" class="setting-checkbox" {% if SETTINGS.use_t3_filter %}checked{% endif %}>
+                        <label for="s-use-t3">T3 Filter (Fast/Slow):</label>
+                        <input type="number" id="s-t3-fast" class="setting-input" style="width:48px;" value="{{ SETTINGS.t3_fast_len }}">
+                        <input type="number" id="s-t3-slow" class="setting-input" style="width:48px;" value="{{ SETTINGS.t3_slow_len }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-use-adx" class="setting-checkbox" {% if SETTINGS.use_adx_filter %}checked{% endif %}>
+                        <label for="s-use-adx">ADX Min:</label>
+                        <input type="number" id="s-adx-min" class="setting-input" step="1" value="{{ SETTINGS.adx_min }}">
+                    </div>
                 </div>
             </div>
-            <button class="btn btn-on" onclick="saveEngineSettings()">ULOZIT</button>
+
+            <!-- RIADOK 3: MOTOR A POPLATKY -->
+            <div class="settings-row settings-divider">
+                <div class="engine-fields">
+                    <span class="settings-group-title">Motor &amp; Poplatky:</span>
+                    <div class="engine-field">
+                        <label for="s-cooldown">Pauza po predaji (s):</label>
+                        <input type="number" id="s-cooldown" class="setting-input" value="{{ SETTINGS.reentry_cooldown_sec }}">
+                    </div>
+                    <div class="engine-field">
+                        <input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                        <label for="s-sim-fees">Simulovat poplatky</label>
+                    </div>
+                    <div class="engine-field">
+                        <label for="s-fee-pct">Poplatok 1 strana (%):</label>
+                        <input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                    </div>
+                </div>
+            </div>
         </section>
 
         <section>
             <div class="section-header"><span class="section-title">Aktivne pozicie</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>Cas vstupu</th><th>Vstup</th><th>Aktualna</th><th>TP / SL</th><th>Investicia</th><th>Cisty PnL</th><th>Akcia</th></tr></thead>
+                    <thead><tr><th>Par</th><th>Cas vstupu</th><th>Vstup</th><th>Aktualna</th><th>TP / SL / BE</th><th>Investicia</th><th>Cisty PnL</th><th>Akcia</th></tr></thead>
                     <tbody id="active-trades-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr></tbody>
                 </table>
             </div>
         </section>
 
         <section>
-            <div class="section-header"><span class="section-title">Skener parov (HA SAR + T3 + EMA200 + ADX Long)</span></div>
+            <div class="section-header"><span class="section-title">Skener parov</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
                     <thead><tr><th>Par</th><th>Aktualna cena</th><th>Stav / Indikator</th><th>Signal</th></tr></thead>
@@ -1823,10 +1964,31 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         async function saveEngineSettings() {
+            const sarVal = parseFloat(document.getElementById("s-sar-start").value);
             const payload = {
                 reentry_cooldown_sec: parseInt(document.getElementById("s-cooldown").value, 10),
                 simulate_fees: document.getElementById("s-sim-fees").checked,
                 taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
+
+                use_tp: document.getElementById("s-use-tp").checked,
+                tp_pct: parseFloat(document.getElementById("s-tp-pct").value),
+                use_sl: document.getElementById("s-use-sl").checked,
+                sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
+                use_be: document.getElementById("s-use-be").checked,
+                be_trigger_pct: parseFloat(document.getElementById("s-be-trig").value),
+                be_offset_pct: parseFloat(document.getElementById("s-be-off").value),
+                use_sar_exit: document.getElementById("s-use-sar-exit").checked,
+
+                use_ha_indicators: document.getElementById("s-use-ha").checked,
+                sar_start: sarVal,
+                sar_inc: sarVal,
+                use_ema_filter: document.getElementById("s-use-ema").checked,
+                ema_len: parseInt(document.getElementById("s-ema-len").value, 10),
+                use_t3_filter: document.getElementById("s-use-t3").checked,
+                t3_fast_len: parseInt(document.getElementById("s-t3-fast").value, 10),
+                t3_slow_len: parseInt(document.getElementById("s-t3-slow").value, 10),
+                use_adx_filter: document.getElementById("s-use-adx").checked,
+                adx_min: parseFloat(document.getElementById("s-adx-min").value),
             };
             const r = await fetch("/api/update-engine-settings", {
                 method: "POST",
@@ -1835,7 +1997,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Nastavenia ulozene.");
+                showToast("Vsetky nastavenia ulozene!");
                 refreshStatus();
             }
         }
@@ -1892,8 +2054,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const p = Number(t.live_pnl_pct || 0);
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        const tpSlStr = (t.tp_price && t.sl_price) ? (Number(t.tp_price).toFixed(4) + " / " + Number(t.sl_price).toFixed(4)) : "--";
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + tpSlStr + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
+                        const tpStr = t.tp_price ? Number(t.tp_price).toFixed(4) : "OFF";
+                        const slStr = t.be_active ? ("BE:" + Number(t.be_stop_price).toFixed(4)) : (t.sl_price ? Number(t.sl_price).toFixed(4) : "OFF");
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + tpStr + ' / ' + slStr + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
 
