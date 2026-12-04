@@ -74,8 +74,8 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
-CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = "STAV: SAR + T3 + ADX (Konfigurovatelny Long) pripraveny..."
+CURRENT_TIMEFRAME = "8M"
+CURRENT_STAGE = "SYS.STATUS // QUANTUM SAR+T3 CORE ONLINE · SCANNING SECTORS..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
@@ -107,12 +107,13 @@ SETTINGS = {
     "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    # --- VOLITELNE PARAMETRE STRATEGIE A RIADENIA RIZIKA ---
+    # --- PARAMETRE STRATEGIE A RIADENIA RIZIKA ---
     "use_ha_indicators": True,
     "sar_start": 0.025,
     "sar_inc": 0.025,
     "sar_max": 0.200,
-    "use_ema_filter": True,
+    "sar_entry_window": 3,   # Povolit vstup az do 3 sviecok po preklopeni SAR, ak sa prida T3
+    "use_ema_filter": False,
     "ema_len": 200,
     "use_t3_filter": True,
     "t3_fast_len": 8,
@@ -121,12 +122,12 @@ SETTINGS = {
     "adx_min": 20.0,
     "use_sar_exit": True,
     "use_tp": True,
-    "tp_pct": 1.60,
+    "tp_pct": 1.10,
     "use_sl": True,
-    "sl_pct": 2.20,
+    "sl_pct": 1.50,
     "use_be": True,
-    "be_trigger_pct": 0.85,
-    "be_offset_pct": 0.22,
+    "be_trigger_pct": 0.70,
+    "be_offset_pct": 0.25,
 }
 
 
@@ -374,6 +375,33 @@ def _aggregate_okx_candles(raw_candles: list, factor: int) -> list:
     return list(reversed(grouped))
 
 
+def _fetch_paginated_raw_candles(inst_id: str, src_bar: str, total_needed: int) -> list:
+    """Stiahne az do 600 surovych sviecok cez strankovanie OKX (after=ts), aby mala EMA200 dostatok dat aj na 8M."""
+    collected: list = []
+    after_ts = ""
+    pages = max(1, min(3, math.ceil(total_needed / 300)))
+    for _ in range(pages):
+        q = f"/api/v5/market/candles?instId={inst_id}&bar={src_bar}&limit=300"
+        if after_ts:
+            q += f"&after={after_ts}"
+        page_data = []
+        for base in [OKX_PUBLIC_URL, "https://www.okx.com", "https://aws.okx.com"]:
+            base_clean = base.strip().rstrip("/")
+            if not base_clean:
+                continue
+            res = _http_get_json_sync(f"{base_clean}{q}")
+            if res.get("code") == "0" and res.get("data"):
+                page_data = res["data"]
+                break
+        if not page_data:
+            break
+        collected.extend(page_data)
+        after_ts = str(page_data[-1][0])
+        if len(collected) >= total_needed:
+            break
+    return collected[:total_needed]
+
+
 def okx_public_request_sync(path_and_query: str) -> dict:
     parsed_url = urllib.parse.urlparse(path_and_query)
     qs = urllib.parse.parse_qs(parsed_url.query)
@@ -390,22 +418,14 @@ def okx_public_request_sync(path_and_query: str) -> dict:
 
     if bar_val in _CUSTOM_BAR_AGGREGATION and parsed_url.path.endswith("/api/v5/market/candles"):
         src_bar, factor = _CUSTOM_BAR_AGGREGATION[bar_val]
-        orig_limit = int(qs.get("limit", ["300"])[0] or "300")
-        need_limit = min(300, max(120, orig_limit * factor + factor))
-        new_q = dict(qs)
-        new_q["bar"] = [src_bar]
-        new_q["limit"] = [str(need_limit)]
-        flat_pairs = [(k, v_item) for k, v_list in new_q.items() for v_item in v_list]
-        fallback_path = f"{parsed_url.path}?{urllib.parse.urlencode(flat_pairs)}"
-        for base in [OKX_PUBLIC_URL, "https://www.okx.com", "https://aws.okx.com"]:
-            base_clean = base.strip().rstrip("/")
-            if not base_clean:
-                continue
-            fb_res = _http_get_json_sync(f"{base_clean}{fallback_path}")
-            if fb_res.get("code") == "0" and fb_res.get("data"):
-                agg_data = _aggregate_okx_candles(fb_res["data"], factor)
-                if agg_data:
-                    return {"code": "0", "msg": "", "data": agg_data[:orig_limit]}
+        inst_id = (qs.get("instId", [""])[0] or "").strip()
+        orig_limit = int(qs.get("limit", ["240"])[0] or "240")
+        need_raw = min(900, max(300, orig_limit * factor + factor))
+        raw_list = _fetch_paginated_raw_candles(inst_id, src_bar, need_raw)
+        if raw_list:
+            agg_data = _aggregate_okx_candles(raw_list, factor)
+            if agg_data:
+                return {"code": "0", "msg": "", "data": agg_data[:orig_limit]}
 
     return _http_get_json_sync(f"{OKX_PUBLIC_URL}{path_and_query}")
 
@@ -830,27 +850,27 @@ def _calc_adx(highs: list[float], lows: list[float], closes: list[float], length
 
 
 # ==============================================================================
-# STRATEGIA: KONFIGUROVATELNY SAR + T3 + EMA + ADX + TP / BE / SL (LONG)
+# STRATEGIA: SMART WINDOW SAR + T3 + EMA + ADX + TP / BE / SL (LONG)
 # ==============================================================================
 
-def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
+def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
 
     try:
         ema_len = max(5, min(300, int(SETTINGS.get("ema_len", 200))))
-        need_candles = max(120, min(300, ema_len + 40))
+        need_candles = max(110, min(260, ema_len + 30))
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit={need_candles}")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 35:
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 30:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
                 "price": 0.0,
-                "signal_note": "CHYBA DAT",
+                "signal_note": "NO_TELEMETRY",
                 "status_color": "muted",
-                "exec_signal": "CAKAJ",
+                "exec_signal": "STANDBY",
                 "signal": "NO_DATA",
             }
-            return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA DAT"}
+            return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "NO_DATA"}
 
         candles = list(reversed(res["data"]))
         closed_candles = candles[:-1]
@@ -862,8 +882,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         lows = [safe_float(c[3]) for c in closed_candles]
         closes = [safe_float(c[4]) for c in closed_candles]
 
-        # 1. Volitelny EMA filter (zlta ciara)
-        use_ema = bool(SETTINGS.get("use_ema_filter", True))
+        # 1. Volitelny EMA filter
+        use_ema = bool(SETTINGS.get("use_ema_filter", False))
         ema_val = _calc_ema_series(closes, ema_len)[-1] if use_ema else 0.0
         ema_long_ok = (closes[-1] > ema_val) if use_ema else True
 
@@ -886,8 +906,21 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         _, sar_bull_flags = _calc_psar_series(ind_h, ind_l, ind_c, start=sar_start, inc=sar_inc, max_af=sar_max)
         sar_is_bull = sar_bull_flags[-1]
-        sar_turn_bull = sar_is_bull and (not sar_bull_flags[-2])
         sar_turn_bear = (not sar_is_bull) and sar_bull_flags[-2]
+
+        # Chytré okno vstupu: zisti, pred kolkymi svieckami sa SAR preklopil na modry
+        entry_window = max(1, min(6, int(SETTINGS.get("sar_entry_window", 3))))
+        bars_since_sar_flip = 999
+        if sar_is_bull:
+            count = 0
+            for flag in reversed(sar_bull_flags):
+                if flag:
+                    count += 1
+                else:
+                    break
+            bars_since_sar_flip = count  # 1 = prave teraz sa preklopil, 2 = 1 sviecku dozadu, atd.
+
+        sar_window_ok = sar_is_bull and (bars_since_sar_flip <= entry_window)
 
         # 4. Volitelny Tillson T3 filter
         use_t3 = bool(SETTINGS.get("use_t3_filter", True))
@@ -916,78 +949,72 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             gross_pct = ((current_price - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
             max_gross_pct = ((highest_p - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
 
-            # Kontrola a aktivacia Break-Even (BE)
             if bool(SETTINGS.get("use_be", True)):
-                be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.85)
-                be_off = safe_float(SETTINGS.get("be_offset_pct"), 0.22)
+                be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.70)
+                be_off = safe_float(SETTINGS.get("be_offset_pct"), 0.25)
                 if not trade.get("be_active", False) and max_gross_pct >= be_trig:
                     trade["be_active"] = True
                     trade["be_stop_price"] = round(entry_p * (1.0 + be_off / 100.0), 6)
-                    log_event(f"BREAK-EVEN aktivovany pre {symbol} @ {trade['be_stop_price']:.4f} (+{be_off:.2f}%)", persist=True)
+                    log_event(f"SHIELD LOCK [BE] aktivovany pre {symbol} @ {trade['be_stop_price']:.4f} (+{be_off:.2f}%)", persist=True)
 
-            # 1. Take-Profit (%)
             if bool(SETTINGS.get("use_tp", True)):
-                tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.60)
+                tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.10)
                 if gross_pct >= tp_pct:
                     sell_signal = True
-                    sell_reason = f"Take-Profit (+{gross_pct:.2f}% >= +{tp_pct:.2f}%)"
+                    sell_reason = f"TARGET HIT (+{gross_pct:.2f}%)"
 
-            # 2. Break-Even ochranny exit
             if not sell_signal and trade.get("be_active", False):
                 be_stop = safe_float(trade.get("be_stop_price"), 0.0)
                 if be_stop > 0 and current_price <= be_stop:
                     sell_signal = True
-                    sell_reason = f"Break-Even Exit ({gross_pct:+.2f}%)"
+                    sell_reason = f"SHIELD EXIT [BE] ({gross_pct:+.2f}%)"
 
-            # 3. Stop-Loss (%)
             if not sell_signal and bool(SETTINGS.get("use_sl", True)):
-                sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 2.20))
+                sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 1.50))
                 if gross_pct <= -sl_pct:
                     sell_signal = True
-                    sell_reason = f"Stop-Loss ({gross_pct:.2f}% <= -{sl_pct:.2f}%)"
+                    sell_reason = f"STOP LOSS ({gross_pct:.2f}%)"
 
-            # 4. SAR Cerveny Exit (volitelny)
             if not sell_signal and bool(SETTINGS.get("use_sar_exit", True)) and sar_turn_bear:
                 sell_signal = True
-                sell_reason = f"SAR Cerveny Exit ({gross_pct:+.2f}%)"
+                sell_reason = f"SAR REVERSAL ({gross_pct:+.2f}%)"
 
         # --- KONTROLA VSTUPU (NAKUPU) ---
         if not is_in_trade and not exit_only_for_active:
-            if sar_turn_bull:
+            if sar_window_ok:
                 if use_ema and not ema_long_ok:
-                    block_reason = f"Pod EMA{ema_len}"
+                    block_reason = f"SUB-EMA{ema_len}"
                 elif use_t3 and not t3_long_ok:
-                    block_reason = "T3 nie je Bull"
+                    block_reason = f"T3_WAIT (BAR {bars_since_sar_flip}/{entry_window})"
                 elif use_adx and not adx_ok:
-                    block_reason = f"ADX {adx_val:.1f} < {adx_min:.0f}"
+                    block_reason = f"LOW_ADX ({adx_val:.1f}<{adx_min:.0f})"
                 else:
                     buy_signal = True
 
-        # Popis indikatora do tabulky skenera
-        parts = [f"SAR:{'MODRY' if sar_is_bull else 'CERV'}"]
+        parts = [f"SAR:{'BLUE[' + str(bars_since_sar_flip) + ']' if sar_is_bull else 'RED'}"]
         if use_t3:
-            parts.append(f"T3:{'OK' if t3_long_ok else 'NO'}")
+            parts.append(f"T3:{'LOCKED' if t3_long_ok else 'OFF'}")
         if use_ema:
-            parts.append(f"EMA{ema_len}:{'OK' if ema_long_ok else 'POD'}")
+            parts.append(f"EMA{ema_len}:{'ABOVE' if ema_long_ok else 'BELOW'}")
         if use_adx:
             parts.append(f"ADX:{adx_val:.1f}")
-        signal_note = " | ".join(parts)
+        signal_note = " // ".join(parts)
 
         if is_in_trade:
-            be_tag = " [BE]" if ACTIVE_TRADES[coin_key].get("be_active") else ""
-            exec_sig = f"PREDAT ({sell_reason})" if sell_signal else f"V POZICII{be_tag}"
+            be_tag = " [SHIELD]" if ACTIVE_TRADES[coin_key].get("be_active") else ""
+            exec_sig = f"EXITING ({sell_reason})" if sell_signal else f"ENGAGED{be_tag}"
             status_color = "red" if sell_signal else "cyan"
             sig_code = "SELL" if sell_signal else "HOLD"
         elif buy_signal:
-            exec_sig = "NAKUPIT (BUY)"
+            exec_sig = "EXECUTE BUY"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
-            exec_sig = f"BLOK ({block_reason})"
+            exec_sig = f"HOLD [{block_reason}]"
             status_color = "yellow"
             sig_code = "BLOK"
         else:
-            exec_sig = "CAKAJ"
+            exec_sig = "SCANNING"
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -1009,10 +1036,10 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         }
     except Exception as e:
         log_event(f"Vynimka pri vyhodnocovani {symbol}: {e}")
-        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA"}
+        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "ERR"}
 
 
-async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
+async def evaluate_strategy(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
     return await asyncio.to_thread(evaluate_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
@@ -1082,8 +1109,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
-        tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.60)
-        sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 2.20))
+        tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.10)
+        sl_pct = abs(safe_float(SETTINGS.get("sl_pct"), 1.50))
         tp_price = round(current_price * (1.0 + tp_pct / 100.0), 6) if SETTINGS.get("use_tp") else 0.0
         sl_price = round(current_price * (1.0 - sl_pct / 100.0), 6) if SETTINGS.get("use_sl") else 0.0
 
@@ -1118,11 +1145,11 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>\n"
-            f"<b>Par:</b> {okx_symbol}\n"
-            f"<b>Vstup:</b> {current_price:.4f}\n"
+            f"<b>[HUD DEPLOY · {source} · {CURRENT_TIMEFRAME}]</b>\n"
+            f"<b>SECTOR:</b> {okx_symbol}\n"
+            f"<b>ENTRY:</b> {current_price:.4f}\n"
             f"<b>TP / SL:</b> {tp_price:.4f} / {sl_price:.4f}\n"
-            f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
+            f"<b>ALLOCATION:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
         )
 
 
@@ -1222,9 +1249,9 @@ async def close_trade_position(coin: str, reason: str):
             LAST_TRADE_TIME[coin] = time.time()
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
-                f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>\n"
-                f"<b>Par:</b> {symbol}\n"
-                f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)"
+                f"{result_square} <b>[HUD POSITION CLOSED · {reason}]</b>\n"
+                f"<b>SECTOR:</b> {symbol}\n"
+                f"<b>NET PNL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)"
             )
         except Exception as e:
             log_event(f"Chyba pri zatvarani {symbol}: {e}")
@@ -1244,9 +1271,9 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR+T3 Long · Max {SETTINGS.get('max_parallel', 4)}x). Skenujem trh..."
+                CURRENT_STAGE = f"SYS.STATUS // CORE ONLINE [{CURRENT_TIMEFRAME} · SLOTS {SETTINGS.get('max_parallel', 4)}x] · SCANNING SECTORS..."
             else:
-                CURRENT_STAGE = "STAV: Bot pozastaveny."
+                CURRENT_STAGE = "SYS.STATUS // REACTOR STANDBY (PAUSED)."
             await asyncio.sleep(4)
             continue
 
@@ -1294,7 +1321,7 @@ async def positions_exit_monitor_loop():
                     await close_trade_position(coin, sell_rsn)
                     continue
 
-                CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
+                CURRENT_STAGE = f"SYS.STATUS // ENGAGED SLOTS: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
                 await asyncio.sleep(0.25)
         except Exception as e:
             log_event(f"Chyba v monitore pozicii: {e}")
@@ -1303,7 +1330,7 @@ async def positions_exit_monitor_loop():
 
 async def autonomous_scanner_loop():
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (SAR + T3 + TP/BE/SL).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (SMART SAR+T3 HUD).")
     while True:
         try:
             _prune_old_logs()
@@ -1354,11 +1381,11 @@ async def lifespan(app: FastAPI):
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
-    log_event(f"APEX PRO BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov) spusteny | Stav: {STATE_FILE}", persist=True)
+    log_event(f"APEX SCI-FI HUD ({len(TOP_LIQUID_SYMBOLS)} symbolov) spusteny | Stav: {STATE_FILE}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX PRO BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov) spusteny!")
+    send_telegram_msg(f"APEX SCI-FI HUD ({len(TOP_LIQUID_SYMBOLS)} symbolov) ONLINE!")
     try:
         yield
     finally:
@@ -1405,9 +1432,9 @@ async def telegram_webhook(request: Request):
 async def toggle_bot():
     global IS_BOT_ACTIVE, CURRENT_STAGE
     IS_BOT_ACTIVE = not IS_BOT_ACTIVE
-    status_str = "aktivny" if IS_BOT_ACTIVE else "pozastaveny"
-    CURRENT_STAGE = f"STAV: Bot je {status_str}."
-    log_event(f"Prepinal bota: {status_str.upper()}", persist=True)
+    status_str = "ONLINE" if IS_BOT_ACTIVE else "STANDBY"
+    CURRENT_STAGE = f"SYS.STATUS // REACTOR {status_str}."
+    log_event(f"Prepinal bota: {status_str}", persist=True)
     return JSONResponse({"status": "success", "is_bot_active": IS_BOT_ACTIVE})
 
 
@@ -1458,11 +1485,11 @@ async def update_engine_settings(request: Request):
         SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
 
-        # Strategia a riadenie rizika z dashboardu
         SETTINGS["use_ha_indicators"] = bool(p.get("use_ha_indicators", SETTINGS["use_ha_indicators"]))
         SETTINGS["sar_start"] = max(0.005, min(0.5, float(p.get("sar_start", SETTINGS["sar_start"]))))
         SETTINGS["sar_inc"] = max(0.005, min(0.5, float(p.get("sar_inc", SETTINGS["sar_inc"]))))
         SETTINGS["sar_max"] = max(0.05, min(1.0, float(p.get("sar_max", SETTINGS["sar_max"]))))
+        SETTINGS["sar_entry_window"] = max(1, min(6, int(p.get("sar_entry_window", SETTINGS["sar_entry_window"]))))
 
         SETTINGS["use_ema_filter"] = bool(p.get("use_ema_filter", SETTINGS["use_ema_filter"]))
         SETTINGS["ema_len"] = max(5, min(300, int(p.get("ema_len", SETTINGS["ema_len"]))))
@@ -1486,7 +1513,7 @@ async def update_engine_settings(request: Request):
         SETTINGS["be_offset_pct"] = max(-2.0, min(10.0, float(p.get("be_offset_pct", SETTINGS["be_offset_pct"]))))
 
         save_persistent_data()
-        log_event("Nastavenia motora a strategie aktualizovane.", persist=True)
+        log_event("Konfiguracia reaktora a strategie aktualizovana.", persist=True)
         return JSONResponse({"status": "success", "settings": SETTINGS})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -1559,7 +1586,7 @@ async def sell_now():
         if coin not in ACTIVE_TRADES:
             continue
         symbol = ACTIVE_TRADES[coin]["market_pair"]
-        await close_trade_position(coin, "Rucny okamzity predaj (Emergency)")
+        await close_trade_position(coin, "Emergency Jettison (All)")
         sold.append(symbol)
     return JSONResponse({"status": "success", "sold": sold})
 
@@ -1569,295 +1596,465 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX PRO TRADING ENGINE</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>A.P.E.X. // QUANTUM TACTICAL HUD v4.2</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-void: #02040a;
-            --bg-panel: rgba(7, 12, 24, 0.88);
-            --bg-input: rgba(4, 8, 17, 0.92);
-            --border-subtle: rgba(56, 189, 248, 0.16);
-            --border-strong: rgba(56, 189, 248, 0.36);
-            --text-primary: #f1f5f9;
-            --text-secondary: #94a3b8;
-            --text-muted: #64748b;
-            --accent-white: #ffffff;
-            --accent-emerald: #10b981;
-            --accent-emerald-dim: rgba(16, 185, 129, 0.16);
-            --accent-crimson: #f43f5e;
-            --accent-crimson-dim: rgba(244, 63, 94, 0.16);
-            --accent-amber: #f59e0b;
-            --accent-amber-dim: rgba(245, 158, 11, 0.16);
-            --accent-cyan: #22d3ee;
-            --accent-cyan-dim: rgba(34, 211, 238, 0.16);
-            --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+            --bg-space: #03060c;
+            --bg-hud: rgba(6, 14, 28, 0.86);
+            --bg-cell: rgba(3, 9, 20, 0.92);
+            --neon-cyan: #00f3ff;
+            --neon-cyan-dim: rgba(0, 243, 255, 0.14);
+            --neon-cyan-border: rgba(0, 243, 255, 0.35);
+            --neon-green: #00ff9d;
+            --neon-green-dim: rgba(0, 255, 157, 0.14);
+            --neon-crimson: #ff2a6d;
+            --neon-crimson-dim: rgba(255, 42, 109, 0.16);
+            --neon-amber: #ffb703;
+            --neon-amber-dim: rgba(255, 183, 3, 0.15);
+            --neon-purple: #b5179e;
+            --text-main: #e2f1ff;
+            --text-dim: #7a9ec2;
+            --text-muted: #456280;
+            --font-hud: "Orbitron", sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html, body {
-            background-color: var(--bg-void);
-            color: var(--text-primary);
-            font-family: var(--font-sans);
+            background-color: var(--bg-space);
+            background-image:
+                radial-gradient(circle at 50% 0%, rgba(0, 243, 255, 0.08) 0%, transparent 55%),
+                linear-gradient(rgba(0, 243, 255, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 243, 255, 0.03) 1px, transparent 1px);
+            background-size: 100% 100%, 32px 32px, 32px 32px;
+            color: var(--text-main);
+            font-family: var(--font-mono);
             min-height: 100vh;
-            padding: 16px 20px 40px;
+            padding: 16px 20px 44px;
+            overflow-x: hidden;
         }
-        .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-        .container { max-width: 1360px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-        .quantum-panel { background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
-        .desk-header { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+        /* Jemny CRT / HUD scanline overlay */
+        body::after {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background: repeating-linear-gradient(
+                0deg,
+                rgba(0, 0, 0, 0.12) 0px,
+                rgba(0, 0, 0, 0.12) 1px,
+                transparent 1px,
+                transparent 3px
+            );
+            pointer-events: none;
+            z-index: 9999;
+        }
+        .container { max-width: 1400px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+        /* Zrezane Sci-Fi HUD panely */
+        .hud-frame {
+            background: var(--bg-hud);
+            border: 1px solid var(--neon-cyan-border);
+            box-shadow: 0 0 18px rgba(0, 243, 255, 0.06), inset 0 0 20px rgba(0, 243, 255, 0.03);
+            clip-path: polygon(0 12px, 12px 0, calc(100% - 12px) 0, 100% 12px, 100% calc(100% - 12px), calc(100% - 12px) 100%, 12px 100%, 0 calc(100% - 12px));
+            position: relative;
+        }
+        .hud-header { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
         .header-top { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 14px; }
-        .brand h1 { font-size: 1.15rem; font-weight: 800; color: var(--accent-white); font-family: var(--font-mono); }
-        .telemetry-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: 0.7rem; color: var(--text-secondary); font-family: var(--font-mono); }
-        .telemetry-val { color: var(--accent-amber); font-weight: 600; }
-        .telemetry-val-cyan { color: var(--accent-cyan); font-weight: 600; }
-        .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-        .btn {
-            background: var(--bg-input); border: 1px solid var(--border-subtle); color: var(--text-primary);
-            padding: 6px 11px; font-size: 0.68rem; font-weight: 600; font-family: var(--font-mono);
-            cursor: pointer; border-radius: 6px; transition: all 0.15s ease; text-transform: uppercase;
+
+        .brand-wrap { display: flex; flex-direction: column; gap: 6px; }
+        .brand-title-row { display: flex; align-items: center; gap: 10px; }
+        .reactor-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            background: var(--neon-green);
+            box-shadow: 0 0 10px var(--neon-green), 0 0 20px var(--neon-green);
+            animation: pulseCore 1.8s infinite ease-in-out;
         }
-        .btn:hover { border-color: var(--accent-cyan); color: var(--accent-white); }
-        .btn-on { border-color: rgba(16, 185, 129, 0.55); color: var(--accent-emerald); background: var(--accent-emerald-dim); }
-        .btn-off { border-color: rgba(100, 116, 139, 0.35); color: var(--text-muted); }
-        .btn-active-pill { border-color: var(--accent-cyan) !important; color: #041018 !important; background: var(--accent-cyan) !important; font-weight: 800 !important; }
-        .btn-sell { background: #e11d48; color: #fff; font-weight: 700; border-color: rgba(244, 63, 94, 0.6); }
-        .btn-sell:disabled { opacity: 0.3; cursor: not-allowed; }
-        .btn-mini { padding: 4px 8px; font-size: 0.65rem; }
-        .custom-buy-box { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-strong); padding: 2px 4px 2px 8px; border-radius: 6px; background: var(--bg-input); }
-        .custom-buy-input { background: transparent; border: none; color: var(--accent-white); font-family: var(--font-mono); font-size: 0.68rem; width: 60px; outline: none; text-transform: uppercase; }
-        .control-ribbon { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+        .reactor-dot.paused {
+            background: var(--neon-crimson);
+            box-shadow: 0 0 10px var(--neon-crimson);
+            animation: none;
+        }
+        @keyframes pulseCore {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.45; transform: scale(0.8); }
+        }
+        .brand h1 {
+            font-family: var(--font-hud);
+            font-size: 1.15rem;
+            font-weight: 900;
+            letter-spacing: 0.12em;
+            color: var(--neon-cyan);
+            text-shadow: 0 0 12px rgba(0, 243, 255, 0.45);
+        }
+        .telemetry-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.72rem; color: var(--text-dim); }
+        .telemetry-strip span b { font-family: var(--font-hud); letter-spacing: 0.05em; }
+        .val-amber { color: var(--neon-amber); text-shadow: 0 0 8px rgba(255, 183, 3, 0.35); }
+        .val-cyan { color: var(--neon-cyan); text-shadow: 0 0 8px rgba(0, 243, 255, 0.35); }
+
+        .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .hud-btn {
+            background: var(--bg-cell);
+            border: 1px solid var(--neon-cyan-border);
+            color: var(--text-main);
+            padding: 6px 12px;
+            font-size: 0.68rem;
+            font-weight: 700;
+            font-family: var(--font-hud);
+            letter-spacing: 0.06em;
+            cursor: pointer;
+            clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+            transition: all 0.15s ease;
+            text-transform: uppercase;
+        }
+        .hud-btn:hover {
+            border-color: var(--neon-cyan);
+            background: var(--neon-cyan-dim);
+            box-shadow: 0 0 12px rgba(0, 243, 255, 0.28);
+            color: #fff;
+        }
+        .btn-online {
+            border-color: var(--neon-green);
+            color: var(--neon-green);
+            background: var(--neon-green-dim);
+            box-shadow: 0 0 10px rgba(0, 255, 157, 0.2);
+        }
+        .btn-offline {
+            border-color: var(--text-muted);
+            color: var(--text-muted);
+        }
+        .btn-engaged {
+            border-color: var(--neon-cyan) !important;
+            color: #020813 !important;
+            background: var(--neon-cyan) !important;
+            box-shadow: 0 0 14px rgba(0, 243, 255, 0.55) !important;
+            font-weight: 900 !important;
+        }
+        .btn-danger {
+            background: var(--neon-crimson-dim);
+            color: var(--neon-crimson);
+            border-color: var(--neon-crimson);
+        }
+        .btn-danger:hover:not(:disabled) {
+            background: var(--neon-crimson);
+            color: #fff;
+            box-shadow: 0 0 15px rgba(255, 42, 109, 0.6);
+        }
+        .btn-danger:disabled { opacity: 0.28; cursor: not-allowed; }
+        .btn-sm { padding: 4px 9px; font-size: 0.63rem; }
+
+        .target-lock-box {
+            display: inline-flex; align-items: center; gap: 4px;
+            border: 1px solid var(--neon-cyan-border);
+            padding: 2px 4px 2px 10px;
+            background: var(--bg-cell);
+            clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+        }
+        .target-input {
+            background: transparent; border: none; color: var(--neon-cyan);
+            font-family: var(--font-hud); font-size: 0.68rem; width: 64px; outline: none; text-transform: uppercase;
+        }
+
+        .control-ribbon {
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+            padding-top: 10px; border-top: 1px solid rgba(0, 243, 255, 0.14);
+        }
         .ribbon-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-        .ribbon-label { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); margin-right: 4px; font-family: var(--font-mono); }
-        .status-bar { padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.72rem; }
-        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-        .stat-card { padding: 13px 16px; }
-        .stat-label { font-size: 0.64rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; }
-        .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
-        .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
-        .engine-bar { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-        .settings-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-        .settings-divider { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
-        .settings-group-title { font-size: 0.64rem; font-weight: 800; color: var(--accent-cyan); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; }
-        .engine-fields { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.71rem; color: var(--text-secondary); }
-        .engine-field { display: flex; align-items: center; gap: 6px; }
-        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 6px; font-size: 0.68rem; width: 64px; text-align: right; }
-        .setting-checkbox { width: 14px; height: 14px; accent-color: var(--accent-cyan); cursor: pointer; }
-        .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
-        .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
-        .table-scroll { max-height: 280px; overflow-y: auto; }
-        table { width: 100%; border-collapse: collapse; text-align: left; font-family: var(--font-mono); font-size: 0.7rem; }
-        th { color: var(--text-muted); padding: 9px 11px; border-bottom: 1px solid var(--border-subtle); font-size: 0.62rem; text-transform: uppercase; background: rgba(10, 17, 34, 0.96); position: sticky; top: 0; }
-        td { padding: 9px 11px; border-bottom: 1px solid rgba(56, 189, 248, 0.08); }
-        .logs-box { padding: 11px 14px; height: 220px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.69rem; color: var(--text-secondary); display: flex; flex-direction: column; gap: 4px; }
-        .badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 0.63rem; font-weight: 700; }
-        .badge-green { background: var(--accent-emerald-dim); color: var(--accent-emerald); border: 1px solid rgba(16, 185, 129, 0.45); }
-        .badge-red { background: var(--accent-crimson-dim); color: var(--accent-crimson); border: 1px solid rgba(244, 63, 94, 0.45); }
-        .badge-yellow { background: var(--accent-amber-dim); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.45); }
-        .badge-cyan { background: var(--accent-cyan-dim); color: var(--accent-cyan); border: 1px solid rgba(34, 211, 238, 0.45); }
-        .badge-muted { background: rgba(100, 116, 139, 0.14); color: var(--text-secondary); border: 1px solid rgba(100, 116, 139, 0.3); }
-        .row-green { background: rgba(16, 185, 129, 0.06); }
-        .row-red { background: rgba(244, 63, 94, 0.05); }
-        .row-yellow { background: rgba(245, 158, 11, 0.05); }
-        .row-cyan { background: rgba(34, 211, 238, 0.05); }
-        .text-green { color: var(--accent-emerald); font-weight: 700; }
-        .text-red { color: var(--accent-crimson); font-weight: 700; }
-        .text-yellow { color: var(--accent-amber); font-weight: 700; }
-        .text-muted { color: var(--text-muted); }
-        .toast-container { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
-        .toast { background: #091226; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.68rem; padding: 9px 13px; border-radius: 6px; }
-        @media (max-width: 1000px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
-        @media (max-width: 600px) { .stats-grid { grid-template-columns: 1fr; } }
+        .ribbon-label {
+            font-family: var(--font-hud); font-size: 0.6rem; font-weight: 700;
+            color: var(--neon-cyan); letter-spacing: 0.08em; margin-right: 4px;
+        }
+
+        .telemetry-banner {
+            padding: 10px 16px; display: flex; align-items: center; justify-content: space-between;
+            gap: 12px; flex-wrap: wrap; font-size: 0.72rem;
+            border-left: 3px solid var(--neon-cyan);
+        }
+
+        /* 4 KPI Karty */
+        .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+        .kpi-card { padding: 14px 18px; position: relative; }
+        .kpi-card::before {
+            content: ""; position: absolute; top: 0; left: 16px; right: 16px; height: 2px;
+            background: linear-gradient(90deg, transparent, var(--neon-cyan), transparent);
+            opacity: 0.6;
+        }
+        .kpi-title { font-family: var(--font-hud); font-size: 0.62rem; letter-spacing: 0.1em; color: var(--text-dim); text-transform: uppercase; }
+        .kpi-val { font-family: var(--font-hud); font-size: 1.35rem; font-weight: 800; color: #fff; margin-top: 6px; letter-spacing: 0.04em; }
+        .kpi-sub { font-size: 0.65rem; color: var(--text-muted); margin-top: 4px; }
+
+        /* Konfiguracny panel */
+        .config-deck { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+        .config-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .config-sep { border-top: 1px dashed rgba(0, 243, 255, 0.18); padding-top: 10px; }
+        .deck-tag {
+            font-family: var(--font-hud); font-size: 0.63rem; font-weight: 800;
+            color: var(--neon-amber); letter-spacing: 0.08em; text-transform: uppercase;
+        }
+        .deck-fields { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.71rem; color: var(--text-dim); }
+        .deck-field { display: flex; align-items: center; gap: 6px; }
+        .hud-input {
+            background: #020712; border: 1px solid var(--neon-cyan-border); color: var(--neon-cyan);
+            font-family: var(--font-mono); font-weight: 700; padding: 4px 6px; font-size: 0.69rem; width: 62px; text-align: right;
+        }
+        .hud-input:focus { outline: none; border-color: var(--neon-amber); color: var(--neon-amber); }
+        .hud-check { width: 14px; height: 14px; accent-color: var(--neon-cyan); cursor: pointer; }
+
+        /* Sekcie a Tabulky */
+        .sec-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; padding: 0 4px; }
+        .sec-title {
+            font-family: var(--font-hud); font-size: 0.72rem; font-weight: 700;
+            letter-spacing: 0.12em; color: var(--neon-cyan); text-transform: uppercase;
+        }
+        .table-wrap { max-height: 290px; overflow-y: auto; }
+        table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.71rem; }
+        th {
+            font-family: var(--font-hud); color: var(--text-dim); padding: 10px 12px;
+            border-bottom: 1px solid var(--neon-cyan-border); font-size: 0.6rem; letter-spacing: 0.08em;
+            background: rgba(4, 11, 24, 0.96); position: sticky; top: 0; z-index: 2;
+        }
+        td { padding: 9px 12px; border-bottom: 1px solid rgba(0, 243, 255, 0.07); }
+
+        .tag { display: inline-block; padding: 2px 8px; font-family: var(--font-hud); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.06em; }
+        .tag-green { background: var(--neon-green-dim); color: var(--neon-green); border: 1px solid var(--neon-green); box-shadow: 0 0 8px rgba(0, 255, 157, 0.2); }
+        .tag-red { background: var(--neon-crimson-dim); color: var(--neon-crimson); border: 1px solid var(--neon-crimson); }
+        .tag-yellow { background: var(--neon-amber-dim); color: var(--neon-amber); border: 1px solid var(--neon-amber); }
+        .tag-cyan { background: var(--neon-cyan-dim); color: var(--neon-cyan); border: 1px solid var(--neon-cyan); }
+        .tag-muted { background: rgba(69, 98, 128, 0.15); color: var(--text-dim); border: 1px solid rgba(69, 98, 128, 0.35); }
+
+        .row-green { background: rgba(0, 255, 157, 0.06); }
+        .row-red { background: rgba(255, 42, 109, 0.06); }
+        .row-yellow { background: rgba(255, 183, 3, 0.05); }
+        .row-cyan { background: rgba(0, 243, 255, 0.06); }
+
+        .c-green { color: var(--neon-green); font-weight: 700; text-shadow: 0 0 8px rgba(0, 255, 157, 0.3); }
+        .c-red { color: var(--neon-crimson); font-weight: 700; text-shadow: 0 0 8px rgba(255, 42, 109, 0.3); }
+        .c-amber { color: var(--neon-amber); font-weight: 700; }
+        .c-muted { color: var(--text-muted); }
+
+        /* Progress bar pre TP / SL */
+        .bar-track { width: 110px; height: 5px; background: rgba(255,255,255,0.08); margin-top: 4px; position: relative; overflow: hidden; }
+        .bar-fill-pos { height: 100%; background: var(--neon-green); box-shadow: 0 0 6px var(--neon-green); }
+        .bar-fill-neg { height: 100%; background: var(--neon-crimson); box-shadow: 0 0 6px var(--neon-crimson); }
+
+        .terminal-logs {
+            padding: 12px 16px; height: 220px; overflow-y: auto; font-size: 0.69rem;
+            color: var(--text-dim); display: flex; flex-direction: column; gap: 4px;
+            background: rgba(2, 6, 14, 0.94);
+        }
+        .log-line::before { content: "> "; color: var(--neon-cyan); }
+
+        .toast-stack { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
+        .hud-toast {
+            background: #051124; border: 1px solid var(--neon-cyan); color: var(--neon-cyan);
+            font-family: var(--font-hud); font-size: 0.66rem; letter-spacing: 0.06em; padding: 10px 14px;
+            box-shadow: 0 0 16px rgba(0, 243, 255, 0.3);
+        }
+        @media (max-width: 1000px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+        @media (max-width: 600px) { .kpi-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
     <div class="container">
-        <header class="quantum-panel desk-header">
+        <!-- HLAVNY VELITELSKY MOSTIK -->
+        <header class="hud-frame hud-header">
             <div class="header-top">
-                <div class="brand">
-                    <h1>APEX PRO TRADING ENGINE · SAR + T3 + TP/BE/SL</h1>
+                <div class="brand-wrap">
+                    <div class="brand-title-row">
+                        <div id="reactor-led" class="reactor-dot {% if not IS_BOT_ACTIVE %}paused{% endif %}"></div>
+                        <div class="brand"><h1>A.P.E.X. // QUANTUM TACTICAL HUD</h1></div>
+                    </div>
                     <div class="telemetry-strip">
-                        <span>Zostatok: <b id="header-balance" class="telemetry-val">-- USDC</b></span>
-                        <span>TF: <b id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</b></span>
-                        <span>Paralelne: <b id="header-parallel" class="telemetry-val-cyan">{{ SETTINGS.max_parallel }}x</b></span>
-                        <span>Max Rozpocet: <b id="header-budget" class="telemetry-val-cyan">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
+                        <span>RESERVE: <b id="header-balance" class="val-amber">-- USDC</b></span>
+                        <span>TIMEFRAME: <b id="header-tf" class="val-amber">{{ CURRENT_TIMEFRAME }}</b></span>
+                        <span>ACTIVE SLOTS: <b id="header-parallel" class="val-cyan">{{ SETTINGS.max_parallel }}X</b></span>
+                        <span>MAX ALLOC: <b id="header-budget" class="val-cyan">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
                     </div>
                 </div>
                 <div class="header-actions">
-                    <div class="custom-buy-box">
-                        <input type="text" id="custom-coin" class="custom-buy-input" placeholder="SOL">
-                        <button class="btn btn-on btn-mini" onclick="manualBuyCustom()">BUY</button>
+                    <div class="target-lock-box">
+                        <input type="text" id="custom-coin" class="target-input" placeholder="SOL">
+                        <button class="hud-btn btn-online btn-sm" onclick="manualBuyCustom()">DEPLOY</button>
                     </div>
-                    <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-active-pill{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
-                    <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-on{% else %}btn-off{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
-                    <button id="sell-btn" class="btn btn-sell" onclick="sellNow()" disabled>SELL ALL</button>
+                    <button id="compounding-btn" class="hud-btn {% if SETTINGS.compounding_enabled %}btn-engaged{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
+                    <button id="bot-btn" class="hud-btn {% if IS_BOT_ACTIVE %}btn-online{% else %}btn-offline{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}CORE: ONLINE{% else %}CORE: PAUSED{% endif %}</button>
+                    <button id="sell-btn" class="hud-btn btn-danger" onclick="sellNow()" disabled>JETTISON ALL</button>
                 </div>
             </div>
+
             <div class="control-ribbon">
                 <div class="ribbon-group">
-                    <span class="ribbon-label">TF</span>
-                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf('3m')">3M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf('5m')">5M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf('8m')">8M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf('15m')">15M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf('30m')">30M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf('1h')">1H</button>
-                    <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf('4h')">4H</button>
+                    <span class="ribbon-label">SCAN TF //</span>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="3M" onclick="setTf('3m')">3M</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="5M" onclick="setTf('5m')">5M</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="8M" onclick="setTf('8m')">8M</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="15M" onclick="setTf('15m')">15M</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="30M" onclick="setTf('30m')">30M</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="1H" onclick="setTf('1h')">1H</button>
+                    <button class="tf-btn hud-btn btn-sm" data-tf="4H" onclick="setTf('4h')">4H</button>
                 </div>
                 <div class="ribbon-group">
-                    <span class="ribbon-label">Paralelne</span>
-                    <button class="parallel-btn btn btn-mini" data-val="1" onclick="setParallel(1)">1x</button>
-                    <button class="parallel-btn btn btn-mini" data-val="2" onclick="setParallel(2)">2x</button>
-                    <button class="parallel-btn btn btn-mini" data-val="3" onclick="setParallel(3)">3x</button>
-                    <button class="parallel-btn btn btn-mini" data-val="4" onclick="setParallel(4)">4x</button>
+                    <span class="ribbon-label">SLOTS //</span>
+                    <button class="parallel-btn hud-btn btn-sm" data-val="1" onclick="setParallel(1)">1X</button>
+                    <button class="parallel-btn hud-btn btn-sm" data-val="2" onclick="setParallel(2)">2X</button>
+                    <button class="parallel-btn hud-btn btn-sm" data-val="3" onclick="setParallel(3)">3X</button>
+                    <button class="parallel-btn hud-btn btn-sm" data-val="4" onclick="setParallel(4)">4X</button>
                 </div>
                 <div class="ribbon-group">
-                    <span class="ribbon-label">Rozpocet</span>
-                    <button class="budget-btn btn btn-mini" data-val="500" onclick="setBudget(500)">500</button>
-                    <button class="budget-btn btn btn-mini" data-val="1000" onclick="setBudget(1000)">1K</button>
-                    <button class="budget-btn btn btn-mini" data-val="2000" onclick="setBudget(2000)">2K</button>
-                    <button class="budget-btn btn btn-mini" data-val="5000" onclick="setBudget(5000)">5K</button>
+                    <span class="ribbon-label">ALLOC //</span>
+                    <button class="budget-btn hud-btn btn-sm" data-val="500" onclick="setBudget(500)">500</button>
+                    <button class="budget-btn hud-btn btn-sm" data-val="1000" onclick="setBudget(1000)">1K</button>
+                    <button class="budget-btn hud-btn btn-sm" data-val="2000" onclick="setBudget(2000)">2K</button>
+                    <button class="budget-btn hud-btn btn-sm" data-val="5000" onclick="setBudget(5000)">5K</button>
                 </div>
             </div>
         </header>
 
-        <div class="quantum-panel status-bar">
-            <span id="current-stage" class="text-yellow">{{ CURRENT_STAGE }}</span>
-            <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
+        <!-- TELEMETRY STATUS BAR -->
+        <div class="hud-frame telemetry-banner">
+            <span id="current-stage" class="c-amber">{{ CURRENT_STAGE }}</span>
+            <span id="last-update-tag" class="c-muted">SYNC: --:--:--</span>
         </div>
 
-        <section class="stats-grid">
-            <div class="quantum-panel stat-card"><div class="stat-label">Win Rate</div><div class="stat-value" id="stat-winrate">0.0%</div><div class="stat-sub">Uspesnost obchodov</div></div>
-            <div class="quantum-panel stat-card"><div class="stat-label">Total Trades</div><div class="stat-value" id="stat-trades">0</div><div class="stat-sub">Uzavrete pozicie</div></div>
-            <div class="quantum-panel stat-card"><div class="stat-label">Win / Loss</div><div class="stat-value" id="stat-winloss">0W / 0L</div><div class="stat-sub">Zisk vs. strata</div></div>
-            <div class="quantum-panel stat-card"><div class="stat-label">Net PnL</div><div class="stat-value" id="stat-pnl">+0.00 $</div><div class="stat-sub" id="stat-pnl-sub">Hruby: +0.00 $ | Poplatky: -0.00 $</div></div>
+        <!-- 4 KPI MODULY -->
+        <section class="kpi-grid">
+            <div class="hud-frame kpi-card"><div class="kpi-title">PRECISION / WIN RATE</div><div class="kpi-val val-cyan" id="stat-winrate">0.0%</div><div class="kpi-sub">Tactical hit efficiency</div></div>
+            <div class="hud-frame kpi-card"><div class="kpi-title">MISSIONS EXECUTED</div><div class="kpi-val" id="stat-trades">0</div><div class="kpi-sub">Completed cycles</div></div>
+            <div class="hud-frame kpi-card"><div class="kpi-title">VICTORY / LOSS</div><div class="kpi-val" id="stat-winloss">0W / 0L</div><div class="kpi-sub">Positive vs negative exits</div></div>
+            <div class="hud-frame kpi-card"><div class="kpi-title">NET REACTOR YIELD</div><div class="kpi-val" id="stat-pnl">+0.00 $</div><div class="kpi-sub" id="stat-pnl-sub">Gross: +0.00 $ | Tax: -0.00 $</div></div>
         </section>
 
-        <section class="quantum-panel engine-bar">
-            <!-- RIADOK 1: RIADENIE RIZIKA (TP, SL, BREAK-EVEN) -->
-            <div class="settings-row">
-                <div class="engine-fields">
-                    <span class="settings-group-title">Riadenie Rizika:</span>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-tp" class="setting-checkbox" {% if SETTINGS.use_tp %}checked{% endif %}>
+        <!-- KONFIGURACNY PANEL STRATEGIE -->
+        <section class="hud-frame config-deck">
+            <div class="config-row">
+                <div class="deck-fields">
+                    <span class="deck-tag">[SHIELD &amp; TARGETS]</span>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-tp" class="hud-check" {% if SETTINGS.use_tp %}checked{% endif %}>
                         <label for="s-use-tp">TP (%):</label>
-                        <input type="number" id="s-tp-pct" class="setting-input" step="0.1" value="{{ SETTINGS.tp_pct }}">
+                        <input type="number" id="s-tp-pct" class="hud-input" step="0.1" value="{{ SETTINGS.tp_pct }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-sl" class="setting-checkbox" {% if SETTINGS.use_sl %}checked{% endif %}>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-sl" class="hud-check" {% if SETTINGS.use_sl %}checked{% endif %}>
                         <label for="s-use-sl">SL (%):</label>
-                        <input type="number" id="s-sl-pct" class="setting-input" step="0.1" value="{{ SETTINGS.sl_pct }}">
+                        <input type="number" id="s-sl-pct" class="hud-input" step="0.1" value="{{ SETTINGS.sl_pct }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-be" class="setting-checkbox" {% if SETTINGS.use_be %}checked{% endif %}>
-                        <label for="s-use-be">Break-Even od (%):</label>
-                        <input type="number" id="s-be-trig" class="setting-input" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
-                        <label for="s-be-off">Posun na (+%):</label>
-                        <input type="number" id="s-be-off" class="setting-input" step="0.05" value="{{ SETTINGS.be_offset_pct }}">
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-be" class="hud-check" {% if SETTINGS.use_be %}checked{% endif %}>
+                        <label for="s-use-be">BE Trigger (%):</label>
+                        <input type="number" id="s-be-trig" class="hud-input" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
+                        <label for="s-be-off">Lock (+%):</label>
+                        <input type="number" id="s-be-off" class="hud-input" step="0.05" value="{{ SETTINGS.be_offset_pct }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-sar-exit" class="setting-checkbox" {% if SETTINGS.use_sar_exit %}checked{% endif %}>
-                        <label for="s-use-sar-exit">SAR Cerveny Exit</label>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-sar-exit" class="hud-check" {% if SETTINGS.use_sar_exit %}checked{% endif %}>
+                        <label for="s-use-sar-exit">SAR Reversal Exit</label>
                     </div>
                 </div>
-                <button class="btn btn-on" onclick="saveEngineSettings()">ULOZIT VSETKO</button>
+                <button class="hud-btn btn-online" onclick="saveEngineSettings()">UPLOAD CONFIG</button>
             </div>
 
-            <!-- RIADOK 2: VOLITELNE INDIKATORY A FILTRE STRATEGIE -->
-            <div class="settings-row settings-divider">
-                <div class="engine-fields">
-                    <span class="settings-group-title">Filtre Strategie:</span>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-ha" class="setting-checkbox" {% if SETTINGS.use_ha_indicators %}checked{% endif %}>
-                        <label for="s-use-ha">Heikin-Ashi SAR/T3</label>
+            <div class="config-row config-sep">
+                <div class="deck-fields">
+                    <span class="deck-tag">[SENSOR MATRIX]</span>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-ha" class="hud-check" {% if SETTINGS.use_ha_indicators %}checked{% endif %}>
+                        <label for="s-use-ha">HA Smoothing</label>
                     </div>
-                    <div class="engine-field">
-                        <label for="s-sar-start">SAR Start/Inc:</label>
-                        <input type="number" id="s-sar-start" class="setting-input" step="0.005" value="{{ SETTINGS.sar_start }}">
+                    <div class="deck-field">
+                        <label for="s-sar-start">SAR Step:</label>
+                        <input type="number" id="s-sar-start" class="hud-input" step="0.005" value="{{ SETTINGS.sar_start }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-ema" class="setting-checkbox" {% if SETTINGS.use_ema_filter %}checked{% endif %}>
-                        <label for="s-use-ema">EMA Filter (Zlta):</label>
-                        <input type="number" id="s-ema-len" class="setting-input" step="10" value="{{ SETTINGS.ema_len }}">
+                    <div class="deck-field">
+                        <label for="s-sar-win">Entry Window (Bars):</label>
+                        <input type="number" id="s-sar-win" class="hud-input" style="width:48px;" min="1" max="6" value="{{ SETTINGS.sar_entry_window }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-t3" class="setting-checkbox" {% if SETTINGS.use_t3_filter %}checked{% endif %}>
-                        <label for="s-use-t3">T3 Filter (Fast/Slow):</label>
-                        <input type="number" id="s-t3-fast" class="setting-input" style="width:48px;" value="{{ SETTINGS.t3_fast_len }}">
-                        <input type="number" id="s-t3-slow" class="setting-input" style="width:48px;" value="{{ SETTINGS.t3_slow_len }}">
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-ema" class="hud-check" {% if SETTINGS.use_ema_filter %}checked{% endif %}>
+                        <label for="s-use-ema">EMA Filter:</label>
+                        <input type="number" id="s-ema-len" class="hud-input" step="10" value="{{ SETTINGS.ema_len }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-use-adx" class="setting-checkbox" {% if SETTINGS.use_adx_filter %}checked{% endif %}>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-t3" class="hud-check" {% if SETTINGS.use_t3_filter %}checked{% endif %}>
+                        <label for="s-use-t3">T3 (Fast/Slow):</label>
+                        <input type="number" id="s-t3-fast" class="hud-input" style="width:46px;" value="{{ SETTINGS.t3_fast_len }}">
+                        <input type="number" id="s-t3-slow" class="hud-input" style="width:46px;" value="{{ SETTINGS.t3_slow_len }}">
+                    </div>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-use-adx" class="hud-check" {% if SETTINGS.use_adx_filter %}checked{% endif %}>
                         <label for="s-use-adx">ADX Min:</label>
-                        <input type="number" id="s-adx-min" class="setting-input" step="1" value="{{ SETTINGS.adx_min }}">
+                        <input type="number" id="s-adx-min" class="hud-input" step="1" value="{{ SETTINGS.adx_min }}">
                     </div>
                 </div>
             </div>
 
-            <!-- RIADOK 3: MOTOR A POPLATKY -->
-            <div class="settings-row settings-divider">
-                <div class="engine-fields">
-                    <span class="settings-group-title">Motor &amp; Poplatky:</span>
-                    <div class="engine-field">
-                        <label for="s-cooldown">Pauza po predaji (s):</label>
-                        <input type="number" id="s-cooldown" class="setting-input" value="{{ SETTINGS.reentry_cooldown_sec }}">
+            <div class="config-row config-sep">
+                <div class="deck-fields">
+                    <span class="deck-tag">[ENGINE PARAMETERS]</span>
+                    <div class="deck-field">
+                        <label for="s-cooldown">Cooldown (s):</label>
+                        <input type="number" id="s-cooldown" class="hud-input" value="{{ SETTINGS.reentry_cooldown_sec }}">
                     </div>
-                    <div class="engine-field">
-                        <input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                        <label for="s-sim-fees">Simulovat poplatky</label>
+                    <div class="deck-field">
+                        <input type="checkbox" id="s-sim-fees" class="hud-check" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                        <label for="s-sim-fees">Simulate Exchange Fee</label>
                     </div>
-                    <div class="engine-field">
-                        <label for="s-fee-pct">Poplatok 1 strana (%):</label>
-                        <input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                    <div class="deck-field">
+                        <label for="s-fee-pct">1-Side Fee (%):</label>
+                        <input type="number" id="s-fee-pct" class="hud-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
                     </div>
                 </div>
             </div>
         </section>
 
+        <!-- AKTIVNE POZICIE -->
         <section>
-            <div class="section-header"><span class="section-title">Aktivne pozicie</span></div>
-            <div class="quantum-panel table-scroll">
+            <div class="sec-head"><span class="sec-title">// ENGAGED TARGETS (ACTIVE POSITIONS)</span></div>
+            <div class="hud-frame table-wrap">
                 <table>
-                    <thead><tr><th>Par</th><th>Cas vstupu</th><th>Vstup</th><th>Aktualna</th><th>TP / SL / BE</th><th>Investicia</th><th>Cisty PnL</th><th>Akcia</th></tr></thead>
-                    <tbody id="active-trades-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr></tbody>
+                    <thead><tr><th>SECTOR</th><th>DEPLOYED</th><th>ENTRY</th><th>LIVE PRICE</th><th>TP / SHIELD</th><th>ALLOC</th><th>NET YIELD &amp; TRAJECTORY</th><th>OVERRIDE</th></tr></thead>
+                    <tbody id="active-trades-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">NO ACTIVE TARGETS LOCKED.</td></tr></tbody>
                 </table>
             </div>
         </section>
 
+        <!-- RADAR / SKENER PAROV -->
         <section>
-            <div class="section-header"><span class="section-title">Skener parov</span></div>
-            <div class="quantum-panel table-scroll">
+            <div class="sec-head"><span class="sec-title">// DEEP SPACE SECTOR RADAR</span></div>
+            <div class="hud-frame table-wrap">
                 <table>
-                    <thead><tr><th>Par</th><th>Aktualna cena</th><th>Stav / Indikator</th><th>Signal</th></tr></thead>
-                    <tbody id="scanner-body"><tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam trhove data...</td></tr></tbody>
+                    <thead><tr><th>SECTOR</th><th>LIVE TELEMETRY</th><th>SENSOR DIAGNOSTICS</th><th>STATUS</th></tr></thead>
+                    <tbody id="scanner-body"><tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">INITIALIZING RADAR ARRAY...</td></tr></tbody>
                 </table>
             </div>
         </section>
 
+        <!-- HISTORIA -->
         <section>
-            <div class="section-header">
-                <span class="section-title">Historia obchodov &amp; Udrzba</span>
+            <div class="sec-head">
+                <span class="sec-title">// MISSION ARCHIVE</span>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-mini" onclick="clearStuckTrades()">VYCISTIT ZASEKNUTE OBCHODY</button>
-                    <button class="btn btn-mini" onclick="clearHistory()">VYCISTIT HISTORIJU</button>
+                    <button class="hud-btn btn-sm" onclick="clearStuckTrades()">PURGE STUCK SLOTS</button>
+                    <button class="hud-btn btn-sm" onclick="clearHistory()">WIPE ARCHIVE</button>
                 </div>
             </div>
-            <div class="quantum-panel table-scroll">
+            <div class="hud-frame table-wrap">
                 <table>
-                    <thead><tr><th>Cas</th><th>Par</th><th>Dovod</th><th>Cisty PnL</th><th>Poplatky</th></tr></thead>
-                    <tbody id="history-body"><tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr></tbody>
+                    <thead><tr><th>TIME</th><th>SECTOR</th><th>EXIT VECTOR</th><th>NET YIELD</th><th>FEE</th></tr></thead>
+                    <tbody id="history-body"><tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">ARCHIVE EMPTY.</td></tr></tbody>
                 </table>
             </div>
         </section>
 
+        <!-- SYSTEMOVE LOGY -->
         <section>
-            <div class="section-header">
-                <span class="section-title">Systemove logy</span>
-                <button class="btn btn-mini" onclick="clearLogs()">VYCISTIT LOGY</button>
+            <div class="sec-head">
+                <span class="sec-title">// QUANTUM KERNEL STREAM</span>
+                <button class="hud-btn btn-sm" onclick="clearLogs()">FLUSH STREAM</button>
             </div>
-            <div class="quantum-panel logs-box" id="logs-container"><div>Cakam na logy...</div></div>
+            <div class="hud-frame terminal-logs" id="logs-container"><div class="log-line">Awaiting telemetry stream...</div></div>
         </section>
     </div>
-    <div class="toast-container" id="toast-container"></div>
+    <div class="toast-stack" id="toast-container"></div>
 
     <script>
         let activeTfUi = "{{ CURRENT_TIMEFRAME|upper }}";
@@ -1876,26 +2073,26 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
                 const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
-                btn.classList.toggle("btn-active-pill", bTf === String(activeTfUi || "").toUpperCase());
+                btn.classList.toggle("btn-engaged", bTf === String(activeTfUi || "").toUpperCase());
             });
             document.querySelectorAll(".parallel-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-active-pill", bVal === parseInt(activeParallelUi || 0, 10));
+                btn.classList.toggle("btn-engaged", bVal === parseInt(activeParallelUi || 0, 10));
             });
             document.querySelectorAll(".budget-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-active-pill", bVal === parseInt(activeBudgetUi || 0, 10));
+                btn.classList.toggle("btn-engaged", bVal === parseInt(activeBudgetUi || 0, 10));
             });
-            document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
-            document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
+            document.getElementById("header-tf").textContent = String(activeTfUi || "8M").toUpperCase();
+            document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "X";
             document.getElementById("header-budget").textContent = String(activeBudgetUi || 1000) + " USDC";
         }
 
         function showToast(msg) {
             const c = document.getElementById("toast-container");
             const el = document.createElement("div");
-            el.className = "toast";
-            el.textContent = msg;
+            el.className = "hud-toast";
+            el.textContent = "// " + msg;
             c.appendChild(el);
             setTimeout(() => el.remove(), 3000);
         }
@@ -1909,9 +2106,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const js = await postApi("/api/toggle-bot");
             if (js.status === "success") {
                 const btn = document.getElementById("bot-btn");
-                btn.textContent = js.is_bot_active ? "ACTIVE" : "PAUSED";
-                btn.className = "btn " + (js.is_bot_active ? "btn-on" : "btn-off");
-                showToast("Bot: " + (js.is_bot_active ? "ACTIVE" : "PAUSED"));
+                const led = document.getElementById("reactor-led");
+                btn.textContent = js.is_bot_active ? "CORE: ONLINE" : "CORE: PAUSED";
+                btn.className = "hud-btn " + (js.is_bot_active ? "btn-online" : "btn-offline");
+                led.className = "reactor-dot" + (js.is_bot_active ? "" : " paused");
+                showToast("REACTOR CORE: " + (js.is_bot_active ? "ONLINE" : "PAUSED"));
                 refreshStatus();
             }
         }
@@ -1921,8 +2120,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 const btn = document.getElementById("compounding-btn");
                 btn.textContent = "COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF");
-                btn.className = "btn " + (js.compounding_enabled ? "btn-active-pill" : "");
-                showToast("COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF"));
+                btn.className = "hud-btn " + (js.compounding_enabled ? "btn-engaged" : "");
+                showToast("COMPOUNDING: " + (js.compounding_enabled ? "ENGAGED" : "OFF"));
                 refreshStatus();
             }
         }
@@ -1934,7 +2133,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeTfUi = String(js.tf || tf).toUpperCase();
                 syncControlHighlights();
-                showToast("TF: " + activeTfUi);
+                showToast("RADAR TF: " + activeTfUi);
                 refreshStatus();
             }
         }
@@ -1946,7 +2145,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeParallelUi = parseInt(js.max_parallel || n, 10);
                 syncControlHighlights();
-                showToast("Paralelne: " + activeParallelUi + "x");
+                showToast("SLOTS: " + activeParallelUi + "X");
                 refreshStatus();
             }
         }
@@ -1958,7 +2157,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeBudgetUi = parseInt(js.max_budget_cap || a, 10);
                 syncControlHighlights();
-                showToast("Rozpocet: " + activeBudgetUi);
+                showToast("ALLOCATION: " + activeBudgetUi + " USDC");
                 refreshStatus();
             }
         }
@@ -1982,6 +2181,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 use_ha_indicators: document.getElementById("s-use-ha").checked,
                 sar_start: sarVal,
                 sar_inc: sarVal,
+                sar_entry_window: parseInt(document.getElementById("s-sar-win").value, 10),
                 use_ema_filter: document.getElementById("s-use-ema").checked,
                 ema_len: parseInt(document.getElementById("s-ema-len").value, 10),
                 use_t3_filter: document.getElementById("s-use-t3").checked,
@@ -1997,15 +2197,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Vsetky nastavenia ulozene!");
+                showToast("CONFIG UPLOADED TO CORE");
                 refreshStatus();
             }
         }
 
-        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predane: " + (js.sold || []).join(", ")); refreshStatus(); } }
-        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predane: " + js.sold); refreshStatus(); } }
-        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vycistene: " + (js.cleared || 0)); refreshStatus(); } }
-        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("Historia vycistena."); refreshStatus(); } }
+        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("JETTISONED: " + (js.sold || []).join(", ")); refreshStatus(); } }
+        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("CLOSED: " + js.sold); refreshStatus(); } }
+        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("PURGED: " + (js.cleared || 0)); refreshStatus(); } }
+        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("ARCHIVE WIPED"); refreshStatus(); } }
         async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
 
         async function manualBuyCustom() {
@@ -2013,8 +2213,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const coin = (inp.value || "").trim().toUpperCase();
             if (!coin) return;
             const js = await postApi("/api/manual-buy/" + coin);
-            if (js.status === "success") { inp.value = ""; showToast("Nakup odoslany: " + js.symbol); refreshStatus(); }
-            else showToast(js.message || "Chyba");
+            if (js.status === "success") { inp.value = ""; showToast("DEPLOYED: " + js.symbol); refreshStatus(); }
+            else showToast(js.message || "ERROR");
         }
 
         async function refreshStatus() {
@@ -2030,7 +2230,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("current-stage").textContent = d.current_stage || "";
-                document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
+                document.getElementById("last-update-tag").textContent = "SYNC: " + (d.server_time || "--:--:--");
 
                 const st = d.stats || {};
                 document.getElementById("stat-winrate").textContent = Number(st.win_rate || 0).toFixed(1) + "%";
@@ -2039,24 +2239,28 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const netPnl = Number(st.total_pnl || 0);
                 const pnlEl = document.getElementById("stat-pnl");
                 pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
-                pnlEl.className = "stat-value " + (netPnl >= 0 ? "text-green" : "text-red");
-                document.getElementById("stat-pnl-sub").textContent = "Hruby: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
+                pnlEl.className = "kpi-val " + (netPnl >= 0 ? "c-green" : "c-red");
+                document.getElementById("stat-pnl-sub").textContent = "Gross: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Tax: -" + Number(st.total_fees || 0).toFixed(2) + " $";
 
                 const act = d.active_trades || {};
                 const keys = Object.keys(act);
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
+                    actBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">NO ACTIVE TARGETS LOCKED.</td></tr>';
                 } else {
+                    const tpTarget = Number(srvSettings.tp_pct || 1.1);
+                    const slTarget = Number(srvSettings.sl_pct || 1.5);
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
                         const p = Number(t.live_pnl_pct || 0);
                         const u = Number(t.live_pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
+                        const cls = u >= 0 ? "c-green" : "c-red";
                         const tpStr = t.tp_price ? Number(t.tp_price).toFixed(4) : "OFF";
                         const slStr = t.be_active ? ("BE:" + Number(t.be_stop_price).toFixed(4)) : (t.sl_price ? Number(t.sl_price).toFixed(4) : "OFF");
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + tpStr + ' / ' + slStr + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
+                        const pctBar = u >= 0 ? Math.min(100, (p / Math.max(0.1, tpTarget)) * 100) : Math.min(100, (Math.abs(p) / Math.max(0.1, slTarget)) * 100);
+                        const barCls = u >= 0 ? "bar-fill-pos" : "bar-fill-neg";
+                        return '<tr><td><b class="val-cyan">' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + tpStr + ' / ' + slStr + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)<div class="bar-track"><div class="' + barCls + '" style="width:' + pctBar.toFixed(0) + '%"></div></div></td><td><button class="hud-btn btn-sm btn-danger" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">EXIT</button></td></tr>';
                     }).join("");
                 }
 
@@ -2067,7 +2271,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     scBody.innerHTML = scKeys.map((c) => {
                         const x = sc[c];
                         const col = x.status_color || "muted";
-                        const badgeCls = "badge badge-" + col;
+                        const badgeCls = "tag tag-" + col;
                         const rowCls = col !== "muted" ? "row-" + col : "";
                         return '<tr class="' + rowCls + '"><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(5) + '</td><td>' + escapeHtml(x.signal_note || "--") + '</td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
                     }).join("");
@@ -2078,16 +2282,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (hist.length) {
                     hBody.innerHTML = hist.slice(0, 30).map((h) => {
                         const u = Number(h.pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
+                        const cls = u >= 0 ? "c-green" : "c-red";
                         return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
                     }).join("");
                 } else {
-                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>';
+                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">ARCHIVE EMPTY.</td></tr>';
                 }
 
                 const logs = d.logs || [];
                 const lBox = document.getElementById("logs-container");
-                if (logs.length) lBox.innerHTML = logs.slice(0, 80).map((l) => '<div>' + escapeHtml(l) + '</div>').join("");
+                if (logs.length) lBox.innerHTML = logs.slice(0, 80).map((l) => '<div class="log-line">' + escapeHtml(l) + '</div>').join("");
             } catch (err) {
                 console.error("refreshStatus error:", err);
             }
