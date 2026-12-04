@@ -14,31 +14,9 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from jinja2 import Template
 import uvicorn
-
-
-def _load_local_env_file(env_path: str = ".env"):
-    """Nacita premenne z lokalneho .env suboru, ak existuje."""
-    if not os.path.exists(env_path):
-        return
-    try:
-        with open(env_path, "r", encoding="utf-8") as f:
-            for raw_line in f:
-                line = raw_line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
-    except Exception:
-        pass
-
-
-_load_local_env_file()
 
 # --- OKX KLUCE & BEZPECNOST (NACITAVAJU SA Z ENV PREMENNYCH) ---
 OKX_API_KEY = os.getenv("OKX_API_KEY", "").strip()
@@ -68,9 +46,9 @@ def _resolve_state_file_path() -> str:
         with open(test_p, "w", encoding="utf-8") as tf:
             tf.write("ok")
         os.remove(test_p)
-        return "/var/data/apex_20m_rsi_bb_state.json"
+        return "/var/data/apex_clean_engine_state.json"
     except Exception:
-        return "apex_20m_rsi_bb_state.json"
+        return "apex_clean_engine_state.json"
 
 
 STATE_FILE = _resolve_state_file_path()
@@ -96,8 +74,8 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
-CURRENT_TIMEFRAME = "20M"
-CURRENT_STAGE = "STAV: RSI + Bollinger Bands (20M) aktivny..."
+CURRENT_TIMEFRAME = "15M"
+CURRENT_STAGE = "STAV: SAR + T3 + ADX (HA Long) pripraveny..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
@@ -123,24 +101,29 @@ SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
 SETTINGS = {
-    "max_parallel": 3,
+    "max_parallel": 4,
     "max_budget_cap": 1000.0,
     "compounding_enabled": False,
-    "reentry_cooldown_sec": 300,
+    "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    # Parametre strategie RSI + Bollinger Bands (optimalizovane pre 20M TF)
-    "rsi_period": 14,
-    "rsi_buy_threshold": 32.0,
-    "bb_period": 20,
-    "bb_std_mult": 2.0,
-    "ema_trend_period": 50,
-    "max_below_ema_pct": 2.5,
-    "tp_activate_pct": 1.45,
-    "ttp_trail_pct": 0.35,
-    "be_activate_pct": 0.85,
-    "be_lock_pct": 0.30,
-    "stop_loss_pct": 1.25,
+}
+
+# --- PARAMETRE STRATEGIE (SAR + T3 + EMA 200 + ADX + ATR) ---
+STRATEGY_CFG = {
+    "use_heikin_ashi_indicators": True,  # Vyhladene HA sviecky pre PSAR a T3 (realne ceny pre TP/SL a exekuciu)
+    "sar_start": 0.025,
+    "sar_inc": 0.025,
+    "sar_max": 0.200,
+    "t3_fast_len": 8,
+    "t3_slow_len": 13,
+    "t3_alpha": 0.7,
+    "ema_len": 200,
+    "adx_len": 14,
+    "adx_min": 20.0,
+    "atr_len": 14,
+    "atr_sl_mult": 2.2,
+    "atr_tp_mult": 1.6,
 }
 
 
@@ -211,7 +194,6 @@ def save_persistent_data():
         _ensure_parent_dir(STATE_FILE)
         _prune_old_logs()
         payload = {
-            "timeframe": CURRENT_TIMEFRAME,
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
             "history": CLOSED_TRADES_HISTORY[:100],
@@ -228,7 +210,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global CURRENT_TIMEFRAME, SETTINGS, ACTIVE_TRADES, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -236,9 +218,6 @@ def load_persistent_data():
             payload = json.load(f)
         if not isinstance(payload, dict):
             return
-        saved_tf = str(payload.get("timeframe", "20M")).upper().strip()
-        if saved_tf.lower() in ALLOWED_TIMEFRAMES:
-            CURRENT_TIMEFRAME = saved_tf
         saved_settings = payload.get("settings")
         if isinstance(saved_settings, dict):
             for k, v in saved_settings.items():
@@ -292,7 +271,7 @@ def log_event(msg: str, persist: bool = False):
         save_persistent_data()
 
 
-def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 240.0):
+def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
     key = f"{symbol}:{reason}"
     now_ts = time.time()
     last_ts = LAST_BLOCK_LOG_TS.get(key, 0.0)
@@ -514,20 +493,6 @@ async def okx_request(method: str, request_path: str, body: str = "") -> dict:
     return await asyncio.to_thread(okx_request_sync, method, request_path, body)
 
 
-async def fetch_order_execution_price(inst_id: str, ord_id: str, fallback_price: float) -> float:
-    """Dotiahne skutocnu priemernu exekucnu cenu (avgPx) z OKX prikazu."""
-    if not ord_id:
-        return fallback_price
-    for _ in range(3):
-        await asyncio.sleep(0.35)
-        res = await okx_request("GET", f"/api/v5/trade/order?instId={inst_id}&ordId={ord_id}")
-        if res.get("code") == "0" and res.get("data"):
-            avg_px = safe_float(res["data"][0].get("avgPx"), 0.0)
-            if avg_px > 0:
-                return avg_px
-    return fallback_price
-
-
 def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -> float:
     global LAST_BALANCE_ERROR_LOG_TS, ACTIVE_BALANCE_CCY, _BALANCE_429_BACKOFF_UNTIL
     preferred = str(ccy).upper()
@@ -711,83 +676,170 @@ async def update_top_liquid_symbols():
 
 
 # ==============================================================================
-# INDIKATORY & STRATEGIA: RSI + BOLLINGER BANDS + EMA50 (OPTIMALIZOVANE PRE 20M)
+# MATEMATICKA KNIZNICA PRE INDIKATORY (HA, EMA, TILLSON T3, PSAR, ADX, ATR)
 # ==============================================================================
 
-def _compute_ema_series(values: list[float], period: int) -> list[float]:
+def _calc_ema_series(values: list[float], length: int) -> list[float]:
     if not values:
         return []
-    k = 2.0 / (period + 1.0)
+    alpha = 2.0 / (length + 1.0)
     ema = [values[0]]
     for val in values[1:]:
-        ema.append(val * k + ema[-1] * (1.0 - k))
+        ema.append(val * alpha + ema[-1] * (1.0 - alpha))
     return ema
 
 
-def _compute_rsi_series(closes: list[float], period: int = 14) -> list[float]:
+def _calc_tillson_t3_series(values: list[float], length: int, vfactor: float = 0.7) -> list[float]:
+    if not values:
+        return []
+    e1 = _calc_ema_series(values, length)
+    e2 = _calc_ema_series(e1, length)
+    e3 = _calc_ema_series(e2, length)
+    e4 = _calc_ema_series(e3, length)
+    e5 = _calc_ema_series(e4, length)
+    e6 = _calc_ema_series(e5, length)
+
+    c1 = -(vfactor ** 3)
+    c2 = 3.0 * (vfactor ** 2) + 3.0 * (vfactor ** 3)
+    c3 = -6.0 * (vfactor ** 2) - 3.0 * vfactor - 3.0 * (vfactor ** 3)
+    c4 = 1.0 + 3.0 * vfactor + (vfactor ** 3) + 3.0 * (vfactor ** 2)
+
+    return [c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i] for i in range(len(values))]
+
+
+def _compute_heikin_ashi_ohlc(opens: list[float], highs: list[float], lows: list[float], closes: list[float]) -> tuple[list[float], list[float], list[float], list[float]]:
     n = len(closes)
-    if n < period + 2:
-        return [50.0] * n
-    rsi = [50.0] * n
-    gains = []
-    losses = []
-    for i in range(1, period + 1):
-        diff = closes[i] - closes[i - 1]
-        gains.append(max(0.0, diff))
-        losses.append(max(0.0, -diff))
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-    rs = (avg_gain / avg_loss) if avg_loss > 0 else 100.0
-    rsi[period] = 100.0 - (100.0 / (1.0 + rs))
-    for i in range(period + 1, n):
-        diff = closes[i] - closes[i - 1]
-        g = max(0.0, diff)
-        l = max(0.0, -diff)
-        avg_gain = ((avg_gain * (period - 1)) + g) / period
-        avg_loss = ((avg_loss * (period - 1)) + l) / period
-        if avg_loss == 0:
-            rsi[i] = 100.0
+    ha_o, ha_h, ha_l, ha_c = [], [], [], []
+    for i in range(n):
+        c = (opens[i] + highs[i] + lows[i] + closes[i]) / 4.0
+        o = (opens[i] + closes[i]) / 2.0 if i == 0 else (ha_o[-1] + ha_c[-1]) / 2.0
+        h = max(highs[i], o, c)
+        l = min(lows[i], o, c)
+        ha_o.append(o)
+        ha_h.append(h)
+        ha_l.append(l)
+        ha_c.append(c)
+    return ha_o, ha_h, ha_l, ha_c
+
+
+def _calc_psar_series(highs: list[float], lows: list[float], closes: list[float], start: float = 0.025, inc: float = 0.025, max_af: float = 0.20) -> tuple[list[float], list[bool]]:
+    n = len(closes)
+    if n < 2:
+        return [closes[0]] if n == 1 else [], [True] if n == 1 else []
+
+    sar = [0.0] * n
+    is_bull = [True] * n
+
+    bull = closes[1] >= closes[0]
+    af = start
+    ep = highs[0] if bull else lows[0]
+    sar[0] = lows[0] if bull else highs[0]
+    is_bull[0] = bull
+
+    for i in range(1, n):
+        prev_sar = sar[i - 1]
+        curr_sar = prev_sar + af * (ep - prev_sar)
+
+        if bull:
+            if i >= 2:
+                curr_sar = min(curr_sar, lows[i - 1], lows[i - 2])
+            else:
+                curr_sar = min(curr_sar, lows[i - 1])
+
+            if lows[i] < curr_sar:
+                bull = False
+                curr_sar = max(ep, highs[i])
+                ep = lows[i]
+                af = start
+            else:
+                if highs[i] > ep:
+                    ep = highs[i]
+                    af = min(af + inc, max_af)
         else:
-            rs = avg_gain / avg_loss
-            rsi[i] = 100.0 - (100.0 / (1.0 + rs))
-    return rsi
+            if i >= 2:
+                curr_sar = max(curr_sar, highs[i - 1], highs[i - 2])
+            else:
+                curr_sar = max(curr_sar, highs[i - 1])
+
+            if highs[i] > curr_sar:
+                bull = True
+                curr_sar = min(ep, lows[i])
+                ep = highs[i]
+                af = start
+            else:
+                if lows[i] < ep:
+                    ep = lows[i]
+                    af = min(af + inc, max_af)
+
+        sar[i] = curr_sar
+        is_bull[i] = bull
+
+    return sar, is_bull
 
 
-def _compute_bollinger_bands(closes: list[float], period: int = 20, std_mult: float = 2.0) -> tuple[float, float, float]:
-    if len(closes) < period:
-        last = closes[-1] if closes else 0.0
-        return last, last, last
-    window = closes[-period:]
-    mid = sum(window) / period
-    variance = sum((x - mid) ** 2 for x in window) / period
-    std = math.sqrt(variance)
-    upper = mid + std_mult * std
-    lower = mid - std_mult * std
-    return lower, mid, upper
+def _calc_adx_and_atr(highs: list[float], lows: list[float], closes: list[float], length: int = 14) -> tuple[float, float]:
+    n = len(closes)
+    if n < length * 2 + 2:
+        return 0.0, 0.0
+
+    tr_list, plus_dm, minus_dm = [], [], []
+    for i in range(1, n):
+        h_diff = highs[i] - highs[i - 1]
+        l_diff = lows[i - 1] - lows[i]
+        tr = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        tr_list.append(tr)
+        plus_dm.append(h_diff if (h_diff > l_diff and h_diff > 0.0) else 0.0)
+        minus_dm.append(l_diff if (l_diff > h_diff and l_diff > 0.0) else 0.0)
+
+    atr_smooth = sum(tr_list[:length]) / length
+    plus_smooth = sum(plus_dm[:length]) / length
+    minus_smooth = sum(minus_dm[:length]) / length
+
+    dx_list = []
+    for i in range(length, len(tr_list)):
+        atr_smooth = (atr_smooth * (length - 1) + tr_list[i]) / length
+        plus_smooth = (plus_smooth * (length - 1) + plus_dm[i]) / length
+        minus_smooth = (minus_smooth * (length - 1) + minus_dm[i]) / length
+
+        if atr_smooth > 0:
+            p_di = 100.0 * (plus_smooth / atr_smooth)
+            m_di = 100.0 * (minus_smooth / atr_smooth)
+            di_sum = p_di + m_di
+            dx = (100.0 * abs(p_di - m_di) / di_sum) if di_sum > 0 else 0.0
+        else:
+            dx = 0.0
+        dx_list.append(dx)
+
+    if len(dx_list) < length:
+        return (dx_list[-1] if dx_list else 0.0), atr_smooth
+
+    adx = sum(dx_list[:length]) / length
+    for dx_val in dx_list[length:]:
+        adx = (adx * (length - 1) + dx_val) / length
+
+    return adx, atr_smooth
 
 
-def evaluate_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_active: bool = False) -> dict:
-    """
-    Strategia: RSI(14) + Bollinger Bands(20, 2.0) + EMA(50) Mean Reversion
-    Vstup (BUY):
-      1) Predchadzajuca uzavreta sviecka klesla pod alebo na spodne Bollingerovo pasmo
-         a RSI(14) bolo <= rsi_buy_threshold (predvolene 32).
-      2) Aktualna sviecka ukazuje odraz (cena > otvorenie aktualnej sviecky alebo RSI stupa).
-      3) Cena nie je hlboko v pade pod EMA50 (ochrana proti padajucemu nozu).
-    Vystup (SELL zo strategie):
-      - Ak je pozicia v cistom zisku >= +1.10% a cena zasiahne horne Bollingerovo pasmo (prekupena zona).
-      (Hlavny TP, Trailing TP, Break-Even a Stop-Loss riadi v realnom case monitor pozicii.)
-    """
+# ==============================================================================
+# STRATEGIA: HIGH WIN-RATE SAR + T3 + EMA 200 + ADX (LONG ONLY + HA FILTER)
+# ==============================================================================
+
+def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
 
     try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=160")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 60:
+        # Potrebujeme 250 sviecok pre presny vypocet EMA 200 a ADX
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=250")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 210:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
                 "price": 0.0,
-                "signal_note": "CHYBA DAT",
+                "signal_note": "CHYBA DAT (<210 sviecok)",
                 "status_color": "muted",
                 "exec_signal": "CAKAJ",
                 "signal": "NO_DATA",
@@ -795,73 +847,91 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_activ
             return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA DAT"}
 
         candles = list(reversed(res["data"]))
-        closed_candles = candles[:-1]
+        closed_candles = candles[:-1]   # Iba uzavrete sviecky (ochrana proti repaintingu)
         live_candle = candles[-1]
-
-        closes_closed = [safe_float(c[4]) for c in closed_candles]
-        lows_closed = [safe_float(c[3]) for c in closed_candles]
-        live_open = safe_float(live_candle[1], 0.0)
         current_price = safe_float(live_candle[4], 0.0)
-        if current_price <= 0:
-            return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA CENY"}
 
-        all_closes = closes_closed + [current_price]
-        rsi_period = int(SETTINGS.get("rsi_period", 14))
-        rsi_buy_th = safe_float(SETTINGS.get("rsi_buy_threshold", 32.0))
-        bb_period = int(SETTINGS.get("bb_period", 20))
-        bb_mult = safe_float(SETTINGS.get("bb_std_mult", 2.0))
-        ema_period = int(SETTINGS.get("ema_trend_period", 50))
-        max_below_ema = safe_float(SETTINGS.get("max_below_ema_pct", 2.5))
+        opens = [safe_float(c[1]) for c in closed_candles]
+        highs = [safe_float(c[2]) for c in closed_candles]
+        lows = [safe_float(c[3]) for c in closed_candles]
+        closes = [safe_float(c[4]) for c in closed_candles]
 
-        rsi_series = _compute_rsi_series(all_closes, rsi_period)
-        rsi_prev = rsi_series[-2]
-        rsi_now = rsi_series[-1]
+        # 1. Realne trhove indikatory (EMA 200, ADX, ATR) na skutocnych cenach
+        ema200_series = _calc_ema_series(closes, STRATEGY_CFG["ema_len"])
+        ema200_val = ema200_series[-1]
+        last_real_close = closes[-1]
+        adx_val, atr_val = _calc_adx_and_atr(highs, lows, closes, STRATEGY_CFG["adx_len"])
 
-        bb_lower, bb_mid, bb_upper = _compute_bollinger_bands(closes_closed, bb_period, bb_mult)
-        ema_series = _compute_ema_series(all_closes, ema_period)
-        ema_now = ema_series[-1]
+        # 2. Heikin-Ashi vyhladene data pre PSAR a T3 (eliminuje falosne knoty)
+        if STRATEGY_CFG["use_heikin_ashi_indicators"]:
+            _, ind_h, ind_l, ind_c = _compute_heikin_ashi_ohlc(opens, highs, lows, closes)
+        else:
+            ind_h, ind_l, ind_c = highs, lows, closes
 
-        prev_close = closes_closed[-1]
-        prev_low = lows_closed[-1]
-        dist_ema_pct = ((current_price - ema_now) / ema_now * 100.0) if ema_now > 0 else 0.0
+        sar_vals, sar_bull_flags = _calc_psar_series(
+            ind_h, ind_l, ind_c,
+            start=STRATEGY_CFG["sar_start"],
+            inc=STRATEGY_CFG["sar_inc"],
+            max_af=STRATEGY_CFG["sar_max"],
+        )
+        t3_fast = _calc_tillson_t3_series(ind_c, STRATEGY_CFG["t3_fast_len"], STRATEGY_CFG["t3_alpha"])
+        t3_slow = _calc_tillson_t3_series(ind_c, STRATEGY_CFG["t3_slow_len"], STRATEGY_CFG["t3_alpha"])
 
-        # Kontrola prepredanosti a odrazu
-        touched_lower_bb = (prev_low <= bb_lower * 1.0015) or (prev_close <= bb_lower * 1.002)
-        oversold_rsi = (rsi_prev <= rsi_buy_th) or (rsi_now <= rsi_buy_th - 1.5)
-        bounce_confirmed = (current_price > live_open) and (rsi_now >= rsi_prev - 0.5)
-        trend_safe = dist_ema_pct >= -max_below_ema
+        # Preklopenie SAR na poslednej uzavretej sviecke
+        sar_is_bull = sar_bull_flags[-1]
+        sar_turn_bull = sar_is_bull and (not sar_bull_flags[-2])
+        sar_turn_bear = (not sar_is_bull) and sar_bull_flags[-2]
 
+        # Podmienky filtrov
+        t3_long_ok = (t3_fast[-1] > t3_slow[-1]) and (ind_c[-1] > t3_fast[-1])
+        ema_long_ok = last_real_close > ema200_val
+        adx_ok = adx_val >= STRATEGY_CFG["adx_min"]
+
+        is_in_trade = coin_key in ACTIVE_TRADES
         buy_signal = False
         sell_signal = False
         sell_reason = ""
         block_reason = ""
 
-        if touched_lower_bb and oversold_rsi:
-            if not trend_safe:
-                block_reason = f"Pod EMA50 ({dist_ema_pct:.1f}%)"
-            elif not bounce_confirmed:
-                block_reason = f"Cakam zeleny odraz (RSI {rsi_now:.1f})"
-            else:
-                buy_signal = True
-
-        # Vystup na hornom BB pasme, ak sme v peknom zisku
-        is_in_trade = coin_key in ACTIVE_TRADES
+        # --- KONTROLA VYSTUPU (PREDAJA) PRE OTVORENU POZICIU ---
         if is_in_trade:
-            entry_p = safe_float(ACTIVE_TRADES[coin_key].get("entry_price"), current_price)
-            gross_pct = ((current_price - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
-            if current_price >= bb_upper and gross_pct >= 1.15:
-                sell_signal = True
-                sell_reason = f"Horne BB pasmo (+{gross_pct:.2f}%)"
+            trade = ACTIVE_TRADES[coin_key]
+            tp_price = safe_float(trade.get("tp_price"), 0.0)
+            sl_price = safe_float(trade.get("sl_price"), 0.0)
 
-        bb_pos_pct = ((current_price - bb_lower) / max(1e-9, (bb_upper - bb_lower))) * 100.0
-        signal_note = f"RSI:{rsi_now:.1f} | BB:{bb_pos_pct:.0f}% | EMA50:{dist_ema_pct:+.1f}%"
+            if tp_price > 0 and current_price >= tp_price:
+                sell_signal = True
+                sell_reason = f"ATR Take Profit ({tp_price:.4f})"
+            elif sl_price > 0 and current_price <= sl_price:
+                sell_signal = True
+                sell_reason = f"ATR Stop Loss ({sl_price:.4f})"
+            elif sar_turn_bear:
+                sell_signal = True
+                sell_reason = "SAR Cerveny Exit"
+
+        # --- KONTROLA VSTUPU (NAKUPU) ---
+        if not is_in_trade and not exit_only_for_active:
+            if sar_turn_bull:
+                if not ema_long_ok:
+                    block_reason = "Cena pod EMA200"
+                elif not t3_long_ok:
+                    block_reason = "T3 nie je Bull"
+                elif not adx_ok:
+                    block_reason = f"Slabe ADX ({adx_val:.1f} < {STRATEGY_CFG['adx_min']:.0f})"
+                else:
+                    buy_signal = True
+
+        sar_txt = "MODRY" if sar_is_bull else "CERVENY"
+        t3_txt = "BULL" if t3_long_ok else "BEAR"
+        ema_txt = "NAD" if ema_long_ok else "POD"
+        signal_note = f"SAR:{sar_txt} | T3:{t3_txt} | ADX:{adx_val:.1f} | EMA:{ema_txt}"
 
         if is_in_trade:
             exec_sig = f"PREDAT ({sell_reason})" if sell_signal else "V POZICII"
             status_color = "red" if sell_signal else "cyan"
             sig_code = "SELL" if sell_signal else "HOLD"
-        elif buy_signal and not exit_only_for_active:
-            exec_sig = "NAKUPIT (ODRAZ)"
+        elif buy_signal:
+            exec_sig = "NAKUPIT (BUY)"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -869,7 +939,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_activ
             status_color = "yellow"
             sig_code = "BLOK"
         else:
-            exec_sig = "SLEDUJEM"
+            exec_sig = "CAKAJ"
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -885,16 +955,17 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "20m", exit_only_for_activ
         return {
             "buy": False if exit_only_for_active else buy_signal,
             "sell": sell_signal,
-            "sell_reason": sell_reason,
+            "sell_reason": sell_reason or "Strategia SELL signal",
             "block_reason": block_reason,
             "signal_note": signal_note,
+            "atr": atr_val,
         }
     except Exception as e:
         log_event(f"Vynimka pri vyhodnocovani {symbol}: {e}")
-        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA"}
+        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA", "atr": 0.0}
 
 
-async def evaluate_strategy(symbol: str, bar_tf: str = "20m", exit_only_for_active: bool = False) -> dict:
+async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     return await asyncio.to_thread(evaluate_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
@@ -902,20 +973,20 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "20m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX)
 # ==============================================================================
 
-async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
+async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", atr_val: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
             return
         coin_name = okx_symbol.split("-")[0]
         now_ts = time.time()
-        max_allowed = int(SETTINGS.get("max_parallel", 3))
+        max_allowed = int(SETTINGS.get("max_parallel", 1))
 
         if coin_name in ACTIVE_TRADES or len(ACTIVE_TRADES) >= max_allowed:
             return
 
         LAST_TRADE_TIME[coin_name] = now_ts
-        free_capital = await fetch_account_capital("USDC", force_refresh=True)
+        free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
 
@@ -933,11 +1004,16 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
             log_event(f"Nepodarilo sa ziskat cenu pre {okx_symbol}")
             return
 
-        est_price = safe_float(ticker_res["data"][0]["last"])
-        if est_price <= 0:
+        current_price = safe_float(ticker_res["data"][0]["last"])
+        if current_price <= 0:
             return
 
-        raw_amount = safe_budget / est_price
+        # Ak ATR nebol odovzdany (napr. rucny nakup), pouzijeme fallback 1.0 % z ceny
+        eff_atr = atr_val if atr_val > 0 else (current_price * 0.01)
+        tp_price = current_price + (eff_atr * STRATEGY_CFG["atr_tp_mult"])
+        sl_price = max(0.0, current_price - (eff_atr * STRATEGY_CFG["atr_sl_mult"]))
+
+        raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
         if not formatted_sz:
@@ -958,21 +1034,18 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
             log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
             return
 
-        ord_id = ""
-        if order_res.get("data"):
-            ord_id = str(order_res["data"][0].get("ordId", ""))
-        fill_price = await fetch_order_execution_price(okx_symbol, ord_id, est_price)
-
         coin_amount = float(formatted_sz)
-        actual_spent_usdc = coin_amount * fill_price
+        actual_spent_usdc = coin_amount * current_price
         entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
         ACTIVE_TRADES[coin_name] = {
-            "entry_price": fill_price,
-            "current_price": fill_price,
-            "highest_price": fill_price,
+            "entry_price": current_price,
+            "current_price": current_price,
+            "highest_price": current_price,
+            "tp_price": round(tp_price, 6),
+            "sl_price": round(sl_price, 6),
             "amount": coin_amount,
             "lot_sz": lot_sz,
             "min_sz": min_sz,
@@ -985,22 +1058,21 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO"):
             "gross_pnl_usdc": 0.0,
             "live_pnl_pct": round(init_net_pct, 3),
             "live_pnl_usdc": round(init_net_usdc, 4),
-            "be_armed": False,
-            "ttp_armed": False,
             "tf": CURRENT_TIMEFRAME,
             "source": source,
         }
         save_persistent_data()
 
         log_event(
-            f"NAKUP [{source}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {fill_price:.4f} {ACTIVE_BALANCE_CCY} | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
+            f"NAKUP [{source}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} | "
+            f"TP: {tp_price:.4f} | SL: {sl_price:.4f} | Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
             persist=True,
         )
         send_telegram_msg(
             f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>\n"
             f"<b>Par:</b> {okx_symbol}\n"
-            f"<b>Vstup:</b> {fill_price:.4f}\n"
+            f"<b>Vstup:</b> {current_price:.4f}\n"
+            f"<b>TP / SL:</b> {tp_price:.4f} / {sl_price:.4f}\n"
             f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
         )
 
@@ -1033,7 +1105,7 @@ async def close_trade_position(coin: str, reason: str):
         sell_ok = False
         try:
             ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
-            est_p = (
+            curr_p = (
                 safe_float(ticker_res["data"][0]["last"])
                 if ticker_res.get("code") == "0" and ticker_res.get("data")
                 else safe_float(trade.get("current_price"), trade["entry_price"])
@@ -1055,11 +1127,7 @@ async def close_trade_position(coin: str, reason: str):
 
             fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
             if not fmt_sz:
-                log_event(f"Zostatok {symbol} ({sell_amount}) je pod minimom burzy minSz ({min_sz}) - uvolnujem.", persist=True)
-                del ACTIVE_TRADES[coin]
-                LAST_TRADE_TIME[coin] = time.time()
-                save_persistent_data()
-                return
+                fmt_sz = f"{sell_amount:.4f}"
 
             order_body = json.dumps({
                 "instId": symbol,
@@ -1081,11 +1149,6 @@ async def close_trade_position(coin: str, reason: str):
                 else:
                     log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
                 return
-
-            sell_ord_id = ""
-            if sell_res.get("data"):
-                sell_ord_id = str(sell_res["data"][0].get("ordId", ""))
-            curr_p = await fetch_order_execution_price(symbol, sell_ord_id, est_p)
 
             sell_ok = True
             gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
@@ -1132,7 +1195,7 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: RSI+BB aktivny ({CURRENT_TIMEFRAME} · Max {SETTINGS.get('max_parallel', 3)}x). Cakam na prepredany odraz..."
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · SAR+T3+ADX Long · Max {SETTINGS.get('max_parallel', 4)}x). Skenujem trh..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(4)
@@ -1140,12 +1203,6 @@ async def positions_exit_monitor_loop():
 
         try:
             tf_str = CURRENT_TIMEFRAME.lower()
-            tp_act = safe_float(SETTINGS.get("tp_activate_pct"), 1.45)
-            ttp_trail = safe_float(SETTINGS.get("ttp_trail_pct"), 0.35)
-            be_act = safe_float(SETTINGS.get("be_activate_pct"), 0.85)
-            be_lock = safe_float(SETTINGS.get("be_lock_pct"), 0.30)
-            sl_pct = safe_float(SETTINGS.get("stop_loss_pct"), 1.25)
-
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
                     continue
@@ -1167,7 +1224,6 @@ async def positions_exit_monitor_loop():
                 trade["highest_price"] = highest_p
 
                 gross_pnl_pct = ((current_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-                peak_gross_pct = ((highest_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
                 invested = safe_float(trade.get("invested_usdc"), trade["amount"] * entry_p)
                 gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
                 curr_val_usdc = max(0.0, invested + gross_pnl_usdc)
@@ -1182,40 +1238,16 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_pct"] = pnl_pct
                 trade["live_pnl_usdc"] = pnl_usdc
 
-                # 1. Fixny Stop-Loss
-                if gross_pnl_pct <= -sl_pct:
-                    await close_trade_position(coin, f"Stop-Loss (-{sl_pct:.2f}%)")
-                    continue
-
-                # 2. Break-Even ochrana (po dosiahnuti +0.85% zaisti min +0.30%)
-                if peak_gross_pct >= be_act and not trade.get("be_armed", False):
-                    trade["be_armed"] = True
-                    log_event(f"BREAK-EVEN aktivovany pre {symbol} (vrchol +{peak_gross_pct:.2f}%)")
-
-                if trade.get("be_armed", False) and gross_pnl_pct <= be_lock and peak_gross_pct < tp_act:
-                    await close_trade_position(coin, f"Break-Even ochrana (+{be_lock:.2f}%)")
-                    continue
-
-                # 3. Trailing Take-Profit (po dosiahnuti +1.45% sleduje vrchol s odstupom 0.35%)
-                if peak_gross_pct >= tp_act and not trade.get("ttp_armed", False):
-                    trade["ttp_armed"] = True
-                    log_event(f"TRAILING TP aktivovany pre {symbol} (+{peak_gross_pct:.2f}%)")
-
-                if trade.get("ttp_armed", False):
-                    drop_from_peak = peak_gross_pct - gross_pnl_pct
-                    if drop_from_peak >= ttp_trail:
-                        await close_trade_position(coin, f"Trailing TP (+{gross_pnl_pct:.2f}%)")
-                        continue
-
-                # 4. Kontrola vystupneho signalu zo strategie (horne BB pasmo)
+                # Kontrola vystupneho signalu (ATR TP, ATR SL alebo preklopenie SAR na cerveny)
                 sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                 if sig.get("sell", False):
                     sell_rsn = sig.get("sell_reason") or "Strategia SELL signal"
+                    log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam predaj.")
                     await close_trade_position(coin, sell_rsn)
                     continue
 
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.25)
         except Exception as e:
             log_event(f"Chyba v monitore pozicii: {e}")
         await asyncio.sleep(4)
@@ -1223,12 +1255,12 @@ async def positions_exit_monitor_loop():
 
 async def autonomous_scanner_loop():
     await asyncio.sleep(3)
-    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (RSI+BB · TF {CURRENT_TIMEFRAME}).")
+    log_event(f"Autonomny skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Strategia: HA SAR + T3 + EMA200 + ADX Long).")
     while True:
         try:
             _prune_old_logs()
             tf_str = CURRENT_TIMEFRAME.lower()
-            max_allowed = int(SETTINGS.get("max_parallel", 3))
+            max_allowed = int(SETTINGS.get("max_parallel", 1))
             can_buy_now = IS_BOT_ACTIVE and (len(ACTIVE_TRADES) < max_allowed)
 
             for symbol in list(TOP_LIQUID_SYMBOLS):
@@ -1242,18 +1274,18 @@ async def autonomous_scanner_loop():
                 sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
 
                 if not can_buy_now or len(ACTIVE_TRADES) >= max_allowed or coin_name in ACTIVE_TRADES:
-                    await asyncio.sleep(0.25)
+                    await asyncio.sleep(0.2)
                     continue
 
-                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 300)):
+                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 120)):
                     continue
 
                 if sig.get("buy", False):
-                    await execute_autonomous_buy(symbol, source="AUTO")
+                    await execute_autonomous_buy(symbol, source="AUTO", atr_val=safe_float(sig.get("atr"), 0.0))
                 elif sig.get("block_reason"):
-                    log_block_throttled(symbol, sig["block_reason"], cooldown_sec=240.0)
+                    log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.25)
         except Exception as e:
             log_event(f"Chyba v autonomnom skeneri: {e}")
         await asyncio.sleep(10)
@@ -1274,11 +1306,11 @@ async def lifespan(app: FastAPI):
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
-    log_event(f"APEX RSI+BB BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME}) spusteny | Stav: {STATE_FILE}", persist=True)
+    log_event(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · HA SAR+T3+ADX Long) spusteny | Stav: {STATE_FILE}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX RSI+BB BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME}) spusteny!")
+    send_telegram_msg(f"APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · HA SAR+T3+ADX Long) spusteny!")
     try:
         yield
     finally:
@@ -1365,7 +1397,6 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
-        save_persistent_data()
         log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
         return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME})
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
@@ -1378,31 +1409,11 @@ async def update_engine_settings(request: Request):
         SETTINGS["reentry_cooldown_sec"] = max(0, min(86400, int(p.get("reentry_cooldown_sec", SETTINGS["reentry_cooldown_sec"]))))
         SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
-        SETTINGS["rsi_buy_threshold"] = max(10.0, min(50.0, float(p.get("rsi_buy_threshold", SETTINGS["rsi_buy_threshold"]))))
-        SETTINGS["tp_activate_pct"] = max(0.3, min(20.0, float(p.get("tp_activate_pct", SETTINGS["tp_activate_pct"]))))
-        SETTINGS["ttp_trail_pct"] = max(0.1, min(5.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
-        SETTINGS["be_activate_pct"] = max(0.2, min(10.0, float(p.get("be_activate_pct", SETTINGS["be_activate_pct"]))))
-        SETTINGS["stop_loss_pct"] = max(0.3, min(15.0, float(p.get("stop_loss_pct", SETTINGS["stop_loss_pct"]))))
         save_persistent_data()
-        log_event("Parametre strategie a motora aktualizovane.", persist=True)
+        log_event("Zakladne nastavenia motora aktualizovane.", persist=True)
         return JSONResponse({"status": "success", "settings": SETTINGS})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
-
-
-@app.get("/api/download-logs-24h")
-async def download_logs_24h():
-    now_ts = time.time()
-    _prune_old_logs(now_ts)
-    cutoff_24h = now_ts - LOG_24H_RETENTION_SEC
-    entries = [e.get("line", "") for e in reversed(SYSTEM_LOG_24H_ENTRIES) if safe_float(e.get("ts"), 0.0) >= cutoff_24h and e.get("line")]
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M")
-    content = "\n".join(entries) + "\n" if entries else "Ziadne zaznamy v 24h okne.\n"
-    return Response(
-        content=content,
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="apex_20m_logs_{stamp}.log"'},
-    )
 
 
 @app.post("/api/clear-stuck-trades")
@@ -1445,9 +1456,10 @@ async def manual_buy(coin: str):
         return JSONResponse({"status": "error", "message": f"Par {okx_symbol} je vyluceny."})
     if coin_upper in ACTIVE_TRADES:
         return JSONResponse({"status": "error", "message": f"Pozicia {okx_symbol} uz je otvorena."})
-    if len(ACTIVE_TRADES) >= int(SETTINGS.get("max_parallel", 3)):
+    if len(ACTIVE_TRADES) >= int(SETTINGS.get("max_parallel", 1)):
         return JSONResponse({"status": "error", "message": "Dosiahnuty limit paralelnych pozicii."})
-    await execute_autonomous_buy(okx_symbol, source="MANUAL")
+    sig = await evaluate_strategy(okx_symbol, bar_tf=CURRENT_TIMEFRAME.lower(), exit_only_for_active=True)
+    await execute_autonomous_buy(okx_symbol, source="MANUAL", atr_val=safe_float(sig.get("atr"), 0.0))
     if coin_upper in ACTIVE_TRADES:
         return JSONResponse({"status": "success", "symbol": okx_symbol})
     return JSONResponse({"status": "error", "message": f"Nakup {okx_symbol} sa nepodarilo vykonat (pozri logy)."})
@@ -1482,7 +1494,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX 20M RSI+BB TRADING ENGINE</title>
+    <title>APEX TRADING ENGINE · SAR + T3 + ADX</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -1528,7 +1540,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             background: var(--bg-input); border: 1px solid var(--border-subtle); color: var(--text-primary);
             padding: 6px 11px; font-size: 0.68rem; font-weight: 600; font-family: var(--font-mono);
             cursor: pointer; border-radius: 6px; transition: all 0.15s ease; text-transform: uppercase;
-            text-decoration: none; display: inline-flex; align-items: center;
         }
         .btn:hover { border-color: var(--accent-cyan); color: var(--accent-white); }
         .btn-on { border-color: rgba(16, 185, 129, 0.55); color: var(--accent-emerald); background: var(--accent-emerald-dim); }
@@ -1549,9 +1560,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .stat-value { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; color: var(--accent-white); margin-top: 5px; }
         .stat-sub { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); margin-top: 4px; }
         .engine-bar { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-        .engine-fields { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.72rem; color: var(--text-secondary); }
+        .engine-fields { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 0.72rem; color: var(--text-secondary); }
         .engine-field { display: flex; align-items: center; gap: 6px; }
-        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; width: 64px; text-align: right; }
+        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; width: 76px; text-align: right; }
         .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
         .section-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
         .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary); font-family: var(--font-mono); }
@@ -1585,7 +1596,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <header class="quantum-panel desk-header">
             <div class="header-top">
                 <div class="brand">
-                    <h1>APEX 20M RSI+BB TRADING ENGINE</h1>
+                    <h1>APEX TRADING ENGINE · SAR + T3 + ADX (LONG)</h1>
                     <div class="telemetry-strip">
                         <span>Zostatok: <b id="header-balance" class="telemetry-val">-- USDC</b></span>
                         <span>TF: <b id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</b></span>
@@ -1606,10 +1617,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="control-ribbon">
                 <div class="ribbon-group">
                     <span class="ribbon-label">TF</span>
+                    <button class="tf-btn btn btn-mini" data-tf="3M" onclick="setTf('3m')">3M</button>
                     <button class="tf-btn btn btn-mini" data-tf="5M" onclick="setTf('5m')">5M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="10M" onclick="setTf('10m')">10M</button>
+                    <button class="tf-btn btn btn-mini" data-tf="8M" onclick="setTf('8m')">8M</button>
                     <button class="tf-btn btn btn-mini" data-tf="15M" onclick="setTf('15m')">15M</button>
-                    <button class="tf-btn btn btn-mini" data-tf="20M" onclick="setTf('20m')">20M</button>
                     <button class="tf-btn btn btn-mini" data-tf="30M" onclick="setTf('30m')">30M</button>
                     <button class="tf-btn btn btn-mini" data-tf="1H" onclick="setTf('1h')">1H</button>
                     <button class="tf-btn btn btn-mini" data-tf="4H" onclick="setTf('4h')">4H</button>
@@ -1646,32 +1657,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <section class="quantum-panel engine-bar">
             <div class="engine-fields">
                 <div class="engine-field">
-                    <label for="s-rsi">RSI vstup &le;:</label>
-                    <input type="number" id="s-rsi" class="setting-input" step="1" value="{{ SETTINGS.rsi_buy_threshold }}">
-                </div>
-                <div class="engine-field">
-                    <label for="s-tp">TP aktivacia (%):</label>
-                    <input type="number" id="s-tp" class="setting-input" step="0.05" value="{{ SETTINGS.tp_activate_pct }}">
-                </div>
-                <div class="engine-field">
-                    <label for="s-ttp">TTP odstup (%):</label>
-                    <input type="number" id="s-ttp" class="setting-input" step="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
-                </div>
-                <div class="engine-field">
-                    <label for="s-be">BE aktivacia (%):</label>
-                    <input type="number" id="s-be" class="setting-input" step="0.05" value="{{ SETTINGS.be_activate_pct }}">
-                </div>
-                <div class="engine-field">
-                    <label for="s-sl">Stop-Loss (%):</label>
-                    <input type="number" id="s-sl" class="setting-input" step="0.05" value="{{ SETTINGS.stop_loss_pct }}">
-                </div>
-                <div class="engine-field">
-                    <label for="s-cooldown">Pauza (s):</label>
+                    <label for="s-cooldown">Pauza po predaji (s):</label>
                     <input type="number" id="s-cooldown" class="setting-input" value="{{ SETTINGS.reentry_cooldown_sec }}">
                 </div>
                 <div class="engine-field">
                     <input type="checkbox" id="s-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                    <label for="s-sim-fees">Poplatky (%):</label>
+                    <label for="s-sim-fees">Simulovat poplatky</label>
+                </div>
+                <div class="engine-field">
+                    <label for="s-fee-pct">Poplatok 1 strana (%):</label>
                     <input type="number" id="s-fee-pct" class="setting-input" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
                 </div>
             </div>
@@ -1682,17 +1676,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="section-header"><span class="section-title">Aktivne pozicie</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
-                    <thead><tr><th>Par</th><th>Cas vstupu</th><th>Vstup</th><th>Aktualna</th><th>Investicia</th><th>Cisty PnL</th><th>Akcia</th></tr></thead>
-                    <tbody id="active-trades-body"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr></tbody>
+                    <thead><tr><th>Par</th><th>Cas vstupu</th><th>Vstup</th><th>Aktualna</th><th>TP / SL</th><th>Investicia</th><th>Cisty PnL</th><th>Akcia</th></tr></thead>
+                    <tbody id="active-trades-body"><tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr></tbody>
                 </table>
             </div>
         </section>
 
         <section>
-            <div class="section-header">
-                <span class="section-title">Skener parov (RSI + Bollinger Bands + EMA50)</span>
-                <button class="btn btn-mini" onclick="refreshStatus()">OBNOVIT DATA</button>
-            </div>
+            <div class="section-header"><span class="section-title">Skener parov (HA SAR + T3 + EMA200 + ADX Long)</span></div>
             <div class="quantum-panel table-scroll">
                 <table>
                     <thead><tr><th>Par</th><th>Aktualna cena</th><th>Stav / Indikator</th><th>Signal</th></tr></thead>
@@ -1720,10 +1711,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <section>
             <div class="section-header">
                 <span class="section-title">Systemove logy</span>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <a href="/api/download-logs-24h" download class="btn btn-mini">STIAHNUT 24H LOGY</a>
-                    <button class="btn btn-mini" onclick="clearLogs()">VYCISTIT LOGY</button>
-                </div>
+                <button class="btn btn-mini" onclick="clearLogs()">VYCISTIT LOGY</button>
             </div>
             <div class="quantum-panel logs-box" id="logs-container"><div>Cakam na logy...</div></div>
         </section>
@@ -1757,7 +1745,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
                 btn.classList.toggle("btn-active-pill", bVal === parseInt(activeBudgetUi || 0, 10));
             });
-            document.getElementById("header-tf").textContent = String(activeTfUi || "20M").toUpperCase();
+            document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
             document.getElementById("header-budget").textContent = String(activeBudgetUi || 1000) + " USDC";
         }
@@ -1836,11 +1824,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         async function saveEngineSettings() {
             const payload = {
-                rsi_buy_threshold: parseFloat(document.getElementById("s-rsi").value),
-                tp_activate_pct: parseFloat(document.getElementById("s-tp").value),
-                ttp_trail_pct: parseFloat(document.getElementById("s-ttp").value),
-                be_activate_pct: parseFloat(document.getElementById("s-be").value),
-                stop_loss_pct: parseFloat(document.getElementById("s-sl").value),
                 reentry_cooldown_sec: parseInt(document.getElementById("s-cooldown").value, 10),
                 simulate_fees: document.getElementById("s-sim-fees").checked,
                 taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
@@ -1852,7 +1835,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Parametre ulozene.");
+                showToast("Nastavenia ulozene.");
                 refreshStatus();
             }
         }
@@ -1902,15 +1885,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
+                    actBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
                 } else {
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
                         const p = Number(t.live_pnl_pct || 0);
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
-                        const safeCoin = escapeHtml(c);
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + safeCoin + '\')">SELL</button></td></tr>';
+                        const tpSlStr = (t.tp_price && t.sl_price) ? (Number(t.tp_price).toFixed(4) + " / " + Number(t.sl_price).toFixed(4)) : "--";
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + tpSlStr + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
 
