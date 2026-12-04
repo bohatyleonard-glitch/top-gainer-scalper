@@ -71,8 +71,8 @@ def _resolve_data_dir() -> str:
 
 
 DATA_DIR = _resolve_data_dir()
-STATE_FILE = os.getenv("BOT_STATE_FILE", "").strip() or os.path.join(DATA_DIR, "apex_bjorgum_sar_state.json")
-SHADOW_TRADES_FILE = os.getenv("SHADOW_TRADES_FILE", "").strip() or os.path.join(DATA_DIR, "shadow_sar_trades.json")
+STATE_FILE = os.getenv("BOT_STATE_FILE", "").strip() or os.path.join(DATA_DIR, "apex_rsi_levels_state.json")
+SHADOW_TRADES_FILE = os.getenv("SHADOW_TRADES_FILE", "").strip() or os.path.join(DATA_DIR, "shadow_rsi_trades.json")
 AI_MEMORY_FILE = os.getenv("AI_MEMORY_FILE", "").strip() or os.path.join(DATA_DIR, "ai_trade_memory.json")
 
 LOG_RETENTION_SEC = 2 * 3600
@@ -96,10 +96,10 @@ EXCLUDED_SYMBOLS = {
 DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
 DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
-# --- GLOBALNY STAV BOTA (PREDVOLENY 30M NATIVNY TF) ---
+# --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "30M"
-CURRENT_STAGE = "STAV: Cisty start bota (30M Nativny OKX · Real Fill Price · BE +0.5% · TTP +1.3%/-0.35% · SL -1.5%)..."
+CURRENT_STAGE = "STAV: RSI hladiny (realne sviecky OKX) pripravene..."
 MARKET_REGIME = "BULL"
 IS_SIDEWAYS_MARKET = False
 REGIME_CONFIRM_STREAK = 0
@@ -149,36 +149,29 @@ SYSTEM_LOG_24H_ENTRIES: list[dict] = []
 SYSTEM_LOGS: list[str] = []
 trade_lock = asyncio.Lock()
 
-# --- 30M NATIVNY TF PRESET + 2-STUPNOVA OCHRANA (SKORY BE +0.5% -> TTP +1.3% / -0.35% -> SL -1.5%) ---
+# --- PREDVOLENE NASTAVENIA RSI STRATEGIE + OCHRANY KAPITALU ---
 TF_DEFAULT_PRESET = {
-    "sar_start": 0.043,
-    "sar_inc": 0.043,
-    "sar_max": 0.340,
-    "exit_mode": "SAR_RED_DOT",       # Predaj na uzavretej cervenej SAR bodke
-    "t3_len": 8,
-    "t3_vfactor": 0.7,
-    "only_confirmed": True,             # Vyhodnocovat uzavrete sviecky (ziadne falosne knoty pocas sviecky)
-    "early_entry_enabled": False,       # Vstupovat az po potvrdenom obrate SAR (vyssi Win Rate)
-    "early_entry_dist_pct": 0.15,
-    "anti_whipsaw_sec": 600,            # Ochrana 10 minut (1/3 z 30m sviecky) proti predcasnemu SAR vystupu
-    "strict_buy_sell_cycle": True,      # Prisny cyklus BUY -> SELL -> BUY
-    "use_atr_risk": False,
-    "atr_len": 14,
-    "atr_sl_mult": 1.5,
-    "tp_pct": 1.30,                     # Aktivacia Trailing TP pri +1.30%
+    "rsi_len": 14,
+    "rsi_buy_level": 40.0,
+    "rsi_sell_level": 60.0,
+    "only_confirmed": True,
+    "exit_on_rsi_sell": True,
+    "anti_whipsaw_sec": 300,
+    "strict_buy_sell_cycle": True,
+    "tp_pct": 1.50,
     "use_ttp": True,
-    "ttp_trail_pct": 0.35,              # Trailing TP odstup 0.35% z maxima (uzamkne min. +0.95%)
+    "ttp_trail_pct": 0.40,
     "use_fixed_sl": True,
-    "fixed_sl_pct": 1.50,               # Havarijny Stop-Loss 1.50%
-    "use_trailing": False,              # Vypnute, aby nekonkurovalo TTP a BE
-    "trail_pct": 1.50,
-    "use_breakeven": True,              # 1. stupen ochrany: Skory Break-Even
-    "be_trigger_pct": 0.50,             # Pri zisku +0.50% posunie ochranu na vstupnu cenu + poplatky
+    "fixed_sl_pct": 1.60,
+    "use_trailing": False,
+    "trail_pct": 1.20,
+    "use_breakeven": True,
+    "be_trigger_pct": 0.60,
     "simulate_fees": True,
     "taker_fee_pct": 0.05,
     "ai_observe_only": True,
     "ai_tg_notify": True,
-    "ai_tg_min_prob": 62.0,
+    "ai_tg_min_prob": 60.0,
 }
 
 SETTINGS = {
@@ -186,7 +179,7 @@ SETTINGS = {
     "max_budget_cap": 1000.0,
     "compounding_enabled": False,
     "use_btc_filter": False,
-    "block_bear_sideways_buys": True,
+    "block_bear_sideways_buys": False,
     "reentry_cooldown_sec": 60,
     "shadow_sim_enabled": True,
     **TF_DEFAULT_PRESET,
@@ -194,7 +187,7 @@ SETTINGS = {
 
 
 def apply_default_preset_settings(force_overwrite: bool = False):
-    """Aplikuje predvolene hodnoty pre 30M TF."""
+    """Aplikuje predvolene hodnoty RSI strategie a ochrany kapitalu."""
     for k, v in TF_DEFAULT_PRESET.items():
         if force_overwrite or k not in SETTINGS:
             SETTINGS[k] = v
@@ -228,7 +221,7 @@ def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
             break
     if any(k in upper for k in ["CHYBA", "ZLYHAL", "ODMIETNUTY", "VYNIMKA", "POZOR"]):
         cat = "ERROR"
-    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW", "TTP", "T3", "AI PORADCA", "FILL", "BREAK-EVEN"]):
+    elif any(k in upper for k in ["NAKUP", "UZAVRETA POZICIA", "PREDAJ", "BUY", "SELL", "SHADOW", "TTP", "RSI", "AI PORADCA", "FILL", "BREAK-EVEN"]):
         cat = "TRADE"
     elif any(k in upper for k in ["BLOK", "POZASTAVENY", "ZABLOKOVANY", "PAUZA", "ZAKAZ", "CAKA"]):
         cat = "FILTER"
@@ -270,8 +263,142 @@ def _sync_cycle_states_with_trades():
             COIN_CYCLE_STATE[coin_k] = "AWAITING_NEW_BUY"
 
 
+def log_event(msg: str, persist: bool = False):
+    now_ts = time.time()
+    ts = get_sk_time_str()
+    line = f"[{ts}] {msg}"
+    cat, sym = _detect_log_category_and_symbol(msg)
+    entry_obj = {
+        "ts": now_ts,
+        "time": ts,
+        "category": cat,
+        "symbol": sym,
+        "message": msg,
+        "line": line,
+    }
+    SYSTEM_LOG_ENTRIES.insert(0, entry_obj)
+    if len(SYSTEM_LOG_ENTRIES) > 500:
+        del SYSTEM_LOG_ENTRIES[500:]
+    SYSTEM_LOG_24H_ENTRIES.insert(0, entry_obj)
+    if len(SYSTEM_LOG_24H_ENTRIES) > 5000:
+        del SYSTEM_LOG_24H_ENTRIES[5000:]
+    _prune_old_logs(now_ts)
+    print(line, flush=True)
+    if persist:
+        save_persistent_data()
+
+
+def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
+    key = f"{symbol}:{reason}"
+    now_ts = time.time()
+    last_ts = LAST_BLOCK_LOG_TS.get(key, 0.0)
+    if now_ts - last_ts >= cooldown_sec:
+        LAST_BLOCK_LOG_TS[key] = now_ts
+        log_event(f"Signal {symbol} [{CURRENT_TIMEFRAME}] pozastaveny: {reason}")
+
+
+def send_telegram_msg(text: str, reply_markup: dict | None = None):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        payload = {
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        data = urllib.parse.urlencode(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST")
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+    except Exception:
+        pass
+
+
 # =========================================================
-# AI PAMAT, UCENIE A TELEGRAM PORADCA (OBSERVE ONLY)
+# REALNE INDIKATORY (RSI NA KLASICKYCH SVIECKACH, EMA)
+# =========================================================
+
+def calc_ema_series(values: list[float], length: int) -> list[float]:
+    if not values:
+        return []
+    length = max(1, int(length))
+    alpha = 2.0 / (length + 1.0)
+    ema = [values[0]]
+    for val in values[1:]:
+        ema.append(val * alpha + ema[-1] * (1.0 - alpha))
+    return ema
+
+
+def calc_rsi_series(closes: list[float], length: int = 14) -> list[float]:
+    """
+    Klasicky Wilderov RSI vypocitany na realnych zatvaracich cenach (close) sviecok.
+    Zodpoveda ta.rsi(close, length) v Pine Scripte.
+    """
+    n = len(closes)
+    if n == 0:
+        return []
+    period = max(2, min(100, int(length)))
+    rsi_vals: list[float] = [50.0] * n
+
+    if n <= period:
+        return rsi_vals
+
+    gains: list[float] = []
+    losses: list[float] = []
+    for i in range(1, n):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+
+    if avg_loss == 0.0:
+        rsi_vals[period] = 100.0 if avg_gain > 0 else 50.0
+    else:
+        rs = avg_gain / avg_loss
+        rsi_vals[period] = 100.0 - (100.0 / (1.0 + rs))
+
+    for i in range(period + 1, n):
+        g = gains[i - 1]
+        l = losses[i - 1]
+        avg_gain = ((avg_gain * (period - 1)) + g) / period
+        avg_loss = ((avg_loss * (period - 1)) + l) / period
+        if avg_loss == 0.0:
+            rsi_vals[i] = 100.0 if avg_gain > 0 else 50.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi_vals[i] = 100.0 - (100.0 / (1.0 + rs))
+
+    return rsi_vals
+
+
+def detect_rsi_crossovers(
+    rsi_series: list[float],
+    buy_level: float,
+    sell_level: float,
+) -> tuple[bool, bool, float, float]:
+    """
+    Vrati (crossed_up_buy, crossed_down_sell, curr_rsi, prev_rsi).
+    - crossed_up_buy: prev_rsi <= buy_level and curr_rsi > buy_level (presne ako ta.crossover(rsi, buyLevel))
+    - crossed_down_sell: prev_rsi >= sell_level and curr_rsi < sell_level (presne ako ta.crossunder(rsi, sellLevel))
+    """
+    if len(rsi_series) < 2:
+        curr = rsi_series[-1] if rsi_series else 50.0
+        return False, False, curr, curr
+    prev_r = rsi_series[-2]
+    curr_r = rsi_series[-1]
+    crossed_up_buy = (prev_r <= buy_level) and (curr_r > buy_level)
+    crossed_down_sell = (prev_r >= sell_level) and (curr_r < sell_level)
+    return crossed_up_buy, crossed_down_sell, curr_r, prev_r
+
+
+# =========================================================
+# AI PAMAT, UCENIE A TELEGRAM PORADCA
 # =========================================================
 
 def save_ai_memory():
@@ -301,49 +428,52 @@ def load_ai_memory():
         pass
 
 
-def compute_ai_trade_probability(
+def compute_ai_rsi_probability(
     coin: str,
-    sar_dist_pct: float,
-    t3_slope_pct: float,
-    is_early_entry: bool,
-    atr_pct: float,
+    rsi_val: float,
+    rsi_slope: float,
+    buy_level: float,
+    sell_level: float,
+    crossed_buy: bool,
 ) -> tuple[float, str]:
+    """
+    Vypocita AI skore pravdepodobnosti uspechu pre RSI strategiu na zaklade
+    aktualneho RSI, momentum sklonu RSI, priestoru k predajnej hladine a historickej uspesnosti coinu.
+    """
     coin_u = coin.upper()
     c_stat = AI_MEMORY_DATA.get("coin_stats", {}).get(coin_u, {})
     c_total = int(c_stat.get("total", 0))
     c_wins = int(c_stat.get("wins", 0))
 
-    score = 54.0
-    reasons = []
+    score = 52.0
+    reasons: list[str] = []
 
-    if t3_slope_pct > 0.08:
-        score += 11.0
-        reasons.append("silny rast T3")
-    elif t3_slope_pct > 0.02:
-        score += 6.0
-        reasons.append("modra T3 rastie")
+    if crossed_buy:
+        score += 10.0
+        reasons.append(f"pretnutie {buy_level:.0f} nahor")
 
-    if is_early_entry:
-        score += 4.0
-        reasons.append("skorsi vstup pred SAR")
-    elif 0.0 <= sar_dist_pct <= 0.65:
+    if rsi_slope > 2.5:
         score += 8.0
-        reasons.append("cerstvy potvrdeny obrat SAR")
-    elif sar_dist_pct > 1.5:
-        score -= 8.0
-        reasons.append("neskorsi vstup")
-
-    if 0.30 <= atr_pct <= 2.8:
+        reasons.append("silny rast RSI")
+    elif rsi_slope > 0.5:
         score += 4.0
-        reasons.append("optimalna volatilita")
+        reasons.append("RSI smeruje nahor")
+
+    room_to_sell = sell_level - rsi_val
+    if room_to_sell >= 12.0:
+        score += 7.0
+        reasons.append(f"pekny priestor k {sell_level:.0f}")
+    elif room_to_sell < 3.0 and rsi_val < sell_level:
+        score -= 6.0
+        reasons.append("blizko predajnej hladiny")
 
     if c_total >= 2:
         hist_wr = (c_wins / c_total) * 100.0
-        weight = min(0.45, c_total * 0.06)
+        weight = min(0.50, c_total * 0.07)
         score = score * (1.0 - weight) + hist_wr * weight
-        reasons.append(f"AI historia coinu {hist_wr:.0f}% ({c_wins}/{c_total})")
+        reasons.append(f"AI historia {coin_u}: {hist_wr:.0f}% ({c_wins}/{c_total})")
     else:
-        reasons.append("AI zbiera prve vzorky")
+        reasons.append("AI zbiera vzorky")
 
     final_prob = round(max(15.0, min(96.0, score)), 1)
     return final_prob, " · ".join(reasons)
@@ -373,9 +503,9 @@ def record_ai_learning_outcome(
         "win": is_win,
         "pnl_pct": round(pnl_pct, 2),
         "pnl_usdc": round(pnl_usdc, 2),
-        "sar_dist_pct": round(safe_float(ctx.get("sar_dist_pct"), 0.0), 3),
-        "t3_slope_pct": round(safe_float(ctx.get("t3_slope_pct"), 0.0), 4),
-        "is_early": bool(ctx.get("is_early_entry", False)),
+        "rsi_at_entry": round(safe_float(ctx.get("rsi_val"), 0.0), 2),
+        "buy_level": safe_float(ctx.get("buy_level"), 40.0),
+        "sell_level": safe_float(ctx.get("sell_level"), 60.0),
         "ai_prob_at_entry": round(safe_float(ctx.get("ai_prob"), 55.0), 1),
         "reason": reason,
     }
@@ -418,15 +548,16 @@ def record_ai_learning_outcome(
         if len(AI_MEMORY_DATA["tg_eval_history"]) > 200:
             del AI_MEMORY_DATA["tg_eval_history"][200:]
 
-        if bool(SETTINGS.get("ai_tg_notify", True)):
+        if bool(SETTINGS.get("ai_tg_notify", True)) and source_type == "REAL":
             eval_stats = get_ai_memory_summary()
             send_telegram_msg(
-                f"{verdict_icon} <b>AI VYHODNOTENIE OBCHODU</b>\n"
+                f"{verdict_icon} <b>AI VYHODNOTENIE RSI OBCHODU</b>\n"
                 f"<b>Token:</b> {symbol} ({tf})\n"
-                f"<b>Pôvodný odhad AI:</b> {pred_prob:.1f}% šanca na zisk\n"
+                f"<b>Odhad AI pri vstupe:</b> {pred_prob:.1f}%\n"
                 f"<b>Výsledok:</b> {verdict_txt}\n"
+                f"<b>Dôvod výstupu:</b> {reason}\n"
                 f"<b>Čistý PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)\n"
-                f"<b>Celková presnosť AI odporúčaní:</b> {eval_stats['tg_accuracy_pct']:.1f}% ({eval_stats['tg_hits']}/{eval_stats['tg_total']})"
+                f"<b>Presnosť AI tipov:</b> {eval_stats['tg_accuracy_pct']:.1f}% ({eval_stats['tg_hits']}/{eval_stats['tg_total']})"
             )
 
     save_ai_memory()
@@ -435,7 +566,7 @@ def record_ai_learning_outcome(
 def maybe_send_ai_telegram_advice(symbol: str, tf: str, price: float, ai_prob: float, reason_txt: str):
     if not bool(SETTINGS.get("ai_tg_notify", True)):
         return
-    min_prob = safe_float(SETTINGS.get("ai_tg_min_prob"), 62.0)
+    min_prob = safe_float(SETTINGS.get("ai_tg_min_prob"), 60.0)
     if ai_prob < min_prob:
         return
 
@@ -459,14 +590,13 @@ def maybe_send_ai_telegram_advice(symbol: str, tf: str, price: float, ai_prob: f
     }
     save_ai_memory()
 
-    log_event(f"AI PORADCA [Telegram]: Odporucam {symbol} ({tf}) · Pravdepodobnost uspechu: {ai_prob:.1f}% ({reason_txt})")
+    log_event(f"AI PORADCA [Telegram]: RSI BUY {symbol} ({tf}) · Zhoda {ai_prob:.1f}% ({reason_txt})")
     send_telegram_msg(
-        f"🤖 <b>AI PORADCA: ODPORÚČAM NÁKUP</b>\n"
-        f"<b>Token z Top 20:</b> {symbol} (TF: {tf})\n"
-        f"<b>Aktuálna cena:</b> {price:.4f} USDC\n"
-        f"<b>Pravdepodobnosť úspechu:</b> <b>{ai_prob:.1f}%</b>\n"
-        f"<b>Dôvod AI:</b> {reason_txt}\n"
-        f"<i>Po uzavretí obchodu pošlem vyhodnotenie, či mala AI pravdu.</i>"
+        f"🤖 <b>AI RSI PORADCA: NÁKUPNÝ SIGNÁL</b>\n"
+        f"<b>Token:</b> {symbol} (TF: {tf})\n"
+        f"<b>Cena:</b> {price:.4f} USDC\n"
+        f"<b>AI skóre:</b> <b>{ai_prob:.1f}%</b>\n"
+        f"<b>Analýza:</b> {reason_txt}"
     )
 
 
@@ -482,7 +612,7 @@ def get_ai_memory_summary() -> dict:
     tg_acc = (tg_hits / tg_total * 100.0) if tg_total > 0 else 0.0
 
     return {
-        "mode": "OBSERVE_ONLY" if SETTINGS.get("ai_observe_only", True) else "ACTIVE_FILTER",
+        "mode": "OBSERVE_AND_LEARN",
         "total_learned": total,
         "wins": wins,
         "losses": total - wins,
@@ -597,8 +727,6 @@ def load_persistent_data():
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
-            if "tp_pct" not in saved_settings and "atr_tp_mult" in saved_settings:
-                SETTINGS["tp_pct"] = safe_float(saved_settings.get("atr_tp_mult"), 1.30)
         apply_default_preset_settings(force_overwrite=False)
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
@@ -631,236 +759,9 @@ def load_persistent_data():
         pass
 
 
-def log_event(msg: str, persist: bool = False):
-    now_ts = time.time()
-    ts = get_sk_time_str()
-    line = f"[{ts}] {msg}"
-    cat, sym = _detect_log_category_and_symbol(msg)
-    entry_obj = {
-        "ts": now_ts,
-        "time": ts,
-        "category": cat,
-        "symbol": sym,
-        "message": msg,
-        "line": line,
-    }
-    SYSTEM_LOG_ENTRIES.insert(0, entry_obj)
-    if len(SYSTEM_LOG_ENTRIES) > 500:
-        del SYSTEM_LOG_ENTRIES[500:]
-    SYSTEM_LOG_24H_ENTRIES.insert(0, entry_obj)
-    if len(SYSTEM_LOG_24H_ENTRIES) > 5000:
-        del SYSTEM_LOG_24H_ENTRIES[5000:]
-    _prune_old_logs(now_ts)
-    print(line, flush=True)
-    if persist:
-        save_persistent_data()
-
-
-def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
-    key = f"{symbol}:{reason}"
-    now_ts = time.time()
-    last_ts = LAST_BLOCK_LOG_TS.get(key, 0.0)
-    if now_ts - last_ts >= cooldown_sec:
-        LAST_BLOCK_LOG_TS[key] = now_ts
-        log_event(f"Signal {symbol} [{CURRENT_TIMEFRAME}] pozastaveny: {reason}")
-
-
-def send_telegram_msg(text: str, reply_markup: dict | None = None):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return
-    try:
-        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-        payload = {
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        }
-        if reply_markup:
-            payload["reply_markup"] = json.dumps(reply_markup)
-        data = urllib.parse.urlencode(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method="POST")
-        with urllib.request.urlopen(req, timeout=5):
-            pass
-    except Exception:
-        pass
-
-
-def calc_ema_series(values: list[float], length: int) -> list[float]:
-    if not values:
-        return []
-    length = max(1, int(length))
-    alpha = 2.0 / (length + 1.0)
-    ema = [values[0]]
-    for val in values[1:]:
-        ema.append(val * alpha + ema[-1] * (1.0 - alpha))
-    return ema
-
-
-def calc_t3_fast_series(closes: list[float], length: int = 8, vfactor: float = 0.7) -> list[float]:
-    """Vypocita Tillson T3 Fast seriu cez 6 kaskadovych EMA."""
-    if not closes:
-        return []
-    a = max(0.0, min(1.0, safe_float(vfactor, 0.7)))
-    c1 = -(a ** 3)
-    c2 = 3.0 * (a ** 2) + 3.0 * (a ** 3)
-    c3 = -6.0 * (a ** 2) - 3.0 * a - 3.0 * (a ** 3)
-    c4 = 1.0 + 3.0 * a + (a ** 3) + 3.0 * (a ** 2)
-    alpha = 2.0 / (max(1, int(length)) + 1.0)
-
-    e1, e2, e3, e4, e5, e6 = [], [], [], [], [], []
-    for i, c in enumerate(closes):
-        if i == 0:
-            e1.append(c)
-            e2.append(c)
-            e3.append(c)
-            e4.append(c)
-            e5.append(c)
-            e6.append(c)
-        else:
-            v1 = c * alpha + e1[-1] * (1.0 - alpha)
-            v2 = v1 * alpha + e2[-1] * (1.0 - alpha)
-            v3 = v2 * alpha + e3[-1] * (1.0 - alpha)
-            v4 = v3 * alpha + e4[-1] * (1.0 - alpha)
-            v5 = v4 * alpha + e5[-1] * (1.0 - alpha)
-            v6 = v5 * alpha + e6[-1] * (1.0 - alpha)
-            e1.append(v1)
-            e2.append(v2)
-            e3.append(v3)
-            e4.append(v4)
-            e5.append(v5)
-            e6.append(v6)
-
-    return [c1 * e6[i] + c2 * e5[i] + c3 * e4[i] + c4 * e3[i] for i in range(len(closes))]
-
-
-def evaluate_t3_fast_state(
-    closes: list[float],
-    length: int = 8,
-    vfactor: float = 0.7,
-    live_price: float | None = None,
-) -> tuple[bool, bool, float, float]:
-    """
-    Vrati (t3_is_blue, t3_turned_red, curr_t3_val, t3_slope_pct).
-    """
-    series = list(closes)
-    if live_price is not None and live_price > 0:
-        if series:
-            series[-1] = live_price
-        else:
-            series.append(live_price)
-    if len(series) < 3:
-        val = series[-1] if series else 0.0
-        return True, False, val, 0.0
-
-    t3 = calc_t3_fast_series(series, length=length, vfactor=vfactor)
-    idx = len(t3) - 1
-    curr_t3 = t3[idx]
-    prev_t3 = t3[idx - 1]
-    prev2_t3 = t3[idx - 2]
-
-    t3_is_blue = curr_t3 >= prev_t3
-    was_blue = prev_t3 >= prev2_t3
-    turned_red = was_blue and (curr_t3 < prev_t3)
-    slope_pct = ((curr_t3 - prev_t3) / prev_t3 * 100.0) if prev_t3 > 0 else 0.0
-    return t3_is_blue, turned_red, curr_t3, slope_pct
-
-
-def calc_parabolic_sar_series(
-    highs: list[float],
-    lows: list[float],
-    closes: list[float],
-    start: float = 0.043,
-    inc: float = 0.043,
-    max_af: float = 0.340,
-) -> tuple[list[float], list[bool]]:
-    """Algoritmus Bjorgum Parabolic SAR."""
-    n = len(closes)
-    if n == 0:
-        return [], []
-    if n == 1:
-        return [lows[0]], [closes[0] >= lows[0]]
-
-    af_init = max(0.001, safe_float(start, 0.043))
-    af_step = max(0.001, safe_float(inc, 0.043))
-    af_cap = max(af_init, safe_float(max_af, 0.340))
-
-    is_long = closes[1] >= closes[0]
-    af = af_init
-    sar_list: list[float] = [lows[0] if is_long else highs[0]]
-    ep = highs[0] if is_long else lows[0]
-
-    for i in range(1, n):
-        prev_sar = sar_list[-1]
-        h_i = highs[i]
-        l_i = lows[i]
-
-        if is_long:
-            next_sar = prev_sar + af * (ep - prev_sar)
-            if i >= 1:
-                next_sar = min(next_sar, lows[i - 1])
-            if i >= 2:
-                next_sar = min(next_sar, lows[i - 2])
-
-            if l_i < next_sar:
-                is_long = False
-                next_sar = max(ep, h_i)
-                ep = l_i
-                af = af_init
-            else:
-                if h_i > ep:
-                    ep = h_i
-                    af = min(af_cap, af + af_step)
-        else:
-            next_sar = prev_sar + af * (ep - prev_sar)
-            if i >= 1:
-                next_sar = max(next_sar, highs[i - 1])
-            if i >= 2:
-                next_sar = max(next_sar, highs[i - 2])
-
-            if h_i > next_sar:
-                is_long = True
-                next_sar = min(ep, l_i)
-                ep = h_i
-                af = af_init
-            else:
-                if l_i < ep:
-                    ep = l_i
-                    af = min(af_cap, af + af_step)
-
-        sar_list.append(next_sar)
-
-    bull_flags = [closes[i] >= sar_list[i] for i in range(n)]
-    return sar_list, bull_flags
-
-
-def calc_atr_series(highs: list[float], lows: list[float], closes: list[float], length: int = 14) -> list[float]:
-    n = len(closes)
-    if n == 0:
-        return []
-    length = max(1, int(length))
-    trs: list[float] = []
-    for i in range(n):
-        h_i = highs[i]
-        l_i = lows[i]
-        if i == 0:
-            tr = max(0.0, h_i - l_i)
-        else:
-            prev_c = closes[i - 1]
-            tr = max(h_i - l_i, abs(h_i - prev_c), abs(l_i - prev_c))
-        trs.append(tr)
-
-    atr_vals: list[float] = []
-    for i in range(n):
-        if i < length - 1:
-            win = trs[: i + 1]
-            atr_vals.append(sum(win) / len(win))
-        elif i == length - 1:
-            atr_vals.append(sum(trs[:length]) / length)
-        else:
-            atr_vals.append((atr_vals[-1] * (length - 1) + trs[i]) / length)
-    return atr_vals
-
+# =========================================================
+# OKX VEREJNE & SUKROMNE API
+# =========================================================
 
 def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
     try:
@@ -1062,13 +963,8 @@ async def fetch_order_fill_details(
     fallback_price: float,
     fallback_size: float,
 ) -> tuple[float, float, float]:
-    """
-    Ziska skutocnu priemernu cenu vykonania (avgPx), vyplnene mnozstvo (accFillSz)
-    a poplatok z detailu OKX objednavky, aby PnL presne sedel s burzou.
-    """
     if not ord_id:
         return fallback_price, fallback_size, 0.0
-
     for attempt in range(4):
         await asyncio.sleep(0.25 if attempt == 0 else 0.45)
         q_path = f"/api/v5/trade/order?instId={urllib.parse.quote(inst_id)}&ordId={urllib.parse.quote(ord_id)}"
@@ -1081,7 +977,6 @@ async def fetch_order_fill_details(
             state = str(d.get("state", "")).lower()
             if avg_px > 0 and fill_sz > 0 and state in {"filled", "partially_filled"}:
                 return avg_px, fill_sz, fee_raw
-
     return fallback_price, fallback_size, 0.0
 
 
@@ -1224,13 +1119,215 @@ def record_closed_trade(
         save_persistent_data()
 
 
+# =========================================================
+# VYHODNOCOVANIE RSI STRATEGIE NA REALNYCH SVIECKACH
+# =========================================================
+
+def evaluate_rsi_strategy_sync(
+    symbol: str,
+    bar_tf: str = "30m",
+    exit_only_for_active: bool = False,
+    live_tick_price: float | None = None,
+) -> dict:
+    """
+    Vyhodnoti realne sviecky z OKX, vypocita RSI a skontroluje pretnutie hladin:
+    - BUY: RSI pretnutie spodnej hladiny (napr. 40) zdola nahor
+    - SELL: RSI pretnutie hornej hladiny (napr. 60) zhora nadol
+    """
+    global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
+    coin_key = symbol.split("-")[0].upper()
+    is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
+
+    rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
+    buy_level = max(10.0, min(100.0, safe_float(SETTINGS.get("rsi_buy_level"), 40.0)))
+    sell_level = max(10.0, min(100.0, safe_float(SETTINGS.get("rsi_sell_level"), 60.0)))
+    only_confirmed = bool(SETTINGS.get("only_confirmed", True))
+    exit_on_rsi_sell = bool(SETTINGS.get("exit_on_rsi_sell", True))
+    strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
+
+    try:
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=200")
+        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < max(20, rsi_len + 5):
+            MARKET_SCANNER_CACHE[coin_key] = {
+                "symbol": symbol,
+                "price": 0.0,
+                "rsi_val": 50.0,
+                "oscillator": 50.0,
+                "rsi_state": "CAKA NA DATA",
+                "impulse": "CAKA NA DATA",
+                "ai_score": "--",
+                "ai_prob_num": 0.0,
+                "trade_status": "---",
+                "be_status": "VYPNUTY",
+                "ttp_status": "VYPNUTY",
+                "ts_status": "VYPNUTY",
+                "cycle_state": COIN_CYCLE_STATE.get(coin_key, "READY_BUY"),
+                "status_color": "muted",
+                "exec_signal": "CAKAJ",
+                "signal": "CHYBA DAT",
+                "demo_unsupported": is_demo_cooldown,
+            }
+            return {"buy": False, "sell": False, "sell_reason": "", "rsi_val": 50.0, "block_reason": "", "price": 0.0}
+
+        candles = list(reversed(res["data"]))
+        latest_live_close = safe_float(candles[-1][4], 0.0)
+        if live_tick_price is not None and live_tick_price > 0:
+            latest_live_close = live_tick_price
+
+        # Realne sviecky: ak je only_confirmed=True, berieme len uzavrete sviecky (bez poslednej zivej)
+        use_candles = candles[:-1] if (only_confirmed and len(candles) >= 3) else candles
+        closes = [safe_float(c[4]) for c in use_candles if safe_float(c[4]) > 0]
+        if len(closes) < max(15, rsi_len + 3):
+            return {"buy": False, "sell": False, "sell_reason": "", "rsi_val": 50.0, "block_reason": "", "price": latest_live_close}
+
+        if (not only_confirmed) and live_tick_price is not None and live_tick_price > 0:
+            closes[-1] = live_tick_price
+
+        rsi_series = calc_rsi_series(closes, length=rsi_len)
+        crossed_up_buy, crossed_down_sell, curr_rsi, prev_rsi = detect_rsi_crossovers(
+            rsi_series, buy_level=buy_level, sell_level=sell_level
+        )
+        rsi_slope = curr_rsi - prev_rsi
+        display_price = latest_live_close if latest_live_close > 0 else closes[-1]
+
+        cyc_state = COIN_CYCLE_STATE.get(coin_key, "READY_BUY")
+        in_position = coin_key in ACTIVE_TRADES
+        if in_position:
+            cyc_state = "IN_POSITION"
+            COIN_CYCLE_STATE[coin_key] = "IN_POSITION"
+        elif cyc_state == "IN_POSITION":
+            cyc_state = "AWAITING_NEW_BUY"
+            COIN_CYCLE_STATE[coin_key] = "AWAITING_NEW_BUY"
+
+        if cyc_state == "AWAITING_NEW_BUY" and crossed_up_buy:
+            cyc_state = "READY_BUY"
+            COIN_CYCLE_STATE[coin_key] = "READY_BUY"
+
+        ai_prob, ai_reason = compute_ai_rsi_probability(
+            coin=coin_key,
+            rsi_val=curr_rsi,
+            rsi_slope=rsi_slope,
+            buy_level=buy_level,
+            sell_level=sell_level,
+            crossed_buy=crossed_up_buy,
+        )
+
+        ai_ctx = {
+            "rsi_val": curr_rsi,
+            "rsi_slope": rsi_slope,
+            "buy_level": buy_level,
+            "sell_level": sell_level,
+            "ai_prob": ai_prob,
+            "ai_reason": ai_reason,
+        }
+
+        sell_triggered = bool(exit_on_rsi_sell and crossed_down_sell)
+        sell_reason = f"RSI SELL ({curr_rsi:.1f} preťalo {sell_level:.0f} nadol)" if sell_triggered else ""
+
+        buy_triggered = False
+        block_reason = ""
+
+        if not exit_only_for_active and crossed_up_buy:
+            if in_position:
+                block_reason = "Pozicia uz je otvorena"
+            elif is_demo_cooldown:
+                block_reason = "Demo cooldown po odmietnuti"
+            elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
+                block_reason = "Caka na novy cyklus po predaji"
+            else:
+                blocked_reg, reg_msg = is_auto_buy_blocked_by_regime()
+                if blocked_reg:
+                    block_reason = reg_msg
+                elif not check_btc_health_sync():
+                    block_reason = "BTC filter nepovolil nakup"
+                else:
+                    buy_triggered = True
+
+        if curr_rsi >= sell_level:
+            rsi_state_lbl = f"NAD {sell_level:.0f} (ZONA PREDAJA)"
+        elif curr_rsi > buy_level:
+            rsi_state_lbl = f"MEDZI {buy_level:.0f}-{sell_level:.0f} (DRZ)"
+        else:
+            rsi_state_lbl = f"POD {buy_level:.0f} (CAKA)"
+
+        if in_position:
+            sig_code = "SELL" if sell_triggered else "HOLD"
+            exec_sig = f"RSI SELL (<{sell_level:.0f})" if sell_triggered else f"DRZ (RSI {curr_rsi:.1f})"
+            status_color = "red" if sell_triggered else "cyan"
+        elif buy_triggered:
+            sig_code = "BUY"
+            exec_sig = f"RSI BUY (>{buy_level:.0f})"
+            status_color = "green"
+        elif crossed_up_buy and block_reason:
+            sig_code = "BLOCKED"
+            exec_sig = f"BLOK: {block_reason}"
+            status_color = "yellow"
+        else:
+            sig_code = "WAIT"
+            exec_sig = f"RSI {curr_rsi:.1f} ({buy_level:.0f}/{sell_level:.0f})"
+            status_color = "muted"
+
+        pos_obj = ACTIVE_TRADES.get(coin_key, {})
+        MARKET_SCANNER_CACHE[coin_key] = {
+            "symbol": symbol,
+            "price": round(display_price, 6),
+            "rsi_val": round(curr_rsi, 2),
+            "oscillator": round(curr_rsi, 2),
+            "rsi_state": rsi_state_lbl,
+            "impulse": f"RSI {curr_rsi:.1f} · {rsi_state_lbl}",
+            "ai_score": f"{ai_prob:.0f}% (AI)",
+            "ai_prob_num": ai_prob,
+            "ai_reason": ai_reason,
+            "ai_ctx": ai_ctx,
+            "trade_status": "OTVORENA" if in_position else "---",
+            "be_status": "AKTIVNY" if pos_obj.get("be_active") else ("ZAPNUTY" if SETTINGS.get("use_breakeven") else "VYPNUTY"),
+            "ttp_status": "AKTIVNY" if pos_obj.get("ttp_active") else ("ZAPNUTY" if SETTINGS.get("use_ttp") else "VYPNUTY"),
+            "ts_status": f"SL -{safe_float(SETTINGS.get('fixed_sl_pct'), 1.6):.1f}%" if SETTINGS.get("use_fixed_sl") else f"SELL <{sell_level:.0f}",
+            "cycle_state": cyc_state,
+            "status_color": status_color,
+            "exec_signal": exec_sig,
+            "signal": sig_code,
+            "demo_unsupported": is_demo_cooldown,
+        }
+
+        return {
+            "buy": buy_triggered,
+            "sell": sell_triggered,
+            "sell_reason": sell_reason,
+            "rsi_val": curr_rsi,
+            "price": display_price,
+            "block_reason": block_reason,
+            "ai_prob": ai_prob,
+            "ai_reason": ai_reason,
+            "ai_ctx": ai_ctx,
+        }
+    except Exception as e:
+        log_event(f"Vynimka pri RSI vyhodnocovani {symbol}: {e}")
+        return {"buy": False, "sell": False, "sell_reason": "", "rsi_val": 50.0, "block_reason": "", "price": 0.0}
+
+
+async def evaluate_rsi_strategy(
+    symbol: str,
+    bar_tf: str = "30m",
+    exit_only_for_active: bool = False,
+    live_tick_price: float | None = None,
+) -> dict:
+    return await asyncio.to_thread(
+        evaluate_rsi_strategy_sync,
+        symbol,
+        bar_tf,
+        exit_only_for_active,
+        live_tick_price,
+    )
+
+
 def update_shadow_trades_from_scanner():
-    """Imaginarny SAR simulator krmiaci stredovu kartu a AI pamat."""
+    """Imaginarny RSI simulator trenujuci AI pamat na zaklade rovnakych pravidiel."""
     if not SETTINGS.get("shadow_sim_enabled", True):
         return
     state_changed = False
     now_ts = time.time()
-    anti_whipsaw_sec = safe_float(SETTINGS.get("anti_whipsaw_sec"), 600.0)
+    anti_whipsaw_sec = safe_float(SETTINGS.get("anti_whipsaw_sec"), 300.0)
     fee_buffer_pct = (safe_float(SETTINGS.get("taker_fee_pct"), 0.05) * 2.2) if SETTINGS.get("simulate_fees", True) else 0.02
 
     for coin_key, sc in list(MARKET_SCANNER_CACHE.items()):
@@ -1251,39 +1348,41 @@ def update_shadow_trades_from_scanner():
             net_u = gross_u - fee_u
             net_pct = (net_u / inv * 100.0) if inv > 0 else 0.0
 
-            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.30)
-            ttp_trail = safe_float(SETTINGS.get("ttp_trail_pct"), 0.35)
-            fixed_sl = safe_float(SETTINGS.get("fixed_sl_pct"), 1.50)
-            be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.50)
+            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.50)
+            ttp_trail = safe_float(SETTINGS.get("ttp_trail_pct"), 0.40)
+            fixed_sl = safe_float(SETTINGS.get("fixed_sl_pct"), 1.60)
+            be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.60)
             use_be = bool(SETTINGS.get("use_breakeven", True))
+            use_ttp = bool(SETTINGS.get("use_ttp", True))
+            use_sl = bool(SETTINGS.get("use_fixed_sl", True))
 
-            if (((hi_p - ent_p) / ent_p * 100.0) if ent_p > 0 else 0.0) >= tp_pct_val:
+            if use_ttp and (((hi_p - ent_p) / ent_p * 100.0) if ent_p > 0 else 0.0) >= tp_pct_val:
                 st["ttp_active"] = True
             if use_be and (((hi_p - ent_p) / ent_p * 100.0) if ent_p > 0 else 0.0) >= be_trig:
                 st["be_active"] = True
 
             age_sec = now_ts - safe_float(st.get("opened_ts"), 0.0)
-            can_sar_exit = age_sec >= anti_whipsaw_sec
+            can_rsi_exit = age_sec >= anti_whipsaw_sec
             be_floor_p = ent_p * (1.0 + (fee_buffer_pct / 100.0))
 
             exit_reason = None
-            if st.get("ttp_active", False):
+            if use_ttp and st.get("ttp_active", False):
                 ttp_stop = max(hi_p * (1.0 - ttp_trail / 100.0), be_floor_p)
                 if cur_p <= ttp_stop:
                     exit_reason = f"Shadow TTP (-{ttp_trail:.2f}%)"
             if exit_reason is None and use_be and st.get("be_active", False) and cur_p <= be_floor_p:
-                exit_reason = "Shadow Break-Even (na nule + poplatky)"
-            if exit_reason is None and gross_pct <= -fixed_sl:
-                exit_reason = f"Shadow Havarijny SL (-{fixed_sl:.2f}%)"
-            if exit_reason is None and can_sar_exit and str(sc.get("signal", "")) == "SELL":
-                exit_reason = "Shadow Exit (Potvrdena cervena SAR bodka)"
+                exit_reason = "Shadow Break-Even"
+            if exit_reason is None and use_sl and gross_pct <= -fixed_sl:
+                exit_reason = f"Shadow Fixny SL (-{fixed_sl:.2f}%)"
+            if exit_reason is None and can_rsi_exit and bool(SETTINGS.get("exit_on_rsi_sell", True)) and str(sc.get("signal", "")) == "SELL":
+                exit_reason = f"Shadow RSI SELL (<{safe_float(SETTINGS.get('rsi_sell_level'), 60.0):.0f})"
 
             if exit_reason:
                 SHADOW_CLOSED_TRADES.insert(0, {
                     "time": get_sk_time_str(),
                     "symbol": sym,
                     "tf": CURRENT_TIMEFRAME,
-                    "mode": str(SETTINGS.get("exit_mode", "SAR_RED_DOT")),
+                    "mode": "RSI_LEVELS",
                     "entry_price": round(ent_p, 6),
                     "exit_price": round(cur_p, 6),
                     "pnl_pct": round(net_pct, 2),
@@ -1304,7 +1403,6 @@ def update_shadow_trades_from_scanner():
                     entry_context=st.get("ai_ctx", {}),
                     source_type="SHADOW",
                 )
-
                 del SHADOW_OPEN_TRADES[coin_key]
                 state_changed = True
         else:
@@ -1312,7 +1410,7 @@ def update_shadow_trades_from_scanner():
                 SHADOW_OPEN_TRADES[coin_key] = {
                     "symbol": sym,
                     "tf": CURRENT_TIMEFRAME,
-                    "mode": str(SETTINGS.get("exit_mode", "SAR_RED_DOT")),
+                    "mode": "RSI_LEVELS",
                     "entry_price": cur_p,
                     "current_price": cur_p,
                     "highest_price": cur_p,
@@ -1330,6 +1428,11 @@ def update_shadow_trades_from_scanner():
 
 def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
     global TOP_GAINER_SCANNER_CACHE, TOP_GAINER_PICK, LAST_TOP_GAINER_SCAN_STR
+    rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
+    buy_level = safe_float(SETTINGS.get("rsi_buy_level"), 40.0)
+    sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
+    only_confirmed = bool(SETTINGS.get("only_confirmed", True))
+
     try:
         t_res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
         if t_res.get("code") != "0" or not t_res.get("data"):
@@ -1356,116 +1459,48 @@ def scan_top_gainers_ai_sync(bar_tf: str = "30m") -> dict:
         best_pick: dict | None = None
         best_score = -1.0
 
-        sar_start = safe_float(SETTINGS.get("sar_start"), 0.043)
-        sar_inc = safe_float(SETTINGS.get("sar_inc"), 0.043)
-        sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
-        atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
-        strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
-        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
-        t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
-        early_enabled = bool(SETTINGS.get("early_entry_enabled", False))
-        early_dist = safe_float(SETTINGS.get("early_entry_dist_pct"), 0.15)
-        only_confirmed = bool(SETTINGS.get("only_confirmed", True))
-
         for chg_pct, vol_24h, last_p, inst in top_candidates:
             coin_k = inst.split("-")[0].upper()
             c_res = okx_public_request_sync(f"/api/v5/market/candles?instId={inst}&bar={bar_tf}&limit=200")
-            sar_val = 0.0
-            atr_val = 0.0
-            sar_state_lbl = "SAR NEUTRAL"
+            curr_rsi = 50.0
             status_color = "muted"
             exec_sig = "CAKAJ"
-            ai_score = 40.0
-            risk_note = "SAR + T3 Fast skener"
+            ai_score = 45.0
+            risk_note = "RSI hladiny skener"
             can_buy_candidate = False
 
-            if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= 10:
+            if c_res.get("code") == "0" and c_res.get("data") and len(c_res["data"]) >= rsi_len + 5:
                 candles = list(reversed(c_res["data"]))
                 use_candles = candles[:-1] if (only_confirmed and len(candles) >= 3) else candles
-                h_s = [safe_float(c[2]) for c in use_candles]
-                l_s = [safe_float(c[3]) for c in use_candles]
-                c_s = [safe_float(c[4]) for c in use_candles]
-                if not only_confirmed:
-                    c_s[-1] = last_p
-                    h_s[-1] = max(h_s[-1], last_p)
-                    l_s[-1] = min(l_s[-1], last_p)
-
-                sar_series, bull_series = calc_parabolic_sar_series(h_s, l_s, c_s, sar_start, sar_inc, sar_max)
-                atr_series = calc_atr_series(h_s, l_s, c_s, atr_len)
-                idx = len(c_s) - 1
-                sar_val = sar_series[idx]
-                atr_val = atr_series[idx] if atr_series else 0.0
-                is_bull = bull_series[idx]
-                prev_bull = bull_series[idx - 1] if idx >= 1 else is_bull
-                turn_bull = is_bull and (not prev_bull)
-                turn_bear = (not is_bull) and prev_bull
-
-                t3_is_blue, _, _, t3_slope = evaluate_t3_fast_state(
-                    c_s,
-                    length=t3_len,
-                    vfactor=t3_vf,
-                    live_price=None if only_confirmed else last_p,
+                closes = [safe_float(c[4]) for c in use_candles if safe_float(c[4]) > 0]
+                if not only_confirmed and closes:
+                    closes[-1] = last_p
+                rsi_s = calc_rsi_series(closes, length=rsi_len)
+                crossed_up, crossed_dn, curr_rsi, prev_rsi = detect_rsi_crossovers(rsi_s, buy_level, sell_level)
+                ai_score, risk_note = compute_ai_rsi_probability(
+                    coin_k, curr_rsi, curr_rsi - prev_rsi, buy_level, sell_level, crossed_up
                 )
-                dist_to_sar_pct = ((sar_val - last_p) / last_p * 100.0) if (not is_bull and last_p > 0) else 99.0
-                early_buy = early_enabled and (not is_bull) and t3_is_blue and (0.0 < dist_to_sar_pct <= early_dist)
-
-                cyc_state = COIN_CYCLE_STATE.get(coin_k, "READY_BUY")
-                if coin_k in ACTIVE_TRADES:
-                    cyc_state = "IN_POSITION"
-                elif cyc_state == "IN_POSITION":
-                    cyc_state = "AWAITING_NEW_BUY"
-                    COIN_CYCLE_STATE[coin_k] = "AWAITING_NEW_BUY"
-
-                if cyc_state == "AWAITING_NEW_BUY" and (turn_bull or early_buy):
-                    cyc_state = "READY_BUY"
-                    COIN_CYCLE_STATE[coin_k] = "READY_BUY"
-
-                sar_state_lbl = "MODRY SAR" if is_bull else "CERVENY SAR"
-                atr_pct = (atr_val / last_p * 100.0) if last_p > 0 else 0.5
-                ai_score, ai_note = compute_ai_trade_probability(
-                    coin_k,
-                    ((last_p - sar_val) / last_p * 100.0) if last_p > 0 else 0.0,
-                    t3_slope,
-                    early_buy,
-                    atr_pct,
-                )
-
-                if cyc_state == "IN_POSITION":
-                    if turn_bear:
-                        status_color = "red"
-                        exec_sig = "SELL (CERVENA SAR)"
-                        risk_note = "Signal na predaj otvorenej pozicie"
-                    else:
-                        status_color = "cyan"
-                        exec_sig = "DRZ (CAKA NA CERVENU SAR)"
-                        risk_note = "Pozicia otvorena"
-                elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
-                    status_color = "yellow"
-                    exec_sig = "CAKA NA NOVY SAR BUY"
-                    risk_note = "Po predaji caka na dalsi obrat"
-                elif not t3_is_blue:
-                    status_color = "red"
-                    exec_sig = "BLOK T3 CERVENA"
-                    risk_note = "Zakaz nakupu (T3 Fast je cervena)"
-                elif turn_bull or early_buy:
+                if crossed_up and coin_k not in ACTIVE_TRADES:
                     status_color = "green"
-                    exec_sig = "BUY (SKORSI SAR)" if early_buy else "BUY (MODRY SAR)"
-                    risk_note = ai_note
+                    exec_sig = f"RSI BUY (>{buy_level:.0f})"
                     can_buy_candidate = True
+                elif crossed_dn and coin_k in ACTIVE_TRADES:
+                    status_color = "red"
+                    exec_sig = f"RSI SELL (<{sell_level:.0f})"
+                elif coin_k in ACTIVE_TRADES:
+                    status_color = "cyan"
+                    exec_sig = f"DRZ (RSI {curr_rsi:.1f})"
                 else:
                     status_color = "muted"
-                    exec_sig = sar_state_lbl
-                    risk_note = ai_note
+                    exec_sig = f"RSI {curr_rsi:.1f}"
 
             entry = {
                 "symbol": inst,
                 "coin": coin_k,
                 "gain_24h_pct": round(chg_pct, 2),
                 "vol_24h_m": round(vol_24h / 1e6, 2),
-                "price": round(last_p, 5),
-                "sar_val": round(sar_val, 5),
-                "atr_val": round(atr_val, 5),
-                "sar_state": sar_state_lbl,
+                "price": round(last_p, 6),
+                "rsi_val": round(curr_rsi, 2),
                 "ai_score": ai_score,
                 "status_color": status_color,
                 "exec_signal": exec_sig,
@@ -1565,10 +1600,6 @@ def check_btc_health_sync() -> bool:
         return True
 
 
-async def check_btc_health() -> bool:
-    return await asyncio.to_thread(check_btc_health_sync)
-
-
 def update_top_liquid_symbols_sync():
     global TOP_LIQUID_SYMBOLS
     try:
@@ -1617,425 +1648,117 @@ async def update_top_liquid_symbols():
     await asyncio.to_thread(update_top_liquid_symbols_sync)
 
 
-def evaluate_sar_long_strategy_sync(
-    symbol: str,
-    bar_tf: str = "30m",
-    exit_only_for_active: bool = False,
-    live_tick_price: float | None = None,
-) -> dict:
-    """
-    Vyhodnoti strategiu:
-    - Pri only_confirmed=True sa SAR a T3 pocitaju z uzavretych sviecok (ziadne prebliknutia knotov),
-      zatial co live_tick_price sa pouziva pre zobrazenie ceny a okamzite BE / TTP / SL.
-    - Prisny cyklus BUY -> SELL -> BUY.
-    """
-    global MARKET_SCANNER_CACHE, COIN_CYCLE_STATE
-    coin_key = symbol.split("-")[0].upper()
-    is_demo_cooldown = time.time() < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0)
+# =========================================================
+# EXEKUCIA NAKUPU, OCHRANA KAPITALU A PREDAJ (OKX DEMO)
+# =========================================================
 
-    try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=200")
-        if res.get("code") != "0" or not res.get("data") or len(res["data"]) < 10:
-            MARKET_SCANNER_CACHE[coin_key] = {
-                "symbol": symbol,
-                "price": 0.0,
-                "sar_val": 0.0,
-                "atr_val": 0.0,
-                "oscillator": 0.0,
-                "sar_state": "--",
-                "impulse": "CAKA",
-                "ai_score": "--",
-                "ai_prob_num": 0.0,
-                "trade_status": "---",
-                "be_status": "VYPNUTY",
-                "ttp_status": "VYPNUTY",
-                "ts_status": "VYPNUTY",
-                "cycle_state": COIN_CYCLE_STATE.get(coin_key, "READY_BUY"),
-                "status_color": "muted",
-                "exec_signal": "DEMO BLOK (SAR SKENER)" if is_demo_cooldown else "CAKAJ",
-                "signal": "CHYBA DAT",
-                "demo_unsupported": is_demo_cooldown,
-            }
-            return {"buy": False, "sell": False, "sell_reason": "", "sar_val": 0.0, "atr_val": 0.0, "block_reason": ""}
-
-        candles = list(reversed(res["data"]))
-        only_confirmed = bool(SETTINGS.get("only_confirmed", True))
-        latest_live_close = safe_float(candles[-1][4], 0.0)
-        if live_tick_price is not None and live_tick_price > 0:
-            latest_live_close = live_tick_price
-
-        use_candles = candles[:-1] if (only_confirmed and len(candles) >= 3) else candles
-
-        highs = [safe_float(c[2]) for c in use_candles]
-        lows = [safe_float(c[3]) for c in use_candles]
-        closes = [safe_float(c[4]) for c in use_candles]
-
-        if (not only_confirmed) and live_tick_price is not None and live_tick_price > 0 and len(closes) >= 1:
-            closes[-1] = live_tick_price
-            highs[-1] = max(highs[-1], live_tick_price)
-            lows[-1] = min(lows[-1], live_tick_price)
-
-        sar_start = safe_float(SETTINGS.get("sar_start"), 0.043)
-        sar_inc = safe_float(SETTINGS.get("sar_inc"), 0.043)
-        sar_max = safe_float(SETTINGS.get("sar_max"), 0.340)
-        atr_len = max(1, int(SETTINGS.get("atr_len", 14)))
-        exit_mode = str(SETTINGS.get("exit_mode", "SAR_RED_DOT")).upper()
-        t3_len = max(1, int(SETTINGS.get("t3_len", 8)))
-        t3_vf = safe_float(SETTINGS.get("t3_vfactor"), 0.7)
-        early_enabled = bool(SETTINGS.get("early_entry_enabled", False))
-        early_dist_pct = safe_float(SETTINGS.get("early_entry_dist_pct"), 0.15)
-
-        sar_series, bull_series = calc_parabolic_sar_series(highs, lows, closes, sar_start, sar_inc, sar_max)
-        atr_series = calc_atr_series(highs, lows, closes, atr_len)
-
-        idx = len(closes) - 1
-        bar_close_price = closes[idx]
-        display_price = latest_live_close if latest_live_close > 0 else bar_close_price
-        curr_sar = sar_series[idx]
-        curr_atr = atr_series[idx] if atr_series else 0.0
-
-        sar_is_bull = bull_series[idx]
-        prev_sar_is_bull = bull_series[idx - 1] if idx >= 1 else sar_is_bull
-
-        sar_turn_bull = sar_is_bull and (not prev_sar_is_bull)
-
-        t3_is_blue, t3_turned_red, curr_t3_val, t3_slope_pct = evaluate_t3_fast_state(
-            closes,
-            length=t3_len,
-            vfactor=t3_vf,
-            live_price=None if only_confirmed else display_price,
-        )
-
-        dist_under_sar_pct = ((curr_sar - display_price) / display_price * 100.0) if (not sar_is_bull and display_price > 0) else 99.0
-        early_sar_buy = early_enabled and (not sar_is_bull) and t3_is_blue and (0.0 < dist_under_sar_pct <= early_dist_pct)
-
-        if exit_mode == "T3_FAST":
-            exit_signal_active = t3_turned_red
-            sell_reason = f"T3 Fast cervena ({symbol} @ {curr_t3_val:.4f})" if exit_signal_active else ""
-        else:
-            exit_signal_active = (not sar_is_bull)
-            mode_tag = "potvrdena sviecka" if only_confirmed else "ziva sviecka"
-            sell_reason = f"SAR cervena bodka ({mode_tag}, {symbol} @ {display_price:.4f})" if exit_signal_active else ""
-
-        is_in_trade = coin_key in ACTIVE_TRADES
-        strict_cycle = bool(SETTINGS.get("strict_buy_sell_cycle", True))
-        cyc_state = COIN_CYCLE_STATE.get(coin_key, "READY_BUY")
-
-        if is_in_trade:
-            cyc_state = "IN_POSITION"
-            COIN_CYCLE_STATE[coin_key] = "IN_POSITION"
-        elif cyc_state == "IN_POSITION":
-            cyc_state = "AWAITING_NEW_BUY"
-            COIN_CYCLE_STATE[coin_key] = "AWAITING_NEW_BUY"
-
-        if cyc_state == "AWAITING_NEW_BUY" and (sar_turn_bull or early_sar_buy):
-            cyc_state = "READY_BUY"
-            COIN_CYCLE_STATE[coin_key] = "READY_BUY"
-
-        final_buy = False
-        block_reason = ""
-        is_early_used = False
-
-        if not is_in_trade:
-            if strict_cycle and cyc_state == "AWAITING_NEW_BUY":
-                block_reason = "Caka na novy obrat SAR po predaji (BUY->SELL->BUY)"
-            elif not t3_is_blue:
-                if sar_turn_bull or early_sar_buy:
-                    block_reason = "Zakaz nakupu: T3 Fast ciara je cervena"
-            elif sar_turn_bull or early_sar_buy:
-                final_buy = True
-                is_early_used = early_sar_buy and (not sar_turn_bull)
-
-        sar_state_lbl = "MODRY SAR" if sar_is_bull else "CERVENY SAR"
-        t3_state_lbl = "T3 MODRA" if t3_is_blue else "T3 CERVENA"
-        sar_dist_pct = ((display_price - curr_sar) / display_price * 100.0) if display_price > 0 else 0.0
-        atr_pct = (curr_atr / display_price * 100.0) if display_price > 0 else 0.5
-
-        ai_prob, ai_reason = compute_ai_trade_probability(
-            coin=coin_key,
-            sar_dist_pct=sar_dist_pct,
-            t3_slope_pct=t3_slope_pct,
-            is_early_entry=is_early_used,
-            atr_pct=atr_pct,
-        )
-
-        ai_ctx = {
-            "sar_dist_pct": sar_dist_pct,
-            "t3_slope_pct": t3_slope_pct,
-            "is_early_entry": is_early_used,
-            "atr_pct": atr_pct,
-            "ai_prob": ai_prob,
-            "ai_reason": ai_reason,
-        }
-
-        use_be = bool(SETTINGS.get("use_breakeven", True))
-        use_ttp = bool(SETTINGS.get("use_ttp", True))
-        ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.35)
-        tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.30)
-        use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
-        fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.50)
-        use_trailing = bool(SETTINGS.get("use_trailing", False))
-        trail_pct = safe_float(SETTINGS.get("trail_pct"), 1.50)
-
-        if is_in_trade:
-            t_ref = ACTIVE_TRADES[coin_key]
-            trade_status_txt = f"{safe_float(t_ref.get('entry_price')):.4f}"
-            be_status_txt = f"{safe_float(t_ref.get('entry_price')):.4f}" if (use_be and t_ref.get("be_active", False)) else ("CAKA" if use_be else "VYPNUTY")
-            ttp_stop_live = t_ref.get("ttp_stop_price")
-            ttp_status_txt = f"{safe_float(ttp_stop_live):.4f}" if (use_ttp and t_ref.get("ttp_active", False) and ttp_stop_live) else (f"@{tp_pct_val}%" if use_ttp else "VYPNUTY")
-            if bool(t_ref.get("use_fixed_sl", False)) and safe_float(t_ref.get("fixed_sl_price"), 0.0) > 0:
-                ts_status_txt = f"SL {safe_float(t_ref.get('fixed_sl_price')):.4f}"
-            elif use_trailing and safe_float(t_ref.get("trail_stop_price"), 0.0) > 0:
-                ts_status_txt = f"TS {safe_float(t_ref.get('trail_stop_price')):.4f}"
-            else:
-                ts_status_txt = f"SAR {curr_sar:.4f}"
-        else:
-            trade_status_txt = "---"
-            be_status_txt = f"+{safe_float(SETTINGS.get('be_trigger_pct'), 0.50):.2f}%" if use_be else "VYPNUTY"
-            ttp_status_txt = f"+{tp_pct_val}% / -{ttp_trail_pct}%" if use_ttp else "VYPNUTY"
-            ts_status_txt = f"SL -{fixed_sl_pct}%" if use_fixed_sl else (f"TS -{trail_pct}%" if use_trailing else f"SAR {curr_sar:.4f}")
-
-        if is_in_trade:
-            if exit_signal_active:
-                exec_sig = "SELL (CERVENA SAR)"
-                status_color = "red"
-                sig_code = "SELL"
-            else:
-                exec_sig = "DRZ (CAKA NA CERVENU SAR)"
-                status_color = "cyan"
-                sig_code = "HOLD"
-        elif final_buy:
-            buy_lbl = "BUY (SKORSI SAR + T3)" if is_early_used else "BUY (MODRY SAR + T3)"
-            exec_sig = f"{buy_lbl} · DEMO BLOK" if is_demo_cooldown else buy_lbl
-            status_color = "green"
-            sig_code = "BUY"
-        elif not t3_is_blue:
-            exec_sig = f"{sar_state_lbl} · T3 CERVENA (STOP)"
-            status_color = "red"
-            sig_code = "T3_RED_BLOCK"
-        elif strict_cycle and cyc_state == "AWAITING_NEW_BUY":
-            exec_sig = "PO PREDAJI · CAKA NA NOVY BUY"
-            status_color = "yellow"
-            sig_code = "WAIT_SELL_CYCLE"
-        else:
-            exec_sig = f"{sar_state_lbl} · {t3_state_lbl}"
-            status_color = "muted"
-            sig_code = "WAIT"
-
-        MARKET_SCANNER_CACHE[coin_key] = {
-            "symbol": symbol,
-            "price": round(display_price, 5),
-            "sar_val": round(curr_sar, 5),
-            "t3_val": round(curr_t3_val, 5),
-            "atr_val": round(curr_atr, 5),
-            "oscillator": round(sar_dist_pct, 2),
-            "sar_state": f"{sar_state_lbl} | {t3_state_lbl}",
-            "impulse": f"{sar_state_lbl} | {t3_state_lbl}",
-            "ai_score": f"{ai_prob:.0f}% (AI)",
-            "ai_prob_num": ai_prob,
-            "ai_reason": ai_reason,
-            "ai_ctx": ai_ctx,
-            "trade_status": trade_status_txt,
-            "be_status": be_status_txt,
-            "ttp_status": ttp_status_txt,
-            "ts_status": ts_status_txt,
-            "cycle_state": cyc_state,
-            "status_color": status_color,
-            "exec_signal": exec_sig,
-            "signal": sig_code,
-            "demo_unsupported": is_demo_cooldown,
-        }
-
-        return {
-            "buy": False if exit_only_for_active else final_buy,
-            "sell": exit_signal_active,
-            "sell_reason": sell_reason,
-            "sar_val": curr_sar,
-            "t3_val": curr_t3_val,
-            "atr_val": curr_atr,
-            "block_reason": block_reason,
-            "ai_prob": ai_prob,
-            "ai_reason": ai_reason,
-            "ai_ctx": ai_ctx,
-            "is_early": is_early_used,
-        }
-    except Exception as e:
-        log_event(f"Vynimka pri SAR vyhodnocovani {symbol}: {e}")
-        return {"buy": False, "sell": False, "sell_reason": "", "sar_val": 0.0, "atr_val": 0.0, "block_reason": ""}
-
-
-async def evaluate_sar_long_strategy(
-    symbol: str,
-    bar_tf: str = "30m",
-    exit_only_for_active: bool = False,
-    live_tick_price: float | None = None,
-) -> dict:
-    return await asyncio.to_thread(
-        evaluate_sar_long_strategy_sync,
-        symbol,
-        bar_tf,
-        exit_only_for_active,
-        live_tick_price,
-    )
+async def compute_order_budget_usdc(available_bal: float) -> float:
+    max_cap = max(10.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
+    max_par = max(1, int(SETTINGS.get("max_parallel", 4)))
+    if compoundingEnabled := bool(SETTINGS.get("compounding_enabled", False)):
+        stats = calculate_stats()
+        effective_cap = max(10.0, max_cap + safe_float(stats.get("total_pnl"), 0.0))
+    else:
+        effective_cap = max_cap
+    usable = min(available_bal * 0.95, effective_cap)
+    return round(max(0.0, usable / max_par), 2)
 
 
 async def execute_autonomous_buy(
     okx_symbol: str,
-    atr_val: float = 0.0,
-    source_tag: str = "SAR_AUTO",
+    source_tag: str = "RSI_BUY",
     ai_ctx: dict | None = None,
-):
-    global ACTIVE_TRADES, LAST_TRADE_TIME, COIN_CYCLE_STATE
+    force_manual: bool = False,
+) -> tuple[bool, str]:
+    global LAST_TRADE_TIME, COIN_CYCLE_STATE
+    coin_key = okx_symbol.split("-")[0].upper()
     async with trade_lock:
-        if okx_symbol in EXCLUDED_SYMBOLS:
-            return
-        coin_name = okx_symbol.split("-")[0].upper()
+        if not force_manual and not IS_BOT_ACTIVE:
+            return False, "Bot je pozastaveny"
+        if coin_key in ACTIVE_TRADES:
+            return False, f"Pozicia pre {coin_key} uz existuje"
+        max_par = max(1, int(SETTINGS.get("max_parallel", 4)))
+        if len(ACTIVE_TRADES) >= max_par:
+            return False, f"Dosiahnuty limit {max_par} paralelnych pozicii"
+
         now_ts = time.time()
-        max_allowed = int(SETTINGS.get("max_parallel", 1))
+        cd_sec = max(0.0, safe_float(SETTINGS.get("reentry_cooldown_sec"), 60.0))
+        if not force_manual and (now_ts - LAST_TRADE_TIME.get(coin_key, 0.0)) < cd_sec:
+            return False, "Aktivny cooldown medzi obchodmi"
 
-        if coin_name in ACTIVE_TRADES or COIN_CYCLE_STATE.get(coin_name) == "IN_POSITION":
-            return
-        if len(ACTIVE_TRADES) >= max_allowed:
-            return
-        if bool(SETTINGS.get("strict_buy_sell_cycle", True)) and COIN_CYCLE_STATE.get(coin_name) == "AWAITING_NEW_BUY":
-            return
+        t_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
+        px = 0.0
+        if t_res.get("code") == "0" and t_res.get("data"):
+            px = safe_float(t_res["data"][0].get("last"), 0.0)
+        if px <= 0:
+            px = safe_float(MARKET_SCANNER_CACHE.get(coin_key, {}).get("price"), 0.0)
+        if px <= 0:
+            return False, "Nepodarilo sa nacitat aktualnu cenu"
 
-        LAST_TRADE_TIME[coin_name] = now_ts
-        stable_ccy = "USDC"
+        bal = await fetch_account_capital(ACTIVE_BALANCE_CCY, force_refresh=True)
+        alloc_usdc = await compute_order_budget_usdc(bal)
+        if alloc_usdc < 5.0:
+            return False, f"Nedostatocny zostatok ({bal:.2f} {ACTIVE_BALANCE_CCY}, alokacia {alloc_usdc:.2f})"
 
-        free_capital = await fetch_account_capital(stable_ccy)
-        budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-        allocated_capital_base = free_capital / max(1, max_allowed)
-
-        if SETTINGS.get("compounding_enabled", False):
-            safe_budget = min(allocated_capital_base * 0.98, allocated_capital_base)
-        else:
-            safe_budget = min(allocated_capital_base * 0.98, budget_cap)
-
-        if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
-            return
-
-        ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
-        if ticker_res.get("code") != "0" or not ticker_res.get("data"):
-            log_event(f"Nepodarilo sa ziskat cenu pre {okx_symbol}")
-            return
-
-        live_ref_price = safe_float(ticker_res["data"][0]["last"])
-        if live_ref_price <= 0:
-            return
-
-        raw_amount = safe_budget / live_ref_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-        if not formatted_sz:
-            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
-            return
+        raw_sz = alloc_usdc / px
+        sz_str = format_amount(raw_sz, lot_sz, min_sz)
+        if not sz_str:
+            return False, f"Mnozstvo {raw_sz:.6f} je pod minimom {min_sz} pre {okx_symbol}"
 
-        order_body = json.dumps({
-            "instId": okx_symbol, "tdMode": "cash", "side": "buy",
-            "ordType": "market", "sz": formatted_sz
+        order_payload = json.dumps({
+            "instId": okx_symbol,
+            "tdMode": "cash",
+            "side": "buy",
+            "ordType": "market",
+            "sz": sz_str,
         })
-        order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0":
-            err_msg = order_res.get("msg", "Neznama chyba OKX")
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty v Demo rezime ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
-            return
+        res = await okx_request("POST", "/api/v5/trade/order", order_payload)
+        if res.get("code") != "0" or not res.get("data"):
+            err_msg = str(res.get("msg", "Neznama chyba nakupu"))
+            if "51008" in err_msg or "not supported" in err_msg.lower():
+                DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+            log_event(f"NAKUP ZLYHAL {okx_symbol}: {err_msg}")
+            return False, err_msg
 
-        ord_id = ""
-        if order_res.get("data") and isinstance(order_res["data"], list):
-            ord_id = str(order_res["data"][0].get("ordId", "")).strip()
+        ord_id = str(res["data"][0].get("ordId", ""))
+        fill_px, fill_sz, okx_fee = await fetch_order_fill_details(okx_symbol, ord_id, px, float(sz_str))
+        inv_usdc = round(fill_px * fill_sz, 2)
 
-        # Nacitanie skutocnej ceny plnenia (avgPx) a poplatku priamo z OKX objednavky
-        real_fill_price, real_fill_sz, real_entry_fee = await fetch_order_fill_details(
-            okx_symbol,
-            ord_id,
-            live_ref_price,
-            float(formatted_sz),
-        )
-        slippage_pct = ((real_fill_price - live_ref_price) / live_ref_price * 100.0) if live_ref_price > 0 else 0.0
-
-        coin_amount = real_fill_sz
-        actual_spent_usdc = coin_amount * real_fill_price
-        entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
-        if real_entry_fee > 0:
-            entry_fee_est = round(real_entry_fee, 4)
-            total_fee_est = round(real_entry_fee * 2.0, 4)
-
-        init_net_usdc = -total_fee_est
-        init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
-
-        use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
-        fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.50)
-        fixed_sl_price = (real_fill_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
-
-        use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
-        use_ttp = bool(SETTINGS.get("use_ttp", True))
-        ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.35)
-        atr_sl_mult = safe_float(SETTINGS.get("atr_sl_mult"), 1.5)
-        tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.30)
-        be_trig_val = safe_float(SETTINGS.get("be_trigger_pct"), 0.50)
-        atr_sl_price = (real_fill_price - atr_val * atr_sl_mult) if (use_atr_risk and atr_val > 0) else None
-        tp_price = (real_fill_price * (1.0 + (tp_pct_val / 100.0))) if (tp_pct_val > 0) else None
-
-        ctx = ai_ctx or {}
-        ai_prob = safe_float(ctx.get("ai_prob"), 55.0)
-
-        ACTIVE_TRADES[coin_name] = {
-            "entry_price": real_fill_price,
-            "live_ref_price": live_ref_price,
-            "entry_slippage_pct": round(slippage_pct, 3),
-            "current_price": real_fill_price,
-            "highest_price": real_fill_price,
-            "use_fixed_sl": use_fixed_sl,
-            "fixed_sl_price": fixed_sl_price,
-            "fixed_sl_pct": fixed_sl_pct,
-            "atr_sl_price": atr_sl_price,
-            "tp_pct": tp_pct_val,
-            "tp_price": tp_price,
-            "ttp_enabled": use_ttp,
-            "ttp_trail_pct": ttp_trail_pct,
-            "ttp_active": False,
-            "ttp_stop_price": None,
-            "be_active": False,
-            "trail_stop_price": None,
-            "amount": coin_amount,
-            "lot_sz": lot_sz,
-            "min_sz": min_sz,
-            "bought_at": get_sk_time_str(),
-            "opened_ts": now_ts,
+        ACTIVE_TRADES[coin_key] = {
+            "coin": coin_key,
             "market_pair": okx_symbol,
-            "invested_usdc": actual_spent_usdc,
-            "entry_fee_usdc": entry_fee_est,
-            "est_total_fee_usdc": total_fee_est,
+            "tf": CURRENT_TIMEFRAME,
+            "entry_price": fill_px,
+            "current_price": fill_px,
+            "highest_price": fill_px,
+            "amount": fill_sz,
+            "invested_usdc": inv_usdc,
+            "live_pnl_pct": 0.0,
+            "live_pnl_usdc": 0.0,
             "gross_pnl_pct": 0.0,
             "gross_pnl_usdc": 0.0,
-            "live_pnl_pct": round(init_net_pct, 3),
-            "live_pnl_usdc": round(init_net_usdc, 4),
-            "tf": CURRENT_TIMEFRAME,
+            "est_total_fee_usdc": round(okx_fee * 2.0 if okx_fee > 0 else calc_simulated_fee_metrics(inv_usdc, inv_usdc)[2], 4),
+            "be_active": False,
+            "ttp_active": False,
+            "protection_label": "SL + RSI SELL",
+            "opened_at": get_sk_time_str(),
+            "opened_ts": now_ts,
             "source": source_tag,
-            "ai_ctx": ctx,
+            "ai_ctx": ai_ctx or {},
         }
-        COIN_CYCLE_STATE[coin_name] = "IN_POSITION"
+        LAST_TRADE_TIME[coin_key] = now_ts
+        COIN_CYCLE_STATE[coin_key] = "IN_POSITION"
         save_persistent_data()
 
-        tp_part = f" | BE +{be_trig_val}% | TTP +{tp_pct_val}%/-{ttp_trail_pct}%" if (use_ttp and tp_price) else ""
-        fixed_sl_info = f" | SL -{fixed_sl_pct}%" if (use_fixed_sl and fixed_sl_price) else ""
-        log_event(
-            f"NAKUP [SAR + T3 Modra · AI {ai_prob:.0f}% · {source_tag}] [{CURRENT_TIMEFRAME}]: {okx_symbol} | "
-            f"Fill avgPx: {real_fill_price:.4f} (Live: {live_ref_price:.4f}, sklz {slippage_pct:+.2f}%) | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{tp_part}{fixed_sl_info}",
-            persist=True,
-        )
+        rsi_txt = f" (RSI {safe_float((ai_ctx or {}).get('rsi_val'), 0.0):.1f})" if ai_ctx else ""
+        log_event(f"NAKUP {okx_symbol} [{CURRENT_TIMEFRAME}]{rsi_txt}: {fill_sz} ks @ {fill_px:.6f} ({inv_usdc:.2f} {ACTIVE_BALANCE_CCY})", persist=True)
         send_telegram_msg(
-            f"<b>NAKUP [SAR + T3 Modra · TF: {CURRENT_TIMEFRAME}]</b>\n"
-            f"<b>Pár:</b> {okx_symbol}\n"
-            f"<b>Real Fill (avgPx):</b> {real_fill_price:.4f} (sklz {slippage_pct:+.2f}%)\n"
-            f"<b>AI odhad úspechu:</b> {ai_prob:.1f}%\n"
-            f"<b>Investícia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}\n"
-            f"<b>Ochrana:</b> BE +{be_trig_val}% | TTP +{tp_pct_val}% / -{ttp_trail_pct}% | SL -{fixed_sl_pct}%"
+            f"🟢 <b>RSI NÁKUP ({source_tag})</b>\n"
+            f"<b>Pár:</b> {okx_symbol} ({CURRENT_TIMEFRAME}){rsi_txt}\n"
+            f"<b>Množstvo:</b> {fill_sz} @ <b>{fill_px:.6f}</b> ({inv_usdc:.2f} {ACTIVE_BALANCE_CCY})"
         )
+        return True, f"Nakupene {okx_symbol} @ {fill_px:.6f}"
 
 
 async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
@@ -2052,287 +1775,221 @@ async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
     return None
 
 
-async def close_trade_position(coin: str, reason: str):
-    global ACTIVE_TRADES, LAST_TRADE_TIME, COIN_CYCLE_STATE
-    coin_upper = coin.upper().strip()
+async def close_trade_position(coin: str, reason: str, override_price: float | None = None) -> tuple[bool, str]:
+    global COIN_CYCLE_STATE
+    coin_u = coin.upper().strip()
     async with trade_lock:
-        if coin_upper not in ACTIVE_TRADES:
-            return
-        trade = ACTIVE_TRADES[coin_upper]
-        now_ts = time.time()
-        if now_ts < safe_float(trade.get("sell_retry_after"), 0.0):
-            return
+        pos = ACTIVE_TRADES.get(coin_u)
+        if not pos:
+            return False, f"Pozicia {coin_u} nie je otvorena"
 
-        symbol = trade["market_pair"]
-        sell_ok = False
-        try:
-            ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
-            live_ref_p = safe_float(ticker_res["data"][0]["last"]) if ticker_res.get("code") == "0" and ticker_res.get("data") else safe_float(trade.get("current_price"), trade["entry_price"])
+        inst_id = str(pos.get("market_pair") or f"{coin_u}-USDC")
+        ent_px = safe_float(pos.get("entry_price"), 0.0)
+        sz = safe_float(pos.get("amount"), 0.0)
+        inv_usdc = safe_float(pos.get("invested_usdc"), ent_px * sz)
 
-            lot_sz = trade.get("lot_sz", 0.01)
-            min_sz = trade.get("min_sz", 0.01)
-            sell_amount = safe_float(trade["amount"], 0.0)
+        avail_coin = await fetch_coin_available_balance(coin_u)
+        sell_raw = min(sz, avail_coin) if (avail_coin is not None and avail_coin > 0) else sz
+        lot_sz, min_sz = await get_instrument_rules(inst_id)
+        sz_str = format_amount(sell_raw, lot_sz, min_sz)
 
-            real_avail = await fetch_coin_available_balance(coin_upper)
-            if real_avail is not None:
-                if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem.", persist=False)
-                    del ACTIVE_TRADES[coin_upper]
-                    COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-                    LAST_TRADE_TIME[coin_upper] = time.time()
-                    save_persistent_data()
-                    return
-                sell_amount = min(sell_amount, real_avail)
+        cur_px = safe_float(override_price, safe_float(pos.get("current_price"), ent_px))
+        if cur_px <= 0:
+            cur_px = ent_px
 
-            fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
-            if not fmt_sz:
-                fmt_sz = f"{sell_amount:.4f}"
+        exit_px = cur_px
+        fill_sz = sell_raw if sell_raw > 0 else sz
 
-            order_body = json.dumps({
-                "instId": symbol, "tdMode": "cash", "side": "sell",
-                "ordType": "market", "sz": fmt_sz
+        if sz_str:
+            order_payload = json.dumps({
+                "instId": inst_id,
+                "tdMode": "cash",
+                "side": "sell",
+                "ordType": "market",
+                "sz": sz_str,
             })
-            sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0":
-                fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
-                trade["sell_fail_count"] = fail_cnt
-                trade["sell_retry_after"] = now_ts + 30.0
-                if fail_cnt >= 10:
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu.", persist=False)
-                    del ACTIVE_TRADES[coin_upper]
-                    COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-                    LAST_TRADE_TIME[coin_upper] = time.time()
-                    save_persistent_data()
-                else:
-                    log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=False)
-                return
-
-            sell_ord_id = ""
-            if sell_res.get("data") and isinstance(sell_res["data"], list):
-                sell_ord_id = str(sell_res["data"][0].get("ordId", "")).strip()
-
-            # Nacitanie skutocnej predajnej ceny (avgPx) z OKX objednavky
-            real_exit_p, real_sold_sz, real_exit_fee = await fetch_order_fill_details(
-                symbol,
-                sell_ord_id,
-                live_ref_p,
-                float(fmt_sz),
-            )
-
-            sell_ok = True
-            entry_p = safe_float(trade["entry_price"], real_exit_p)
-            gross_pnl_pct = ((real_exit_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-            invested = safe_float(trade.get("invested_usdc"), real_sold_sz * entry_p)
-            gross_pnl_usdc = (real_exit_p - entry_p) * real_sold_sz
-            exit_val_usdc = max(0.0, real_exit_p * real_sold_sz)
-
-            _, _, sim_total_fee = calc_simulated_fee_metrics(invested, exit_val_usdc)
-            entry_fee_actual = safe_float(trade.get("entry_fee_usdc"), 0.0)
-            if real_exit_fee > 0:
-                total_fee_usdc = round(entry_fee_actual + real_exit_fee, 4)
+            res = await okx_request("POST", "/api/v5/trade/order", order_payload)
+            if res.get("code") == "0" and res.get("data"):
+                ord_id = str(res["data"][0].get("ordId", ""))
+                exit_px, fill_sz, _ = await fetch_order_fill_details(inst_id, ord_id, cur_px, float(sz_str))
             else:
-                total_fee_usdc = sim_total_fee
+                log_event(f"PREDAJ {inst_id} OKX odpoved ({res.get('msg')}) - zaznamenavam podla aktualnej ceny {cur_px:.6f}.")
 
-            pnl_usdc = gross_pnl_usdc - total_fee_usdc
-            pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
-            result_square = "🟩" if pnl_usdc >= 0 else "🟥"
+        exit_val = exit_px * fill_sz
+        gross_u = exit_val - inv_usdc
+        gross_pct = ((exit_px - ent_px) / ent_px * 100.0) if ent_px > 0 else 0.0
+        _, _, fee_u = calc_simulated_fee_metrics(inv_usdc, max(0.0, exit_val))
+        net_u = gross_u - fee_u
+        net_pct = (net_u / inv_usdc * 100.0) if inv_usdc > 0 else gross_pct
 
-            record_closed_trade(
-                symbol,
-                pnl_pct,
-                pnl_usdc,
-                reason,
-                gross_pnl_pct=gross_pnl_pct,
-                gross_pnl_usdc=gross_pnl_usdc,
-                fee_usdc=total_fee_usdc,
-                persist=False,
-            )
+        record_closed_trade(
+            symbol=inst_id,
+            pnl_pct=net_pct,
+            pnl_usdc=net_u,
+            reason=reason,
+            gross_pnl_pct=gross_pct,
+            gross_pnl_usdc=gross_u,
+            fee_usdc=fee_u,
+            persist=False,
+        )
+        record_ai_learning_outcome(
+            symbol=inst_id,
+            tf=str(pos.get("tf") or CURRENT_TIMEFRAME),
+            entry_price=ent_px,
+            exit_price=exit_px,
+            pnl_pct=net_pct,
+            pnl_usdc=net_u,
+            reason=reason,
+            entry_context=pos.get("ai_ctx", {}),
+            source_type="REAL",
+        )
 
-            record_ai_learning_outcome(
-                symbol=symbol,
-                tf=str(trade.get("tf", CURRENT_TIMEFRAME)),
-                entry_price=entry_p,
-                exit_price=real_exit_p,
-                pnl_pct=pnl_pct,
-                pnl_usdc=pnl_usdc,
-                reason=reason,
-                entry_context=trade.get("ai_ctx", {}),
-                source_type="REAL",
-            )
+        del ACTIVE_TRADES[coin_u]
+        COIN_CYCLE_STATE[coin_u] = "AWAITING_NEW_BUY"
+        save_persistent_data()
 
-            LAST_TRADE_TIME[coin_upper] = time.time()
-            COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-            log_event(
-                f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | "
-                f"Fill: {entry_p:.4f} -> {real_exit_p:.4f} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $) -> caka na novy SAR BUY",
-                persist=False,
-            )
-            send_telegram_msg(
-                f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>\n"
-                f"<b>Pár:</b> {symbol}\n"
-                f"<b>Fill:</b> {entry_p:.4f} → {real_exit_p:.4f}\n"
-                f"<b>Čistý PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)"
-            )
-        except Exception as e:
-            log_event(f"Chyba pri zatvarani {symbol}: {e}")
-        finally:
-            if sell_ok and coin_upper in ACTIVE_TRADES:
-                del ACTIVE_TRADES[coin_upper]
-                COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-                save_persistent_data()
+        log_event(
+            f"UZAVRETA POZICIA {inst_id} [{reason}]: PnL {net_pct:+.2f}% ({net_u:+.2f} {ACTIVE_BALANCE_CCY})",
+            persist=True,
+        )
+        send_telegram_msg(
+            f"{'🟩' if net_u >= 0 else '🟥'} <b>PREDAJ / UZAVRETIE POZÍCIE</b>\n"
+            f"<b>Pár:</b> {inst_id}\n"
+            f"<b>Dôvod:</b> {reason}\n"
+            f"<b>Vstup -&gt; Výstup:</b> {ent_px:.6f} -&gt; {exit_px:.6f}\n"
+            f"<b>Čistý PnL:</b> {net_pct:+.2f}% ({net_u:+.2f} {ACTIVE_BALANCE_CCY})"
+        )
+        return True, f"Pozicia {inst_id} uzavreta ({reason})"
+
+
+async def evaluate_active_position_protections(coin_key: str, pos: dict, cur_px: float) -> str | None:
+    """
+    Vyhodnocuje ochrany kapitalu otvorenej pozicie:
+    1. Trailing Take-Profit (TTP) po dosiahnuti TP %
+    2. Break-Even (BE) po dosiahnuti be_trigger_pct
+    3. Fixny Stop-Loss (fixed_sl_pct)
+    """
+    ent_px = safe_float(pos.get("entry_price"), 0.0)
+    if ent_px <= 0 or cur_px <= 0:
+        return None
+
+    hi_px = max(safe_float(pos.get("highest_price"), ent_px), cur_px)
+    pos["highest_price"] = hi_px
+    pos["current_price"] = cur_px
+
+    inv_usdc = safe_float(pos.get("invested_usdc"), ent_px * safe_float(pos.get("amount"), 0.0))
+    sz = safe_float(pos.get("amount"), 0.0)
+    gross_pct = ((cur_px - ent_px) / ent_px) * 100.0
+    max_gain_pct = ((hi_px - ent_px) / ent_px) * 100.0
+    gross_u = inv_usdc * (gross_pct / 100.0)
+    _, _, fee_u = calc_simulated_fee_metrics(inv_usdc, max(0.0, inv_usdc + gross_u))
+    net_u = gross_u - fee_u
+    net_pct = (net_u / inv_usdc * 100.0) if inv_usdc > 0 else gross_pct
+
+    pos["gross_pnl_pct"] = round(gross_pct, 2)
+    pos["gross_pnl_usdc"] = round(gross_u, 2)
+    pos["live_pnl_pct"] = round(net_pct, 2)
+    pos["live_pnl_usdc"] = round(net_u, 2)
+    pos["est_total_fee_usdc"] = round(fee_u, 4)
+
+    tp_pct = safe_float(SETTINGS.get("tp_pct"), 1.50)
+    use_ttp = bool(SETTINGS.get("use_ttp", True))
+    ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.40)
+
+    use_be = bool(SETTINGS.get("use_breakeven", True))
+    be_trigger_pct = safe_float(SETTINGS.get("be_trigger_pct"), 0.60)
+
+    use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
+    fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.60)
+
+    use_trailing = bool(SETTINGS.get("use_trailing", False))
+    trail_pct = safe_float(SETTINGS.get("trail_pct"), 1.20)
+
+    fee_rate = (safe_float(SETTINGS.get("taker_fee_pct"), 0.05) * 2.1) / 100.0 if SETTINGS.get("simulate_fees", True) else 0.0002
+    be_floor_price = ent_px * (1.0 + fee_rate)
+
+    if use_be and max_gain_pct >= be_trigger_pct and not pos.get("be_active", False):
+        pos["be_active"] = True
+        log_event(f"BREAK-EVEN aktivovany pre {pos.get('market_pair')} (max +{max_gain_pct:.2f}%)")
+
+    if use_ttp and max_gain_pct >= tp_pct and not pos.get("ttp_active", False):
+        pos["ttp_active"] = True
+        log_event(f"TRAILING TP aktivovany pre {pos.get('market_pair')} pri +{max_gain_pct:.2f}%")
+
+    protections_txt = []
+    if pos.get("be_active"):
+        protections_txt.append("BE ON")
+    elif use_be:
+        protections_txt.append(f"BE@{be_trigger_pct:.2f}%")
+
+    if pos.get("ttp_active"):
+        protections_txt.append(f"TTP-{ttp_trail_pct:.2f}%")
+    elif use_ttp:
+        protections_txt.append(f"TP@{tp_pct:.2f}%")
+
+    if use_fixed_sl:
+        protections_txt.append(f"SL-{fixed_sl_pct:.2f}%")
+
+    pos["protection_label"] = " · ".join(protections_txt) if protections_txt else "RSI SELL"
+
+    # Kontrola vystupnych podmienok
+    if use_ttp and pos.get("ttp_active", False):
+        ttp_stop_price = max(hi_px * (1.0 - ttp_trail_pct / 100.0), be_floor_price if pos.get("be_active") else 0.0)
+        if cur_px <= ttp_stop_price:
+            return f"Trailing TP (-{ttp_trail_pct:.2f}% z max)"
+
+    if use_trailing and max_gain_pct > 0:
+        ts_price = hi_px * (1.0 - trail_pct / 100.0)
+        if cur_px <= ts_price:
+            return f"Trailing Stop (-{trail_pct:.2f}%)"
+
+    if use_be and pos.get("be_active", False) and cur_px <= be_floor_price:
+        return "Break-Even (ochrana nuly + poplatky)"
+
+    if use_fixed_sl and gross_pct <= -fixed_sl_pct:
+        return f"Fixny Stop-Loss (-{fixed_sl_pct:.2f}%)"
+
+    return None
 
 
 async def positions_exit_monitor_loop():
-    global ACTIVE_TRADES, CURRENT_STAGE
+    """Priebezne sleduje otvorene pozicie, aktualizujuce ceny a ochrany SL / BE / TP / TTP."""
+    global CURRENT_STAGE
     await asyncio.sleep(3)
     while True:
-        if not ACTIVE_TRADES:
-            if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Real Fill · BE +{SETTINGS.get('be_trigger_pct', 0.5)}% · TTP +{SETTINGS.get('tp_pct', 1.3)}%/-{SETTINGS.get('ttp_trail_pct', 0.35)}% · SL -{SETTINGS.get('fixed_sl_pct', 1.5)}%). Cakam..."
-            else:
-                CURRENT_STAGE = "STAV: Bot pozastaveny."
-            await asyncio.sleep(3)
-            continue
-
         try:
-            tf_str = CURRENT_TIMEFRAME.lower()
-            use_be = bool(SETTINGS.get("use_breakeven", True))
-            be_trig = safe_float(SETTINGS.get("be_trigger_pct"), 0.50)
-            use_ts = bool(SETTINGS.get("use_trailing", False))
-            ts_pct = safe_float(SETTINGS.get("trail_pct"), 1.50)
-            use_atr_risk = bool(SETTINGS.get("use_atr_risk", False))
-            tp_pct_now = safe_float(SETTINGS.get("tp_pct"), 1.30)
-            use_ttp_now = bool(SETTINGS.get("use_ttp", True))
-            ttp_trail_pct_now = max(0.01, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
-            anti_whipsaw_sec = safe_float(SETTINGS.get("anti_whipsaw_sec"), 600.0)
-            # Rezerva na nakupny + predajny poplatok + maly demo sklz (cca +0.15% nad nakupom)
-            fee_buffer_pct = (safe_float(SETTINGS.get("taker_fee_pct"), 0.05) * 3.0) if SETTINGS.get("simulate_fees", True) else 0.05
+            if not IS_BOT_ACTIVE:
+                CURRENT_STAGE = "STAV: Bot je pozastaveny."
+                await asyncio.sleep(3)
+                continue
 
-            for coin in list(ACTIVE_TRADES.keys()):
-                if coin not in ACTIVE_TRADES:
+            if not ACTIVE_TRADES:
+                CURRENT_STAGE = f"STAV: Skenujem realne sviecky ({CURRENT_TIMEFRAME}) · RSI {int(SETTINGS.get('rsi_len', 14))} (BUY>{safe_float(SETTINGS.get('rsi_buy_level'), 40):.0f} / SELL<{safe_float(SETTINGS.get('rsi_sell_level'), 60):.0f})"
+                await asyncio.sleep(3)
+                continue
+
+            CURRENT_STAGE = f"STAV: Strazim {len(ACTIVE_TRADES)} otvorenych pozicii ({CURRENT_TIMEFRAME})"
+            for coin_key in list(ACTIVE_TRADES.keys()):
+                pos = ACTIVE_TRADES.get(coin_key)
+                if not pos:
                     continue
-                trade = ACTIVE_TRADES[coin]
-                symbol = trade["market_pair"]
+                inst_id = str(pos.get("market_pair") or f"{coin_key}-USDC")
+                t_res = await okx_public_request(f"/api/v5/market/ticker?instId={inst_id}")
+                cur_px = safe_float(pos.get("current_price"), safe_float(pos.get("entry_price"), 0.0))
+                if t_res.get("code") == "0" and t_res.get("data"):
+                    lp = safe_float(t_res["data"][0].get("last"), 0.0)
+                    if lp > 0:
+                        cur_px = lp
 
-                ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
-                current_price = safe_float(ticker_res["data"][0]["last"]) if ticker_res.get("code") == "0" and ticker_res.get("data") else safe_float(trade.get("current_price"), trade["entry_price"])
-                if current_price <= 0 or coin not in ACTIVE_TRADES:
-                    continue
-
-                trade["current_price"] = current_price
-                entry_p = safe_float(trade["entry_price"], current_price)
-                highest_p = max(safe_float(trade.get("highest_price"), entry_p), current_price)
-                trade["highest_price"] = highest_p
-
-                gross_pnl_pct = ((current_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-                invested = safe_float(trade.get("invested_usdc"), trade["amount"] * entry_p)
-                gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
-                curr_val_usdc = max(0.0, invested + gross_pnl_usdc)
-                entry_fee_u, _, total_fee_u = calc_simulated_fee_metrics(invested, curr_val_usdc)
-                pnl_usdc = gross_pnl_usdc - total_fee_u
-                pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
-
-                trade["entry_fee_usdc"] = entry_fee_u
-                trade["est_total_fee_usdc"] = total_fee_u
-                trade["gross_pnl_pct"] = gross_pnl_pct
-                trade["gross_pnl_usdc"] = gross_pnl_usdc
-                trade["live_pnl_pct"] = pnl_pct
-                trade["live_pnl_usdc"] = pnl_usdc
-
-                atr_sl_p = safe_float(trade.get("atr_sl_price"), 0.0)
-                tp_p = entry_p * (1.0 + (tp_pct_now / 100.0)) if (tp_pct_now > 0 and entry_p > 0) else 0.0
-                trade["tp_pct"] = tp_pct_now
-                trade["tp_price"] = tp_p if tp_p > 0 else None
-                trade["ttp_enabled"] = use_ttp_now
-                trade["ttp_trail_pct"] = ttp_trail_pct_now
-
-                be_floor_price = entry_p * (1.0 + (fee_buffer_pct / 100.0))
-
-                # 1. Trailing Take Profit (2. stupen ochrany: po dosiahnuti +1.30% uzamkne zisk s odstupom -0.35%)
-                if use_ttp_now and tp_p > 0:
-                    if not trade.get("ttp_active", False) and highest_p >= tp_p:
-                        trade["ttp_active"] = True
-                        log_event(
-                            f"TTP aktivovany pre {symbol} po dosiahnuti +{tp_pct_now:.2f}% ({tp_p:.4f}) | Max: {highest_p:.4f} | Odstup: -{ttp_trail_pct_now:.2f}%",
-                            persist=True,
-                        )
-                    if trade.get("ttp_active", False):
-                        raw_ttp_stop = highest_p * (1.0 - (ttp_trail_pct_now / 100.0))
-                        ttp_stop_p = max(raw_ttp_stop, be_floor_price)
-                        trade["ttp_stop_price"] = ttp_stop_p
-                        if current_price <= ttp_stop_p:
-                            peak_gain_pct = ((highest_p - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
-                            await close_trade_position(
-                                coin,
-                                f"TTP uzamknuty zisk (odstup -{ttp_trail_pct_now:.2f}% z maxima +{peak_gain_pct:.2f}%)",
-                            )
-                            continue
-                    else:
-                        trade["ttp_stop_price"] = None
+                exit_reason = await evaluate_active_position_protections(coin_key, pos, cur_px)
+                if exit_reason:
+                    await close_trade_position(coin_key, exit_reason, override_price=cur_px)
                 else:
-                    trade["ttp_active"] = False
-                    trade["ttp_stop_price"] = None
+                    # Kontrola, ci RSI nepretlo hornu hladinu nadol na uzavretej sviecke
+                    eval_res = await evaluate_rsi_strategy(inst_id, bar_tf=CURRENT_TIMEFRAME.lower(), exit_only_for_active=True, live_tick_price=cur_px)
+                    if eval_res.get("sell") and eval_res.get("sell_reason"):
+                        await close_trade_position(coin_key, str(eval_res["sell_reason"]), override_price=cur_px)
 
-                if use_atr_risk and atr_sl_p > 0 and current_price <= atr_sl_p:
-                    await close_trade_position(coin, f"ATR Stop-Loss ({atr_sl_p:.4f})")
-                    continue
-
-                if (not use_ttp_now) and use_atr_risk and tp_p > 0 and current_price >= tp_p:
-                    await close_trade_position(coin, f"TP +{tp_pct_now:.2f}% ({tp_p:.4f})")
-                    continue
-
-                # 2. Skory Break-Even (1. stupen ochrany: pri +0.50% posunie stopku na vstup + poplatky)
-                if use_be and not trade.get("be_active", False):
-                    if highest_p >= entry_p * (1.0 + (be_trig / 100.0)):
-                        trade["be_active"] = True
-                        log_event(
-                            f"Skory Break-Even aktivovany pre {symbol} pri +{be_trig:.2f}% -> ochrana na nule ({be_floor_price:.4f}).",
-                            persist=True,
-                        )
-
-                if use_be and trade.get("be_active", False) and current_price <= be_floor_price:
-                    await close_trade_position(coin, "Break-Even Exit (uzavrete na urovni nakupu + poplatky)")
-                    continue
-
-                # 3. Havarijny Stop-Loss (-1.50% - len ak obchod nikdy nedosiahol ani +0.50% pre BE)
-                use_fixed_sl_now = bool(SETTINGS.get("use_fixed_sl", True))
-                fixed_sl_pct_now = safe_float(SETTINGS.get("fixed_sl_pct"), 1.50)
-                fixed_sl_price_now = entry_p * (1.0 - (fixed_sl_pct_now / 100.0))
-                trade["use_fixed_sl"] = use_fixed_sl_now
-                trade["fixed_sl_pct"] = fixed_sl_pct_now
-                trade["fixed_sl_price"] = fixed_sl_price_now
-
-                if use_fixed_sl_now and current_price <= fixed_sl_price_now:
-                    await close_trade_position(coin, f"Havarijny Stop-Loss (-{fixed_sl_pct_now}%)")
-                    continue
-
-                # 4. Klasicky Trailing Stop (ak je zapnuty)
-                if use_ts and highest_p > entry_p:
-                    ts_stop = highest_p * (1.0 - (ts_pct / 100.0))
-                    if use_be and trade.get("be_active", False):
-                        ts_stop = max(ts_stop, be_floor_price)
-                    trade["trail_stop_price"] = ts_stop
-                    if current_price <= ts_stop:
-                        await close_trade_position(coin, f"Trailing Stop (-{ts_pct}% z maxima)")
-                        continue
-                else:
-                    trade["trail_stop_price"] = None
-
-                # 5. Predaj na potvrdenom SAR signale (po uplynuti 10-min zamku)
-                age_sec = time.time() - safe_float(trade.get("opened_ts"), 0.0)
-                sig = await evaluate_sar_long_strategy(
-                    symbol,
-                    bar_tf=tf_str,
-                    exit_only_for_active=True,
-                    live_tick_price=current_price,
-                )
-                if sig.get("sell", False) and age_sec >= anti_whipsaw_sec:
-                    sell_rsn = sig.get("sell_reason") or "Cervena SAR bodka (SELL)"
-                    log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam okamzity predaj.")
-                    await close_trade_position(coin, sell_rsn)
-                    continue
-
-                CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
                 await asyncio.sleep(0.25)
         except Exception as e:
             log_event(f"Chyba v monitore pozicii: {e}")
@@ -2364,7 +2021,7 @@ def update_confirmed_market_regime(raw_regime: str, raw_sideways: bool, required
 
 
 def is_auto_buy_blocked_by_regime() -> tuple[bool, str]:
-    if not bool(SETTINGS.get("block_bear_sideways_buys", True)):
+    if not bool(SETTINGS.get("block_bear_sideways_buys", False)):
         return False, ""
     if IS_SIDEWAYS_MARKET or MARKET_REGIME == "SIDEWAYS":
         return True, "Bocny trh (SIDEWAYS) - automaticke nakupy pozastavene"
@@ -2374,25 +2031,17 @@ def is_auto_buy_blocked_by_regime() -> tuple[bool, str]:
 
 
 async def autonomous_scanner_loop():
+    """Skenuje realne sviecky z OKX, vyhodnocuje RSI hladiny a spusta demo nakupy/predaje."""
     global IS_SIDEWAYS_MARKET, MARKET_REGIME, AI_LIVE_ADVICE_TOP3
     await asyncio.sleep(3)
-    log_event(f"Autonomny SAR + AI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Prioritny TF: {CURRENT_TIMEFRAME}).")
+    log_event(f"RSI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (TF: {CURRENT_TIMEFRAME}, realne sviecky).")
     while True:
         try:
             _prune_old_logs()
             tf_str = CURRENT_TIMEFRAME.lower()
-            max_allowed = int(SETTINGS.get("max_parallel", 1))
 
             raw_regime, raw_sideways = await get_market_regime_and_sideways(tf_str)
-            regime_now, sideways_now = update_confirmed_market_regime(raw_regime, raw_sideways, required_streak=2)
-            regime_blocked, regime_block_reason = is_auto_buy_blocked_by_regime()
-
-            can_buy_now = (
-                IS_BOT_ACTIVE
-                and (not regime_blocked)
-                and (len(ACTIVE_TRADES) < max_allowed)
-                and (await check_btc_health())
-            )
+            update_confirmed_market_regime(raw_regime, raw_sideways, required_streak=2)
 
             candidates_for_ai: list[dict] = []
 
@@ -2400,10 +2049,14 @@ async def autonomous_scanner_loop():
                 if symbol in EXCLUDED_SYMBOLS:
                     continue
                 coin_name = symbol.split("-")[0].upper()
-                now_ts = time.time()
 
-                sig = await evaluate_sar_long_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
+                ev = await evaluate_rsi_strategy(symbol, bar_tf=tf_str, exit_only_for_active=False)
                 update_shadow_trades_from_scanner()
+
+                if ev.get("buy") and IS_BOT_ACTIVE:
+                    await execute_autonomous_buy(symbol, source_tag="RSI_AUTO", ai_ctx=ev.get("ai_ctx"))
+                elif ev.get("sell") and coin_name in ACTIVE_TRADES:
+                    await close_trade_position(coin_name, str(ev.get("sell_reason") or "RSI SELL"), override_price=safe_float(ev.get("price")))
 
                 sc_item = MARKET_SCANNER_CACHE.get(coin_name, {})
                 if sc_item and safe_float(sc_item.get("price"), 0.0) > 0:
@@ -2416,40 +2069,6 @@ async def autonomous_scanner_loop():
                         "signal": sc_item.get("signal", "WAIT"),
                         "exec_signal": sc_item.get("exec_signal", ""),
                     })
-
-                if now_ts < DEMO_REJECTED_COOLDOWN.get(symbol, 0.0):
-                    await asyncio.sleep(0.15)
-                    continue
-
-                if regime_blocked:
-                    if sig.get("buy", False):
-                        log_block_throttled(symbol, regime_block_reason, cooldown_sec=300.0)
-                    await asyncio.sleep(0.15)
-                    continue
-
-                if not can_buy_now or len(ACTIVE_TRADES) >= max_allowed or coin_name in ACTIVE_TRADES:
-                    await asyncio.sleep(0.15)
-                    continue
-
-                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 60)):
-                    continue
-
-                if sig.get("buy", False):
-                    maybe_send_ai_telegram_advice(
-                        symbol=symbol,
-                        tf=CURRENT_TIMEFRAME,
-                        price=safe_float(sc_item.get("price"), 0.0),
-                        ai_prob=safe_float(sig.get("ai_prob"), 55.0),
-                        reason_txt=str(sig.get("ai_reason", "")),
-                    )
-                    await execute_autonomous_buy(
-                        symbol,
-                        atr_val=safe_float(sig.get("atr_val"), 0.0),
-                        source_tag="SAR_EARLY_AUTO" if sig.get("is_early") else "SAR_AUTO",
-                        ai_ctx=sig.get("ai_ctx", {}),
-                    )
-                elif sig.get("block_reason"):
-                    log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
                 await asyncio.sleep(0.20)
 
@@ -2466,29 +2085,7 @@ async def autonomous_scanner_loop():
                         reason_txt=str(top_item["ai_reason"]),
                     )
 
-            pick = await scan_top_gainers_ai(tf_str)
-            if pick and pick.get("can_buy") and regime_blocked:
-                g_sym = str(pick.get("symbol", "")).upper()
-                if g_sym:
-                    log_block_throttled(g_sym, f"Top Gainer ({regime_block_reason})", cooldown_sec=300.0)
-            elif can_buy_now and len(ACTIVE_TRADES) < max_allowed and pick and pick.get("can_buy"):
-                g_sym = str(pick.get("symbol", "")).upper()
-                g_coin = str(pick.get("coin", "")).upper()
-                now_ts = time.time()
-                if (
-                    g_sym
-                    and g_coin
-                    and g_sym not in EXCLUDED_SYMBOLS
-                    and g_coin not in ACTIVE_TRADES
-                    and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
-                    and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 60)))
-                ):
-                    await execute_autonomous_buy(
-                        g_sym,
-                        atr_val=safe_float(pick.get("atr_val"), 0.0),
-                        source_tag="TOP_GAINER_SAR",
-                        ai_ctx={"ai_prob": pick.get("ai_score", 60.0), "ai_reason": pick.get("risk_note", "")},
-                    )
+            await scan_top_gainers_ai(tf_str)
         except Exception as e:
             log_event(f"Chyba v autonomnom skeneri: {e}")
         await asyncio.sleep(8)
@@ -2507,26 +2104,17 @@ async def top_symbols_updater_loop():
 async def lifespan(app: FastAPI):
     global MARKET_REGIME, IS_SIDEWAYS_MARKET
     load_persistent_data()
-    if ACTIVE_TRADES:
-        log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
     regime_now, sideways_now = await get_market_regime_and_sideways(CURRENT_TIMEFRAME.lower())
     MARKET_REGIME = regime_now
     IS_SIDEWAYS_MARKET = sideways_now
     log_event(
-        f"Autonomny APEX BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · Real Fill · BE +{SETTINGS.get('be_trigger_pct', 0.5)}% · TTP +{SETTINGS.get('tp_pct', 1.3)}%/-{SETTINGS.get('ttp_trail_pct', 0.35)}% · SL -{SETTINGS.get('fixed_sl_pct', 1.5)}%) spusteny",
+        f"APEX RSI BOT ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME} · realne sviecky) spusteny",
         persist=True,
     )
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(
-        f"🚀 <b>APEX BOT SPUSTENÝ</b>\n"
-        f"<b>Prioritný TF:</b> {CURRENT_TIMEFRAME} | <b>Párov:</b> {len(TOP_LIQUID_SYMBOLS)}\n"
-        f"<b>Stratégia:</b> Potvrdený Modrý SAR + T3 Modrá | Predaj: Potvrdený Červený SAR\n"
-        f"<b>2-stupňová ochrana:</b> Skory BE +{SETTINGS.get('be_trigger_pct', 0.5)}% (na nulu) -> TTP +{SETTINGS.get('tp_pct', 1.3)}% / -{SETTINGS.get('ttp_trail_pct', 0.35)}% | SL -{SETTINGS.get('fixed_sl_pct', 1.5)}%\n"
-        f"<b>Exekúcia:</b> Skutočná cena plnenia OKX (avgPx)"
-    )
     try:
         yield
     finally:
@@ -2561,7 +2149,6 @@ async def telegram_webhook(request: Request):
             cb_data = data["callback_query"].get("data", "")
             if cb_data == "sell_now":
                 await sell_now()
-                send_telegram_msg("Rucny predaj aktivovany z Telegramu!")
             elif cb_data == "toggle_bot":
                 await toggle_bot()
     except Exception as e:
@@ -2600,6 +2187,7 @@ async def toggle_compounding():
 async def set_budget(amount: int):
     if amount in ALLOWED_BUDGET_CAPS:
         SETTINGS["max_budget_cap"] = float(amount)
+        save_persistent_data()
         log_event(f"Maximalny rozpocet zmeneny na: {amount} {ACTIVE_BALANCE_CCY}", persist=True)
         return JSONResponse({"status": "success", "max_budget_cap": amount})
     return JSONResponse({"status": "error", "message": "Neplatna hodnota rozpoctu."})
@@ -2632,7 +2220,6 @@ async def set_tf(tf_val: str):
             "status": "success",
             "tf": CURRENT_TIMEFRAME,
             "market_regime": regime_now,
-            "preset_applied": False,
             "settings": get_strategy_settings_dict(),
         })
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
@@ -2641,35 +2228,11 @@ async def set_tf(tf_val: str):
 @app.post("/api/scan-top-gainers")
 async def api_scan_top_gainers():
     pick = await scan_top_gainers_ai(CURRENT_TIMEFRAME.lower())
-    max_allowed = int(SETTINGS.get("max_parallel", 1))
-    regime_blocked, regime_block_reason = is_auto_buy_blocked_by_regime()
-    can_buy_now = IS_BOT_ACTIVE and (not regime_blocked) and (len(ACTIVE_TRADES) < max_allowed) and (await check_btc_health())
-    if pick and pick.get("can_buy") and regime_blocked:
-        log_block_throttled(str(pick.get("symbol", "TOP_GAINER")).upper(), regime_block_reason, cooldown_sec=180.0)
-    elif can_buy_now and len(ACTIVE_TRADES) < max_allowed and pick and pick.get("can_buy"):
-        g_sym = str(pick.get("symbol", "")).upper()
-        g_coin = str(pick.get("coin", "")).upper()
-        now_ts = time.time()
-        if (
-            g_sym
-            and g_coin
-            and g_sym not in EXCLUDED_SYMBOLS
-            and g_coin not in ACTIVE_TRADES
-            and now_ts >= DEMO_REJECTED_COOLDOWN.get(g_sym, 0.0)
-            and not (g_coin in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[g_coin] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 60)))
-        ):
-            await execute_autonomous_buy(
-                g_sym,
-                atr_val=safe_float(pick.get("atr_val"), 0.0),
-                source_tag="TOP_GAINER_SAR",
-                ai_ctx={"ai_prob": pick.get("ai_score", 60.0), "ai_reason": pick.get("risk_note", "")},
-            )
     return JSONResponse({"status": "success", "pick": pick, "top_gainers": TOP_GAINER_SCANNER_CACHE})
 
 
 @app.post("/api/clean-reset-learning")
 async def api_clean_reset_learning():
-    """Uplny reset celej APEX stranky od zaciatku (historia, shadow, AI pamat, cykly, logy)."""
     global CURRENT_TIMEFRAME, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     global SHADOW_OPEN_TRADES, SHADOW_CLOSED_TRADES, AI_MEMORY_DATA, AI_LIVE_ADVICE_TOP3
     global LAST_TRADE_TIME, DEMO_REJECTED_COOLDOWN, MARKET_SCANNER_CACHE
@@ -2695,13 +2258,10 @@ async def api_clean_reset_learning():
     COIN_CYCLE_STATE.clear()
     for sym in TOP_LIQUID_SYMBOLS:
         c_key = sym.split("-")[0].upper()
-        if c_key in ACTIVE_TRADES:
-            COIN_CYCLE_STATE[c_key] = "IN_POSITION"
-        else:
-            COIN_CYCLE_STATE[c_key] = "READY_BUY"
+        COIN_CYCLE_STATE[c_key] = "IN_POSITION" if c_key in ACTIVE_TRADES else "READY_BUY"
 
     save_persistent_data()
-    log_event("UPLNY RESET STRANKY (30M TF · BE +0.5% · TTP +1.3%/-0.35% · SL -1.5%): Vsetko vynulovane!", persist=True)
+    log_event("UPLNY RESET STRANKY (30M RSI PRESET): Vsetko vynulovane!", persist=True)
     return JSONResponse({"status": "success"})
 
 
@@ -2717,7 +2277,7 @@ async def api_clear_logs():
 
 @app.post("/api/toggle-regime-filter")
 async def toggle_regime_filter():
-    SETTINGS["block_bear_sideways_buys"] = not SETTINGS.get("block_bear_sideways_buys", True)
+    SETTINGS["block_bear_sideways_buys"] = not SETTINGS.get("block_bear_sideways_buys", False)
     status_str = "ZAPNUTY" if SETTINGS["block_bear_sideways_buys"] else "VYPNUTY"
     save_persistent_data()
     log_event(f"Filter zakazu nakupov pri BEAR/SIDEWAYS: {status_str}", persist=True)
@@ -2752,12 +2312,12 @@ async def download_logs_24h(fmt: str = "log", category: str = "ALL"):
             "exported_at": datetime.now(sk_tz).isoformat(),
             "window_hours": 24,
             "market_regime": MARKET_REGIME,
-            "block_bear_sideways_buys": bool(SETTINGS.get("block_bear_sideways_buys", True)),
+            "block_bear_sideways_buys": bool(SETTINGS.get("block_bear_sideways_buys", False)),
             "count": len(entries_24h),
             "entries": entries_24h,
         }
         content = json.dumps(payload, ensure_ascii=False, indent=2)
-        filename = f"apex_sar_logs_24h_{stamp}.json"
+        filename = f"apex_rsi_logs_24h_{stamp}.json"
         return Response(
             content=content,
             media_type="application/json; charset=utf-8",
@@ -2765,8 +2325,8 @@ async def download_logs_24h(fmt: str = "log", category: str = "ALL"):
         )
 
     header_lines = [
-        f"=== APEX SAR BOT - EXPORT LOGOV ZA POSLEDNYCH 24H ({stamp}) ===",
-        f"Aktualny rezim trhu: {MARKET_REGIME} | Filter BEAR/SIDEWAYS: {'ON' if SETTINGS.get('block_bear_sideways_buys', True) else 'OFF'}",
+        f"=== APEX RSI BOT - EXPORT LOGOV ZA POSLEDNYCH 24H ({stamp}) ===",
+        f"Aktualny rezim trhu: {MARKET_REGIME} | Filter BEAR/SIDEWAYS: {'ON' if SETTINGS.get('block_bear_sideways_buys', False) else 'OFF'}",
         f"Kategoria: {cat_filter} | Pocet zaznamov: {len(entries_24h)}",
         "=" * 72,
         "",
@@ -2775,7 +2335,7 @@ async def download_logs_24h(fmt: str = "log", category: str = "ALL"):
     if not body_lines:
         body_lines = ["Ziadne zaznamy v 24h okne pre zvoleny filter."]
     content = "\n".join(header_lines + body_lines) + "\n"
-    filename = f"apex_sar_logs_24h_{stamp}.log"
+    filename = f"apex_rsi_logs_24h_{stamp}.log"
     return Response(
         content=content,
         media_type="text/plain; charset=utf-8",
@@ -2788,40 +2348,28 @@ async def update_strategy_settings(request: Request):
     global MARKET_SCANNER_CACHE
     try:
         p = await request.json()
-        SETTINGS["sar_start"] = max(0.001, min(0.5, float(p.get("sar_start", SETTINGS["sar_start"]))))
-        SETTINGS["sar_inc"] = max(0.001, min(0.5, float(p.get("sar_inc", SETTINGS["sar_inc"]))))
-        SETTINGS["sar_max"] = max(SETTINGS["sar_start"], min(1.0, float(p.get("sar_max", SETTINGS["sar_max"]))))
-
-        req_mode = str(p.get("exit_mode", SETTINGS.get("exit_mode", "SAR_RED_DOT"))).upper().strip()
-        if req_mode in {"T3_FAST", "SAR_RED_DOT"}:
-            SETTINGS["exit_mode"] = req_mode
-        SETTINGS["t3_len"] = max(1, min(100, int(p.get("t3_len", SETTINGS.get("t3_len", 8)))))
-        SETTINGS["t3_vfactor"] = max(0.0, min(1.0, float(p.get("t3_vfactor", SETTINGS.get("t3_vfactor", 0.7)))))
+        SETTINGS["rsi_len"] = max(2, min(100, int(p.get("rsi_len", SETTINGS.get("rsi_len", 14)))))
+        SETTINGS["rsi_buy_level"] = max(10.0, min(100.0, float(p.get("rsi_buy_level", SETTINGS.get("rsi_buy_level", 40.0)))))
+        SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS.get("rsi_sell_level", 60.0)))))
 
         SETTINGS["only_confirmed"] = bool(p.get("only_confirmed", SETTINGS.get("only_confirmed", True)))
-        SETTINGS["early_entry_enabled"] = bool(p.get("early_entry_enabled", SETTINGS.get("early_entry_enabled", False)))
-        SETTINGS["early_entry_dist_pct"] = max(0.01, min(2.0, float(p.get("early_entry_dist_pct", SETTINGS.get("early_entry_dist_pct", 0.15)))))
-        SETTINGS["anti_whipsaw_sec"] = max(0, min(1800, int(p.get("anti_whipsaw_sec", SETTINGS.get("anti_whipsaw_sec", 600)))))
-        SETTINGS["strict_buy_sell_cycle"] = bool(p.get("strict_buy_sell_cycle", SETTINGS["strict_buy_sell_cycle"]))
+        SETTINGS["exit_on_rsi_sell"] = bool(p.get("exit_on_rsi_sell", SETTINGS.get("exit_on_rsi_sell", True)))
+        SETTINGS["anti_whipsaw_sec"] = max(0, min(3600, int(p.get("anti_whipsaw_sec", SETTINGS.get("anti_whipsaw_sec", 300)))))
+        SETTINGS["strict_buy_sell_cycle"] = bool(p.get("strict_buy_sell_cycle", SETTINGS.get("strict_buy_sell_cycle", True)))
 
-        SETTINGS["use_atr_risk"] = bool(p.get("use_atr_risk", SETTINGS["use_atr_risk"]))
-        SETTINGS["atr_len"] = max(1, min(100, int(p.get("atr_len", SETTINGS["atr_len"]))))
-        SETTINGS["atr_sl_mult"] = max(0.1, min(20.0, float(p.get("atr_sl_mult", SETTINGS["atr_sl_mult"]))))
-        raw_tp = p.get("tp_pct", p.get("atr_tp_mult", SETTINGS.get("tp_pct", 1.30)))
-        SETTINGS["tp_pct"] = max(0.05, min(500.0, float(raw_tp)))
-
+        SETTINGS["tp_pct"] = max(0.05, min(500.0, float(p.get("tp_pct", SETTINGS.get("tp_pct", 1.50)))))
         SETTINGS["use_ttp"] = bool(p.get("use_ttp", SETTINGS.get("use_ttp", True)))
-        SETTINGS["ttp_trail_pct"] = max(0.01, min(50.0, float(p.get("ttp_trail_pct", SETTINGS.get("ttp_trail_pct", 0.35)))))
+        SETTINGS["ttp_trail_pct"] = max(0.01, min(50.0, float(p.get("ttp_trail_pct", SETTINGS.get("ttp_trail_pct", 0.40)))))
 
-        SETTINGS["use_fixed_sl"] = bool(p.get("use_fixed_sl", SETTINGS["use_fixed_sl"]))
-        SETTINGS["fixed_sl_pct"] = max(0.1, min(50.0, float(p.get("fixed_sl_pct", SETTINGS["fixed_sl_pct"]))))
-        SETTINGS["use_trailing"] = bool(p.get("use_trailing", SETTINGS["use_trailing"]))
-        SETTINGS["trail_pct"] = max(0.1, min(50.0, float(p.get("trail_pct", SETTINGS["trail_pct"]))))
-        SETTINGS["use_breakeven"] = bool(p.get("use_breakeven", SETTINGS["use_breakeven"]))
-        SETTINGS["be_trigger_pct"] = max(0.05, min(50.0, float(p.get("be_trigger_pct", SETTINGS["be_trigger_pct"]))))
+        SETTINGS["use_fixed_sl"] = bool(p.get("use_fixed_sl", SETTINGS.get("use_fixed_sl", True)))
+        SETTINGS["fixed_sl_pct"] = max(0.1, min(50.0, float(p.get("fixed_sl_pct", SETTINGS.get("fixed_sl_pct", 1.60)))))
+        SETTINGS["use_trailing"] = bool(p.get("use_trailing", SETTINGS.get("use_trailing", False)))
+        SETTINGS["trail_pct"] = max(0.1, min(50.0, float(p.get("trail_pct", SETTINGS.get("trail_pct", 1.20)))))
+        SETTINGS["use_breakeven"] = bool(p.get("use_breakeven", SETTINGS.get("use_breakeven", True)))
+        SETTINGS["be_trigger_pct"] = max(0.05, min(50.0, float(p.get("be_trigger_pct", SETTINGS.get("be_trigger_pct", 0.60)))))
 
-        SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
-        SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
+        SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS.get("simulate_fees", True)))
+        SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS.get("taker_fee_pct", 0.05)))))
         if "shadow_sim_enabled" in p:
             SETTINGS["shadow_sim_enabled"] = bool(p["shadow_sim_enabled"])
         if "ai_tg_notify" in p:
@@ -2831,7 +2379,11 @@ async def update_strategy_settings(request: Request):
 
         MARKET_SCANNER_CACHE.clear()
         save_persistent_data()
-        log_event(f"Nastavenia SAR + AI ulozene (BE: +{SETTINGS['be_trigger_pct']}% · TTP: +{SETTINGS['tp_pct']}% / -{SETTINGS['ttp_trail_pct']}% · SL: -{SETTINGS['fixed_sl_pct']}%).", persist=True)
+        log_event(
+            f"Nastavenia RSI ulozene: RSI({SETTINGS['rsi_len']}) BUY>{SETTINGS['rsi_buy_level']:.0f} / SELL<{SETTINGS['rsi_sell_level']:.0f}, "
+            f"TP {SETTINGS['tp_pct']}% / TTP {SETTINGS['ttp_trail_pct']}% / BE {SETTINGS['be_trigger_pct']}% / SL {SETTINGS['fixed_sl_pct']}%",
+            persist=True,
+        )
         return JSONResponse({"status": "success", "settings": get_strategy_settings_dict()})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -2839,136 +2391,29 @@ async def update_strategy_settings(request: Request):
 
 @app.post("/api/manual-buy/{coin}")
 async def manual_buy(coin: str):
-    global ACTIVE_TRADES, LAST_TRADE_TIME, COIN_CYCLE_STATE
-    async with trade_lock:
-        try:
-            if not IS_BOT_ACTIVE:
-                return JSONResponse({"status": "error", "message": "Bot je pozastaveny."})
-            coin_upper = coin.upper().strip()
-            max_allowed = int(SETTINGS.get("max_parallel", 1))
-            if len(ACTIVE_TRADES) >= max_allowed or coin_upper in ACTIVE_TRADES or COIN_CYCLE_STATE.get(coin_upper) == "IN_POSITION":
-                return JSONResponse({"status": "error", "message": "Dosiahnuty limit paralelnych pozicii alebo par uz je nakupeny."})
-            okx_symbol = f"{coin_upper}-USDC"
-            if okx_symbol in EXCLUDED_SYMBOLS:
-                return JSONResponse({"status": "error", "message": f"Par {okx_symbol} je vyluceny."})
-
-            free_capital = await fetch_account_capital("USDC")
-            budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-            allocated_capital_base = free_capital / max(1, max_allowed)
-            safe_budget = min(allocated_capital_base * 0.98, allocated_capital_base if SETTINGS.get("compounding_enabled", False) else budget_cap)
-            if safe_budget < 5.0:
-                return JSONResponse({"status": "error", "message": "Nedostatok prostriedkov."})
-
-            ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
-            if ticker_res.get("code") != "0" or not ticker_res.get("data"):
-                return JSONResponse({"status": "error", "message": f"Nepodarilo sa ziskat cenu pre {okx_symbol}"})
-
-            live_ref_price = safe_float(ticker_res["data"][0]["last"])
-            raw_amount = safe_budget / live_ref_price
-            lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-            formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-            if not formatted_sz:
-                return JSONResponse({"status": "error", "message": f"Mnozstvo pod minimom minSz ({min_sz})"})
-
-            order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "market", "sz": formatted_sz})
-            order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if order_res.get("code") != "0":
-                return JSONResponse({"status": "error", "message": f"OKX odmietlo prikaz ({order_res.get('msg')})"})
-
-            ord_id = ""
-            if order_res.get("data") and isinstance(order_res["data"], list):
-                ord_id = str(order_res["data"][0].get("ordId", "")).strip()
-
-            real_fill_price, real_fill_sz, real_entry_fee = await fetch_order_fill_details(
-                okx_symbol,
-                ord_id,
-                live_ref_price,
-                float(formatted_sz),
-            )
-            slippage_pct = ((real_fill_price - live_ref_price) / live_ref_price * 100.0) if live_ref_price > 0 else 0.0
-
-            coin_amount = real_fill_sz
-            actual_spent_usdc = coin_amount * real_fill_price
-            entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
-            if real_entry_fee > 0:
-                entry_fee_est = round(real_entry_fee, 4)
-                total_fee_est = round(real_entry_fee * 2.0, 4)
-
-            use_fixed_sl = bool(SETTINGS.get("use_fixed_sl", True))
-            fixed_sl_pct = safe_float(SETTINGS.get("fixed_sl_pct"), 1.50)
-            fixed_sl_price = (real_fill_price * (1.0 - (fixed_sl_pct / 100.0))) if use_fixed_sl else None
-            tp_pct_val = safe_float(SETTINGS.get("tp_pct"), 1.30)
-            use_ttp = bool(SETTINGS.get("use_ttp", True))
-            ttp_trail_pct = safe_float(SETTINGS.get("ttp_trail_pct"), 0.35)
-            tp_price = (real_fill_price * (1.0 + (tp_pct_val / 100.0))) if (tp_pct_val > 0) else None
-
-            sc_ctx = MARKET_SCANNER_CACHE.get(coin_upper, {}).get("ai_ctx", {})
-
-            ACTIVE_TRADES[coin_upper] = {
-                "entry_price": real_fill_price,
-                "live_ref_price": live_ref_price,
-                "entry_slippage_pct": round(slippage_pct, 3),
-                "current_price": real_fill_price,
-                "highest_price": real_fill_price,
-                "use_fixed_sl": use_fixed_sl,
-                "fixed_sl_price": fixed_sl_price,
-                "fixed_sl_pct": fixed_sl_pct,
-                "atr_sl_price": None,
-                "tp_pct": tp_pct_val,
-                "tp_price": tp_price,
-                "ttp_enabled": use_ttp,
-                "ttp_trail_pct": ttp_trail_pct,
-                "ttp_active": False,
-                "ttp_stop_price": None,
-                "be_active": False,
-                "trail_stop_price": None,
-                "amount": coin_amount,
-                "lot_sz": lot_sz,
-                "min_sz": min_sz,
-                "bought_at": get_sk_time_str(),
-                "opened_ts": time.time(),
-                "market_pair": okx_symbol,
-                "invested_usdc": actual_spent_usdc,
-                "entry_fee_usdc": entry_fee_est,
-                "est_total_fee_usdc": total_fee_est,
-                "gross_pnl_pct": 0.0,
-                "gross_pnl_usdc": 0.0,
-                "live_pnl_pct": round((-total_fee_est / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0, 3),
-                "live_pnl_usdc": round(-total_fee_est, 4),
-                "tf": CURRENT_TIMEFRAME,
-                "source": "MANUAL",
-                "ai_ctx": sc_ctx,
-            }
-            COIN_CYCLE_STATE[coin_upper] = "IN_POSITION"
-            save_persistent_data()
-            log_event(f"Manualny nakup [{CURRENT_TIMEFRAME}]: {okx_symbol} | Fill avgPx: {real_fill_price:.4f} (sklz {slippage_pct:+.2f}%)", persist=True)
-            return JSONResponse({"status": "success", "symbol": okx_symbol})
-        except Exception as e:
-            return JSONResponse({"status": "error", "message": str(e)})
+    clean_c = coin.upper().strip()
+    sym = clean_c if "-" in clean_c else f"{clean_c}-USDC"
+    ok, msg = await execute_autonomous_buy(sym, source_tag="MANUAL_BUY", ai_ctx=MARKET_SCANNER_CACHE.get(sym.split("-")[0], {}).get("ai_ctx"), force_manual=True)
+    return JSONResponse({"status": "success" if ok else "error", "message": msg})
 
 
 @app.post("/api/sell-coin/{coin}")
 async def sell_single_coin(coin: str):
-    coin_upper = coin.upper().strip()
-    if coin_upper not in ACTIVE_TRADES:
-        return JSONResponse({"status": "error", "message": f"Pozicia {coin_upper} nie je otvorena."})
-    symbol = ACTIVE_TRADES[coin_upper]["market_pair"]
-    await close_trade_position(coin_upper, f"Rucny Emergency predaj ({symbol})")
-    return JSONResponse({"status": "success", "sold": symbol})
+    ok, msg = await close_trade_position(coin, "Manuálny predaj (SELL)")
+    return JSONResponse({"status": "success" if ok else "error", "message": msg})
 
 
 @app.post("/api/sell-now")
 async def sell_now():
-    if not ACTIVE_TRADES:
-        return JSONResponse({"status": "error", "message": "Ziadna aktivna pozicia na predaj."})
-    sold = []
-    for coin in list(ACTIVE_TRADES.keys()):
-        if coin not in ACTIVE_TRADES:
-            continue
-        symbol = ACTIVE_TRADES[coin]["market_pair"]
-        await close_trade_position(coin, "Rucny okamzity predaj (Emergency)")
-        sold.append(symbol)
-    return JSONResponse({"status": "success", "sold": sold})
+    coins = list(ACTIVE_TRADES.keys())
+    if not coins:
+        return JSONResponse({"status": "error", "message": "Ziadne otvorene pozicie na predaj."})
+    sold = 0
+    for c in coins:
+        ok, _ = await close_trade_position(c, "Okamžitý predaj (SELL ALL)")
+        if ok:
+            sold += 1
+    return JSONResponse({"status": "success", "message": f"Uzavretych {sold} pozicii."})
 
 
 HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
@@ -2976,7 +2421,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX MATRIX_SCALPER_v1_BOT + SAR & AI Poradca (30M Nativny · Real Fill)</title>
+    <title>APEX RSI LEVELS BOT (Realne sviecky + AI)</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -3044,10 +2489,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-family: var(--font-mono); font-size: 0.63rem; font-weight: 700;
             color: var(--accent-cyan); letter-spacing: 0.08em; text-transform: uppercase;
         }
-        .quantum-badge-dot {
-            width: 6px; height: 6px; border-radius: 50%;
-            background: var(--accent-cyan); box-shadow: 0 0 8px var(--accent-cyan);
-        }
+        .quantum-badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-cyan); box-shadow: 0 0 8px var(--accent-cyan); }
         .brand h1 { font-size: 1.15rem; font-weight: 800; color: var(--accent-white); letter-spacing: -0.02em; font-family: var(--font-mono); }
         .telemetry-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: 0.7rem; color: var(--text-secondary); font-family: var(--font-mono); }
         .telemetry-item { display: inline-flex; align-items: center; gap: 5px; }
@@ -3070,37 +2512,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .btn-sell:disabled { opacity: 0.28; cursor: not-allowed; background: var(--bg-input); color: var(--text-muted); border-color: var(--border-subtle); filter: none; }
         .btn-reset-top { border-color: rgba(244, 63, 94, 0.65); color: #fda4af; background: rgba(244, 63, 94, 0.12); }
         .btn-reset-top:hover { background: rgba(244, 63, 94, 0.25); color: #fff; border-color: #f43f5e; }
-        .control-ribbon {
-            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-            gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);
-        }
+        .control-ribbon { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
         .ribbon-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-        .ribbon-label {
-            font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-            letter-spacing: 0.07em; color: var(--text-muted); margin-right: 4px; font-family: var(--font-mono);
-        }
+        .ribbon-label { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted); margin-right: 4px; font-family: var(--font-mono); }
         .btn-mini { padding: 4px 8px; font-size: 0.65rem; }
-        .custom-buy-box {
-            display: inline-flex; align-items: center; gap: 4px;
-            border: 1px solid var(--border-strong); padding: 2px 4px 2px 8px;
-            border-radius: 6px; background: var(--bg-input);
-        }
-        .custom-buy-input {
-            background: transparent; border: none; color: var(--accent-white);
-            font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600;
-            width: 58px; outline: none; text-transform: uppercase;
-        }
+        .custom-buy-box { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-strong); padding: 2px 4px 2px 8px; border-radius: 6px; background: var(--bg-input); }
+        .custom-buy-input { background: transparent; border: none; color: var(--accent-white); font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600; width: 58px; outline: none; text-transform: uppercase; }
         .status-bar { padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
         .status-left { display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 0.73rem; font-weight: 600; color: var(--accent-amber); }
         .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald); box-shadow: 0 0 10px var(--accent-emerald); animation: pulseGlow 2s infinite; }
         @keyframes pulseGlow { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(0.85); } }
         .status-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .update-tag { font-family: var(--font-mono); font-size: 0.66rem; color: var(--text-muted); }
-        .regime-badge {
-            display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
-            border-radius: 5px; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700;
-            letter-spacing: 0.05em; border: 1px solid var(--border-strong);
-        }
+        .regime-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 5px; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; border: 1px solid var(--border-strong); }
         .regime-bull { color: var(--accent-emerald); background: var(--accent-emerald-dim); border-color: rgba(16, 185, 129, 0.45); }
         .regime-bear { color: var(--accent-crimson); background: var(--accent-crimson-dim); border-color: rgba(244, 63, 94, 0.45); }
         .regime-sideways { color: var(--accent-amber); background: var(--accent-amber-dim); border-color: rgba(245, 158, 11, 0.55); }
@@ -3112,11 +2536,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .visual-desk-grid { display: grid; grid-template-columns: 1.48fr 1.22fr; gap: 12px; }
         .visual-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
         .visual-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-        .visual-title {
-            font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700;
-            color: var(--accent-white); text-transform: uppercase; letter-spacing: 0.06em;
-            display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-        }
+        .visual-title { font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700; color: var(--accent-white); text-transform: uppercase; letter-spacing: 0.06em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .live-pill { font-size: 0.58rem; padding: 2px 7px; border-radius: 999px; background: var(--accent-emerald-dim); color: var(--accent-emerald); border: 1px solid rgba(16, 185, 129, 0.35); font-weight: 700; }
         .violet-pill { font-size: 0.58rem; padding: 2px 7px; border-radius: 999px; background: var(--accent-violet-dim); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.38); font-weight: 700; }
         .chart-legend { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-family: var(--font-mono); font-size: 0.63rem; color: var(--text-secondary); }
@@ -3159,9 +2579,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .settings-group-title { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
         .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.72rem; color: var(--text-secondary); }
         .setting-row label { flex: 1; cursor: pointer; }
-        .setting-input, .setting-select { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; outline: none; text-align: right; }
-        .setting-input { width: 74px; }
-        .setting-select { width: 126px; text-align: left; }
+        .setting-input { background: #070d1b; border: 1px solid var(--border-strong); color: var(--text-primary); font-family: var(--font-mono); border-radius: 5px; padding: 4px 7px; font-size: 0.68rem; outline: none; text-align: right; width: 78px; }
         .setting-checkbox { width: 15px; height: 15px; accent-color: var(--accent-cyan); cursor: pointer; }
         .settings-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 11px; }
         .save-status { font-family: var(--font-mono); font-size: 0.68rem; color: var(--accent-emerald); font-weight: 600; }
@@ -3200,16 +2618,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="header-top">
                 <div class="brand">
                     <div class="brand-title-row">
-                        <span class="quantum-badge"><span class="quantum-badge-dot"></span>QUANTUM NEURAL GRID</span>
-                        <h1>APEX MATRIX_SCALPER_v1_BOT + SAR &amp; AI</h1>
+                        <span class="quantum-badge"><span class="quantum-badge-dot"></span>RSI LEVELS ENGINE (10-100)</span>
+                        <h1>APEX RSI STRATEGY + AI (REALNE SVIECKY OKX)</h1>
                     </div>
                     <div class="telemetry-strip">
-                        <span class="telemetry-item" id="header-pair">Demo exekucia (Real avgPx Fill · Live OKX data · Bjorgum SAR)</span>
+                        <span class="telemetry-item" id="header-pair">Klasicke sviecky OKX · BUY zdola nahor / SELL zhora nadol</span>
                         <span class="telemetry-item">Zostatok: <span id="header-balance" class="telemetry-val">-- USDC</span></span>
-                        <span class="telemetry-item">Prioritny TF: <span id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</span></span>
-                        <span class="telemetry-item">BE / TTP / SL: <span id="header-ai" class="telemetry-val-cyan">+{{ SETTINGS.be_trigger_pct }}% | +{{ SETTINGS.tp_pct }}%/-{{ SETTINGS.ttp_trail_pct }}% | -{{ SETTINGS.fixed_sl_pct }}%</span></span>
+                        <span class="telemetry-item">TF: <span id="header-tf" class="telemetry-val">{{ CURRENT_TIMEFRAME }}</span></span>
                         <span class="telemetry-item">AI Presnosť (TG): <span id="header-ai-tg-acc" class="telemetry-val-cyan">0.0% (0/0)</span></span>
-                        <span class="telemetry-item">Shadow SAR WR: <span id="header-shadow-wr" class="telemetry-val-cyan">0.0% (0W / 0L)</span></span>
+                        <span class="telemetry-item">Shadow RSI WR: <span id="header-shadow-wr" class="telemetry-val-cyan">0.0% (0W / 0L)</span></span>
                     </div>
                 </div>
 
@@ -3306,8 +2723,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="quantum-panel visual-card" id="center-ai-learning-card">
                 <div class="visual-header">
                     <div class="visual-title">
-                        <span>AI Poradca &amp; Pamäť obchodov (Bez blokovania)</span>
-                        <span class="live-pill">OBSERVE &amp; ADVISE</span>
+                        <span>AI Poradca &amp; Pamäť RSI obchodov</span>
+                        <span class="live-pill">LEARNING ACTIVE</span>
                         <span class="violet-pill" id="ai-card-tf-pill">{{ CURRENT_TIMEFRAME }}</span>
                     </div>
                     <div class="ribbon-group">
@@ -3327,7 +2744,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-tg-hits">0 správnych z 0 tipov</div>
                     </div>
                     <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:7px;padding:9px 10px;">
-                        <div class="stat-label" style="font-size:0.58rem;">Shadow SAR Simulátor</div>
+                        <div class="stat-label" style="font-size:0.58rem;">Shadow RSI Simulátor</div>
                         <div class="stat-value" style="font-size:1.05rem;margin-top:3px;" id="ai-card-shadow-wr">0.0%</div>
                         <div class="stat-sub" style="font-size:0.58rem;" id="ai-card-shadow-pnl">0 obchodov · +0.00 $</div>
                     </div>
@@ -3335,7 +2752,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 <div style="background:var(--bg-input);border:1px solid rgba(34,211,238,0.28);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
                     <div style="font-family:var(--font-mono);font-size:0.65rem;font-weight:700;color:var(--accent-cyan);">
-                        ŽIVÉ AI ODPORÚČANIA Z TOP 20 TOKENOV V TEJTO MINÚTE:
+                        ŽIVÉ AI ODPORÚČANIA Z TOP 20 TOKENOV (REALNE SVIECKY OKX):
                     </div>
                     <div id="ai-top3-advice-box" style="display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:0.64rem;color:var(--text-primary);">
                         <div>1. Analyzujem Top 20 tokenov na {{ CURRENT_TIMEFRAME }} grafe...</div>
@@ -3344,8 +2761,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 <div class="chart-legend" style="margin-top:auto;">
                     <div class="legend-items">
-                        <span><i class="legend-dot" style="background:#22d3ee;"></i>Skorý BE +0.5% -> TTP +1.3%</span>
-                        <span><i class="legend-dot" style="background:#10b981;"></i>Real OKX Fill Price (avgPx)</span>
+                        <span><i class="legend-dot" style="background:#10b981;"></i>RSI BUY (zdola nahor)</span>
+                        <span><i class="legend-dot" style="background:#f43f5e;"></i>RSI SELL (zhora nadol)</span>
+                        <span><i class="legend-dot" style="background:#22d3ee;"></i>SL + BE + TP/TTP ochrana</span>
                     </div>
                     <span id="ai-card-file-lbl" class="text-cyan">ai_trade_memory.json</span>
                 </div>
@@ -3384,8 +2802,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="top24-panel-col">
                         <div id="top5m-pick-banner" style="padding:7px 9px;border-radius:6px;background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.35);font-family:var(--font-mono);font-size:0.63rem;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                             <div>
-                                <b class="text-cyan" id="top5m-pick-headline">SAR PORADCA: Vyhodnocujem USDC Top Gainerov...</b>
-                                <div style="color:var(--text-secondary);font-size:0.59rem;margin-top:2px;" id="top5m-pick-reason">Hladam potvrdeny obrat Parabolic SAR na modry pri modrej T3 Fast.</div>
+                                <b class="text-cyan" id="top5m-pick-headline">RSI PORADCA: Vyhodnocujem USDC Top Gainerov...</b>
+                                <div style="color:var(--text-secondary);font-size:0.59rem;margin-top:2px;" id="top5m-pick-reason">Sledujem pretnutia nastavenych RSI hladin (10-100).</div>
                             </div>
                             <button class="btn btn-mini btn-on" id="top5m-focus-btn" style="display:none;" onclick="focusTop5mPick()">VYBRAT TOP 1</button>
                         </div>
@@ -3408,135 +2826,129 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Nastavenia Bjorgum SAR (30M Natívny OKX · 2-stupňová ochrana zisku · Real Fill Price)</span>
-                <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">BE: +{{ SETTINGS.be_trigger_pct }}% (na nulu) | TTP: +{{ SETTINGS.tp_pct }}% / -{{ SETTINGS.ttp_trail_pct }}% | SL: -{{ SETTINGS.fixed_sl_pct }}%</span>
+                <span class="section-title">Nastavenia RSI stratégie (10-100) &amp; ochrany kapitálu</span>
+                <span id="pine-active-badge" class="text-yellow mono" style="font-size: 0.68rem;">
+                    RSI({{ SETTINGS.rsi_len }}) BUY&gt;{{ SETTINGS.rsi_buy_level|int }} / SELL&lt;{{ SETTINGS.rsi_sell_level|int }} · TP +{{ SETTINGS.tp_pct }}% · TTP -{{ SETTINGS.ttp_trail_pct }}% · BE +{{ SETTINGS.be_trigger_pct }}% · SL -{{ SETTINGS.fixed_sl_pct }}%
+                </span>
             </div>
             <div class="quantum-panel settings-panel">
                 <div class="ai-readiness-box">
                     <div class="ai-readiness-top">
-                        <span id="ai-learned-summary" class="text-yellow">Logika: 1. stupeň Skorý Break-Even pri +0.50% (posunie na nákup + poplatky) -> 2. stupeň Trailing TP pri +1.30% (-0.35% odstup) -> Havarijný SL -1.50%</span>
-                        <button class="btn btn-mini btn-on" onclick="manualScanGainers()">OBNOVIT SAR SKENER</button>
+                        <span id="ai-learned-summary" class="text-cyan">Aktívna logika: RSI na reálnych sviečkach OKX · Nákup pri pretnutí spodnej hladiny nahor, predaj pri pretnutí hornej hladiny nadol + SL/BE/TP/TTP.</span>
+                        <button class="btn btn-mini btn-on" onclick="manualScanGainers()">OBNOVIT RSI SKENER</button>
                     </div>
                     <div class="progress-track">
                         <div id="ai-readiness-bar" class="progress-fill"></div>
                     </div>
                     <div class="ai-readiness-top" style="font-size: 0.64rem; color: var(--text-secondary);">
-                        <span id="shadow-sim-summary">Shadow SAR simulator: nacitavam...</span>
+                        <span id="shadow-sim-summary">Shadow RSI simulator: nacitavam...</span>
                     </div>
                 </div>
 
                 <div class="quick-grid">
                     <div class="settings-group">
-                        <div class="settings-group-title">1. SAR Vstup, Potvrdenie &amp; T3 Filter</div>
+                        <div class="settings-group-title">1. RSI Hladiny (10 - 100)</div>
                         <div class="setting-row">
-                            <label for="sar-only-confirmed">Len uzavreté sviečky (SAR/T3)</label>
-                            <input type="checkbox" id="sar-only-confirmed" class="setting-checkbox" {% if SETTINGS.only_confirmed %}checked{% endif %}>
+                            <label for="cfg-rsi-len">RSI Dĺžka</label>
+                            <input type="number" id="cfg-rsi-len" class="setting-input" min="2" max="100" step="1" value="{{ SETTINGS.rsi_len }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-early-enabled">Skorší nákup pred SAR</label>
-                            <input type="checkbox" id="sar-early-enabled" class="setting-checkbox" {% if SETTINGS.early_entry_enabled %}checked{% endif %}>
+                            <label for="cfg-rsi-buy">Spodná hladina - NÁKUP (10-100)</label>
+                            <input type="number" id="cfg-rsi-buy" class="setting-input" min="10" max="100" step="1" value="{{ SETTINGS.rsi_buy_level }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-early-dist">Odstup pre skorší vstup (%)</label>
-                            <input type="number" id="sar-early-dist" class="setting-input" min="0.01" max="2.0" step="0.01" value="{{ SETTINGS.early_entry_dist_pct }}">
+                            <label for="cfg-rsi-sell">Horná hladina - PREDAJ (10-100)</label>
+                            <input type="number" id="cfg-rsi-sell" class="setting-input" min="10" max="100" step="1" value="{{ SETTINGS.rsi_sell_level }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-whipsaw-sec">Zámok po nákupe (sek.)</label>
-                            <input type="number" id="sar-whipsaw-sec" class="setting-input" min="0" max="1800" step="10" value="{{ SETTINGS.anti_whipsaw_sec }}">
+                            <label for="cfg-exit-rsi-sell">Predať pri pretnutí hornej hladiny nadol</label>
+                            <input type="checkbox" id="cfg-exit-rsi-sell" class="setting-checkbox" {% if SETTINGS.exit_on_rsi_sell %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-t3-len">Perióda T3 Fast</label>
-                            <input type="number" id="sar-t3-len" class="setting-input" min="1" max="100" step="1" value="{{ SETTINGS.t3_len }}">
+                            <label for="cfg-only-confirmed">Len uzavreté sviečky (bez preblikávania)</label>
+                            <input type="checkbox" id="cfg-only-confirmed" class="setting-checkbox" {% if SETTINGS.only_confirmed %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-t3-vfactor">Faktor T3 Fast</label>
-                            <input type="number" id="sar-t3-vfactor" class="setting-input" min="0.0" max="1.0" step="0.05" value="{{ SETTINGS.t3_vfactor }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-start">SAR Start / Inc</label>
-                            <input type="number" id="sar-start" class="setting-input" min="0.001" max="0.5" step="0.001" value="{{ SETTINGS.sar_start }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-max">SAR Maximum</label>
-                            <input type="number" id="sar-max" class="setting-input" min="0.01" max="1.0" step="0.01" value="{{ SETTINGS.sar_max }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-strict-cycle">Cyklus BUY -&gt; SELL -&gt; BUY</label>
-                            <input type="checkbox" id="sar-strict-cycle" class="setting-checkbox" {% if SETTINGS.strict_buy_sell_cycle %}checked{% endif %}>
+                            <label for="cfg-strict-cycle">Cyklus BUY -&gt; SELL -&gt; BUY</label>
+                            <input type="checkbox" id="cfg-strict-cycle" class="setting-checkbox" {% if SETTINGS.strict_buy_sell_cycle %}checked{% endif %}>
                         </div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">2. Cieľ TP (1.3%) a Trailing TP</div>
+                        <div class="settings-group-title">2. TP &amp; Trailing Take-Profit (TTP)</div>
                         <div class="setting-row">
-                            <label for="sar-tp-pct">Cieľ TP aktivácia (%)</label>
-                            <input type="number" id="sar-tp-pct" class="setting-input" min="0.05" max="500.0" step="0.05" value="{{ SETTINGS.tp_pct }}">
+                            <label for="cfg-tp-pct">Cieľ TP pre aktiváciu TTP (%)</label>
+                            <input type="number" id="cfg-tp-pct" class="setting-input" min="0.05" max="500.0" step="0.05" value="{{ SETTINGS.tp_pct }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-use-ttp">Trailing TP (TTP) zapnutý</label>
-                            <input type="checkbox" id="sar-use-ttp" class="setting-checkbox" {% if SETTINGS.use_ttp %}checked{% endif %}>
+                            <label for="cfg-use-ttp">Trailing TP (TTP) zapnutý</label>
+                            <input type="checkbox" id="cfg-use-ttp" class="setting-checkbox" {% if SETTINGS.use_ttp %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-ttp-trail">Odstup TTP z maxima (%)</label>
-                            <input type="number" id="sar-ttp-trail" class="setting-input" min="0.01" max="50.0" step="0.01" value="{{ SETTINGS.ttp_trail_pct }}">
+                            <label for="cfg-ttp-trail">Odstup TTP z maxima (%)</label>
+                            <input type="number" id="cfg-ttp-trail" class="setting-input" min="0.01" max="50.0" step="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-use-fixed-sl">Havarijný SL zapnutý</label>
-                            <input type="checkbox" id="sar-use-fixed-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}>
+                            <label for="cfg-use-trailing">Klasický Trailing Stop zapnutý</label>
+                            <input type="checkbox" id="cfg-use-trailing" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-fixed-sl-pct">Havarijný Stop-Loss (%)</label>
-                            <input type="number" id="sar-fixed-sl-pct" class="setting-input" min="0.1" max="50.0" step="0.05" value="{{ SETTINGS.fixed_sl_pct }}">
-                        </div>
-                    </div>
-
-                    <div class="settings-group">
-                        <div class="settings-group-title">3. Skorý Break-Even (na nulu)</div>
-                        <div class="setting-row">
-                            <label for="sar-use-be">Skorý Break-Even zapnutý</label>
-                            <input type="checkbox" id="sar-use-be" class="setting-checkbox" {% if SETTINGS.use_breakeven %}checked{% endif %}>
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-be-trigger">Zisk % pre posun na nulu</label>
-                            <input type="number" id="sar-be-trigger" class="setting-input" min="0.05" max="50.0" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-use-trailing">Klasický Trailing Stop</label>
-                            <input type="checkbox" id="sar-use-trailing" class="setting-checkbox" {% if SETTINGS.use_trailing %}checked{% endif %}>
-                        </div>
-                        <div class="setting-row">
-                            <label for="sar-trail-pct">Vzdialenosť TS (%)</label>
-                            <input type="number" id="sar-trail-pct" class="setting-input" min="0.1" max="50.0" step="0.1" value="{{ SETTINGS.trail_pct }}">
+                            <label for="cfg-trail-pct">Vzdialenosť Trailing Stop (%)</label>
+                            <input type="number" id="cfg-trail-pct" class="setting-input" min="0.1" max="50.0" step="0.1" value="{{ SETTINGS.trail_pct }}">
                         </div>
                     </div>
 
                     <div class="settings-group">
-                        <div class="settings-group-title">4. AI Telegram Poradca &amp; Poplatky</div>
+                        <div class="settings-group-title">3. Break-Even (BE) &amp; Stop-Loss (SL)</div>
                         <div class="setting-row">
-                            <label for="sar-ai-tg">AI tipy na Telegram</label>
-                            <input type="checkbox" id="sar-ai-tg" class="setting-checkbox" {% if SETTINGS.ai_tg_notify %}checked{% endif %}>
+                            <label for="cfg-use-be">Break-Even (BE) zapnutý</label>
+                            <input type="checkbox" id="cfg-use-be" class="setting-checkbox" {% if SETTINGS.use_breakeven %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-ai-min-prob">Min. zhoda pre TG tip (%)</label>
-                            <input type="number" id="sar-ai-min-prob" class="setting-input" min="40" max="95" step="1" value="{{ SETTINGS.ai_tg_min_prob }}">
+                            <label for="cfg-be-trigger">Zisk % pre posun na Break-Even</label>
+                            <input type="number" id="cfg-be-trigger" class="setting-input" min="0.05" max="50.0" step="0.05" value="{{ SETTINGS.be_trigger_pct }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-sim-fees">Simulovať OKX poplatky</label>
-                            <input type="checkbox" id="sar-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                            <label for="cfg-use-fixed-sl">Fixný Stop-Loss (SL) zapnutý</label>
+                            <input type="checkbox" id="cfg-use-fixed-sl" class="setting-checkbox" {% if SETTINGS.use_fixed_sl %}checked{% endif %}>
                         </div>
                         <div class="setting-row">
-                            <label for="sar-taker-fee">Poplatok za 1 stranu (%)</label>
-                            <input type="number" id="sar-taker-fee" class="setting-input" min="0.00" max="2.00" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                            <label for="cfg-fixed-sl-pct">Fixný Stop-Loss (%)</label>
+                            <input type="number" id="cfg-fixed-sl-pct" class="setting-input" min="0.1" max="50.0" step="0.1" value="{{ SETTINGS.fixed_sl_pct }}">
                         </div>
                         <div class="setting-row">
-                            <label for="sar-shadow-enabled">Imaginárny SAR simulátor</label>
-                            <input type="checkbox" id="sar-shadow-enabled" class="setting-checkbox" {% if SETTINGS.shadow_sim_enabled %}checked{% endif %}>
+                            <label for="cfg-whipsaw-sec">Ochrana proti výkyvu (sek.)</label>
+                            <input type="number" id="cfg-whipsaw-sec" class="setting-input" min="0" max="3600" step="10" value="{{ SETTINGS.anti_whipsaw_sec }}">
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">4. AI Poradca, Simulátor &amp; Poplatky</div>
+                        <div class="setting-row">
+                            <label for="cfg-ai-tg">AI tipy a vyhodnotenia na Telegram</label>
+                            <input type="checkbox" id="cfg-ai-tg" class="setting-checkbox" {% if SETTINGS.ai_tg_notify %}checked{% endif %}>
+                        </div>
+                        <div class="setting-row">
+                            <label for="cfg-ai-min-prob">Min. AI zhoda pre Telegram (%)</label>
+                            <input type="number" id="cfg-ai-min-prob" class="setting-input" min="40" max="95" step="1" value="{{ SETTINGS.ai_tg_min_prob }}">
+                        </div>
+                        <div class="setting-row">
+                            <label for="cfg-sim-fees">Simulovať OKX poplatky</label>
+                            <input type="checkbox" id="cfg-sim-fees" class="setting-checkbox" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                        </div>
+                        <div class="setting-row">
+                            <label for="cfg-taker-fee">Poplatok za 1 stranu (%)</label>
+                            <input type="number" id="cfg-taker-fee" class="setting-input" min="0.00" max="2.00" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                        </div>
+                        <div class="setting-row">
+                            <label for="cfg-shadow-enabled">Imaginárny RSI simulátor (AI učenie)</label>
+                            <input type="checkbox" id="cfg-shadow-enabled" class="setting-checkbox" {% if SETTINGS.shadow_sim_enabled %}checked{% endif %}>
                         </div>
                     </div>
                 </div>
 
                 <div class="settings-footer">
-                    <span id="pine-save-status" class="save-status">Pripravene (30M Nativny OKX · BE +0.5% -> TTP +1.3%/-0.35% -> SL -1.5%).</span>
+                    <span id="pine-save-status" class="save-status">Pripravené na nastavenie a uloženie.</span>
                     <div class="ribbon-group">
                         <button class="btn btn-mini btn-reset-top" onclick="cleanResetLearning()">ÚPLNÝ RESET STRÁNKY (OD ZAČIATKU)</button>
                         <button class="btn btn-on" onclick="saveStrategySettings()">ULOZIT NASTAVENIA</button>
@@ -3547,7 +2959,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Imaginárne („Shadow“) SAR obchody (trénujú AI pamäť)</span>
+                <span class="section-title">Imaginárne („Shadow“) RSI obchody (trénujú AI pamäť)</span>
                 <span id="shadow-badge-detail" class="text-cyan mono" style="font-size: 0.68rem;">WR: 0.0% · 0W / 0L · Otvorene: 0</span>
             </div>
             <div class="quantum-panel table-card">
@@ -3564,7 +2976,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             </tr>
                         </thead>
                         <tbody id="shadow-trades-body">
-                            <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne SAR obchody.</td></tr>
+                            <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne RSI obchody.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -3573,7 +2985,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Aktivne pozicie (Skutočný Fill avgPx)</span>
+                <span class="section-title">Aktivne pozicie</span>
                 <span id="active-positions-count" class="text-cyan mono" style="font-size: 0.68rem;">0 / {{ SETTINGS.max_parallel }}</span>
             </div>
             <div class="quantum-panel table-card">
@@ -3582,14 +2994,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <thead>
                             <tr>
                                 <th>Par</th>
-                                <th>Vstup (Fill)</th>
+                                <th>Vstup</th>
                                 <th>Aktualna</th>
                                 <th>Mnozstvo</th>
                                 <th>Investicia</th>
                                 <th>Poplatky</th>
                                 <th>Cisty PnL</th>
                                 <th>Hruby PnL</th>
-                                <th>Ochrana (SL / TTP / TS / BE)</th>
+                                <th>Ochrana</th>
                                 <th>Akcia</th>
                             </tr>
                         </thead>
@@ -3603,7 +3015,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section>
             <div class="section-header">
-                <span class="section-title">Trhovy skener (zive SAR + T3 data &amp; AI skore)</span>
+                <span class="section-title">Trhovy skener (realne RSI hladiny z OKX &amp; AI skore)</span>
                 <div class="filter-bar">
                     <input type="text" id="scanner-search" class="filter-input" placeholder="Hladat par..." oninput="renderScannerTable()">
                     <button class="btn btn-mini btn-active-pill" id="filter-all" onclick="setScannerFilter('ALL')">Vsetky</button>
@@ -3618,8 +3030,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <tr>
                                 <th>Par</th>
                                 <th>Cena</th>
-                                <th>SAR Odstup</th>
-                                <th>Stav SAR &amp; T3</th>
+                                <th>RSI</th>
+                                <th>Stav hladín</th>
                                 <th>AI Odhad</th>
                                 <th>Pozicia</th>
                                 <th>Break-Even</th>
@@ -3673,7 +3085,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <button class="btn btn-mini" id="log-filter-ERROR" onclick="setLogFilter('ERROR')">Chyby</button>
                     <a href="/api/download-logs-24h?fmt=log" download class="btn btn-mini" style="text-decoration:none;">STIAHNUŤ 24H LOGY (.LOG)</a>
                     <a href="/api/download-logs-24h?fmt=json" download class="btn btn-mini" style="text-decoration:none;">24H (.JSON)</a>
-                    <button type="button" class="btn btn-mini" id="regime-filter-btn" onclick="toggleRegimeFilter()">BEAR/SIDEWAYS: ON</button>
+                    <button type="button" class="btn btn-mini" id="regime-filter-btn" onclick="toggleRegimeFilter()">BEAR/SIDEWAYS: OFF</button>
                     <button class="btn btn-mini" style="border-color:rgba(244,63,94,0.45);color:#fda4af;" onclick="clearSystemLogs()">VYCISTIT LOGY</button>
                 </div>
             </div>
@@ -3810,25 +3222,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (volEl) volEl.textContent = formatCompactUsd(item.volUsd24h);
         }
 
-        function computeBestSarPick(list) {
+        function computeBestRsiPick(list) {
             if (!Array.isArray(list) || !list.length) return null;
             let best = null;
             for (const item of list) {
                 const sc = latestScannerData[item.coin] || {};
                 const chg = Number(item.chg24h || 0);
                 const volM = Number(item.volUsd24h || 0) / 1e6;
-                const isSarBull = String(sc.sar_state || "").includes("MODRY") || sc.signal === "BUY";
-                const overheated = chg > 45.0;
-                let score = Math.min(25, Math.max(0, chg)) * 1.4 + Math.min(25, Math.log10(Math.max(1, volM)) * 10);
-                if (isSarBull) score += 22;
-                if (sc.signal === "BUY") score += 18;
-                if (overheated) score -= 18;
-                const reasons = [];
-                reasons.push("24h " + (chg >= 0 ? "+" : "") + chg.toFixed(1) + "%");
-                reasons.push("objem " + formatCompactUsd(item.volUsd24h));
-                if (sc.signal === "BUY") reasons.push("MODRY SAR + T3");
-                else if (isSarBull) reasons.push("Modry SAR trend");
-                if (overheated) reasons.push("pozor na prehriatie");
+                const rsiVal = Number(sc.rsi_val || 50);
+                let score = Math.min(25, Math.max(0, chg)) * 1.3 + Math.min(25, Math.log10(Math.max(1, volM)) * 10);
+                if (sc.signal === "BUY") score += 25;
+                if (rsiVal > 35 && rsiVal < 65) score += 10;
+                const reasons = ["24h " + (chg >= 0 ? "+" : "") + chg.toFixed(1) + "%", "RSI " + rsiVal.toFixed(1)];
+                if (sc.signal === "BUY") reasons.push("RSI BUY signál");
                 if (!best || score > best.score) best = { item, score, reason: reasons.join(" · ") };
             }
             return best;
@@ -3837,19 +3243,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         function focusTop5mPick() {
             if (!top5mPickSymbol) return;
             selectChartCoin(top5mPickSymbol);
-            showToast("Vybrany SAR favorit: " + top5mPickSymbol + "/USDC", "ok");
+            showToast("Vybrany RSI favorit: " + top5mPickSymbol + "/USDC", "ok");
         }
 
         function renderTop24GainersList() {
             const wrap = document.getElementById("top24-volume-list");
             if (!wrap) return;
-            const pick = computeBestSarPick(top24GainersCache);
+            const pick = computeBestRsiPick(top24GainersCache);
             const headlineEl = document.getElementById("top5m-pick-headline");
             const reasonEl = document.getElementById("top5m-pick-reason");
             const focusBtn = document.getElementById("top5m-focus-btn");
             if (pick && headlineEl && reasonEl) {
                 top5mPickSymbol = pick.item.coin;
-                headlineEl.textContent = "SAR PORADCA: " + pick.item.pair + " (" + (pick.item.chg24h >= 0 ? "+" : "") + pick.item.chg24h.toFixed(2) + "%)";
+                headlineEl.textContent = "RSI PORADCA: " + pick.item.pair + " (" + (pick.item.chg24h >= 0 ? "+" : "") + pick.item.chg24h.toFixed(2) + "%)";
                 reasonEl.textContent = pick.reason;
                 if (focusBtn) {
                     focusBtn.style.display = "inline-flex";
@@ -3921,7 +3327,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
             if (sumEl) {
                 sumEl.textContent =
-                    "Shadow SAR simulator (" + (shadowInfo.enabled ? "ZAPNUTY" : "VYPNUTY") +
+                    "Shadow RSI simulator (" + (shadowInfo.enabled ? "ZAPNUTY" : "VYPNUTY") +
                     ") · WR: " + wrTxt +
                     " · Otvorene: " + Number(shadowInfo.open_count || 0) +
                     " · Cisty PnL: " + (Number(shadowInfo.net_pnl || 0) >= 0 ? "+" : "") + Number(shadowInfo.net_pnl || 0).toFixed(2) + " $";
@@ -3929,7 +3335,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (!body) return;
             const trades = Array.isArray(shadowInfo.recent_trades) ? shadowInfo.recent_trades : [];
             if (!trades.length) {
-                body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne SAR obchody.</td></tr>';
+                body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete imaginarne RSI obchody.</td></tr>';
                 return;
             }
             body.innerHTML = trades.map((t) => {
@@ -3941,7 +3347,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     "<tr>" +
                         "<td>" + (t.time || "--") + "</td>" +
                         "<td><b>" + (t.symbol || "--") + "</b> <span style='color:var(--text-muted)'>(" + (t.tf || "") + ")</span></td>" +
-                        "<td>" + (t.mode || "SAR_RED_DOT") + "</td>" +
+                        "<td>" + (t.mode || "RSI_LEVELS") + "</td>" +
                         "<td>" + formatPriceSmart(t.entry_price) + " &rarr; " + formatPriceSmart(t.exit_price) + "</td>" +
                         "<td>" + (t.reason || "--") + "</td>" +
                         "<td class='" + cls + "'>" + sign + pnlP.toFixed(2) + "% (" + sign + pnlU.toFixed(2) + " $)</td>" +
@@ -3977,13 +3383,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
             body.innerHTML = entries.map(([coin, info]) => {
                 const sig = info.signal || "WAIT";
-                const sigCls = sig === "BUY" ? "text-green" : (sig === "SELL" || sig === "T3_RED_BLOCK" ? "text-red" : (sig === "HOLD" ? "text-cyan" : "text-yellow"));
+                const sigCls = sig === "BUY" ? "text-green" : (sig === "SELL" || sig === "BLOCKED" ? "text-red" : (sig === "HOLD" ? "text-cyan" : "text-yellow"));
                 return (
                     "<tr>" +
                         "<td><b>" + info.symbol + "</b></td>" +
                         "<td>" + formatPriceSmart(info.price) + "</td>" +
-                        "<td>" + Number(info.oscillator || 0).toFixed(2) + "%</td>" +
-                        "<td>" + (info.impulse || info.sar_state || "--") + "</td>" +
+                        "<td class='text-cyan'>" + Number(info.rsi_val || 50).toFixed(1) + "</td>" +
+                        "<td>" + (info.rsi_state || "--") + "</td>" +
                         "<td class='text-cyan'>" + (info.ai_score || "--") + "</td>" +
                         "<td>" + (info.trade_status || "---") + "</td>" +
                         "<td>" + (info.be_status || "--") + "</td>" +
@@ -4076,27 +3482,29 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const coin = (inp?.value || "").trim().toUpperCase();
             if (!coin) { showToast("Zadajte ticker coinu (napr. SOL, SUI).", "err"); return; }
             const js = await postAction("/api/manual-buy/" + encodeURIComponent(coin));
-            if (js && js.status === "success") { if (inp) inp.value = ""; showToast("Manualny nakup odoslany: " + js.symbol, "ok"); }
+            if (js && js.status === "success") showToast(js.message || "Nakup odoslany", "ok");
         }
         async function sellSingleCoin(coin) {
-            await postAction("/api/sell-coin/" + encodeURIComponent(coin), "Rucny predaj", "Zatvorit poziciu " + coin + "-USDC?");
+            const js = await postAction("/api/sell-coin/" + encodeURIComponent(coin), "Predaj pozicie", "Zatvorit poziciu " + coin + "-USDC?");
+            if (js && js.status === "success") showToast(js.message || "Pozicia uzavreta", "ok");
         }
         async function sellNow() {
-            await postAction("/api/sell-now", "Zatvorit vsetky pozicie", "Naozaj chcete okamzite predat vsetky otvorene pozicie?");
+            const js = await postAction("/api/sell-now", "Predaj vsetkych pozicii", "Zatvorit vsetky otvorene pozicie?");
+            if (js && js.status === "success") showToast(js.message || "Vsetky pozicie uzavrete", "ok");
         }
         async function manualScanGainers() {
             const js = await postAction("/api/scan-top-gainers");
-            if (js && js.status === "success") showToast("SAR Top Gainers skener aktualizovany.", "ok");
+            if (js && js.status === "success") showToast("RSI Top Gainers skener aktualizovany.", "ok");
         }
         async function cleanResetLearning() {
             const js = await postAction(
                 "/api/clean-reset-learning",
                 "ÚPLNÝ RESET APEX STRÁNKY",
-                "Naozaj chcete vymazať celú históriu obchodov, Shadow obchody, AI pamäť a nastaviť 30M TF (BE +0.5% / TTP +1.3% / SL -1.5%)?"
+                "Naozaj chcete vymazať celú históriu obchodov, Shadow obchody, AI pamäť a obnoviť predvolené RSI nastavenia?"
             );
             if (js && js.status === "success") {
                 await refreshStatus();
-                showToast("APEX stránka bola kompletne vyresetovaná na 30M preset!", "ok");
+                showToast("APEX stránka bola kompletne vyresetovaná!", "ok");
             }
         }
         async function clearSystemLogs() {
@@ -4112,58 +3520,52 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (!s) return;
             const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = v; };
             const setChk = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.checked = Boolean(v); };
-            setChk("sar-only-confirmed", s.only_confirmed);
-            setChk("sar-early-enabled", s.early_entry_enabled);
-            setVal("sar-early-dist", s.early_entry_dist_pct);
-            setVal("sar-whipsaw-sec", s.anti_whipsaw_sec);
-            setVal("sar-t3-len", s.t3_len);
-            setVal("sar-t3-vfactor", s.t3_vfactor);
-            setVal("sar-start", s.sar_start);
-            setVal("sar-max", s.sar_max);
-            setChk("sar-strict-cycle", s.strict_buy_sell_cycle);
-            setVal("sar-tp-pct", s.tp_pct);
-            setChk("sar-use-ttp", s.use_ttp);
-            setVal("sar-ttp-trail", s.ttp_trail_pct);
-            setChk("sar-use-fixed-sl", s.use_fixed_sl);
-            setVal("sar-fixed-sl-pct", s.fixed_sl_pct);
-            setChk("sar-use-be", s.use_breakeven);
-            setVal("sar-be-trigger", s.be_trigger_pct);
-            setChk("sar-use-trailing", s.use_trailing);
-            setVal("sar-trail-pct", s.trail_pct);
-            setChk("sar-ai-tg", s.ai_tg_notify);
-            setVal("sar-ai-min-prob", s.ai_tg_min_prob);
-            setChk("sar-sim-fees", s.simulate_fees);
-            setVal("sar-taker-fee", s.taker_fee_pct);
-            setChk("sar-shadow-enabled", s.shadow_sim_enabled);
+            setVal("cfg-rsi-len", s.rsi_len);
+            setVal("cfg-rsi-buy", s.rsi_buy_level);
+            setVal("cfg-rsi-sell", s.rsi_sell_level);
+            setChk("cfg-exit-rsi-sell", s.exit_on_rsi_sell);
+            setChk("cfg-only-confirmed", s.only_confirmed);
+            setChk("cfg-strict-cycle", s.strict_buy_sell_cycle);
+            setVal("cfg-tp-pct", s.tp_pct);
+            setChk("cfg-use-ttp", s.use_ttp);
+            setVal("cfg-ttp-trail", s.ttp_trail_pct);
+            setChk("cfg-use-trailing", s.use_trailing);
+            setVal("cfg-trail-pct", s.trail_pct);
+            setChk("cfg-use-be", s.use_breakeven);
+            setVal("cfg-be-trigger", s.be_trigger_pct);
+            setChk("cfg-use-fixed-sl", s.use_fixed_sl);
+            setVal("cfg-fixed-sl-pct", s.fixed_sl_pct);
+            setVal("cfg-whipsaw-sec", s.anti_whipsaw_sec);
+            setChk("cfg-ai-tg", s.ai_tg_notify);
+            setVal("cfg-ai-min-prob", s.ai_tg_min_prob);
+            setChk("cfg-sim-fees", s.simulate_fees);
+            setVal("cfg-taker-fee", s.taker_fee_pct);
+            setChk("cfg-shadow-enabled", s.shadow_sim_enabled);
         }
 
         async function saveStrategySettings() {
-            const sarStartVal = parseFloat(document.getElementById("sar-start")?.value || "0.043");
             const payload = {
-                only_confirmed: Boolean(document.getElementById("sar-only-confirmed")?.checked),
-                early_entry_enabled: Boolean(document.getElementById("sar-early-enabled")?.checked),
-                early_entry_dist_pct: parseFloat(document.getElementById("sar-early-dist")?.value || "0.15"),
-                anti_whipsaw_sec: parseInt(document.getElementById("sar-whipsaw-sec")?.value || "600", 10),
-                t3_len: parseInt(document.getElementById("sar-t3-len")?.value || "8", 10),
-                t3_vfactor: parseFloat(document.getElementById("sar-t3-vfactor")?.value || "0.7"),
-                sar_start: sarStartVal,
-                sar_inc: sarStartVal,
-                sar_max: parseFloat(document.getElementById("sar-max")?.value || "0.340"),
-                strict_buy_sell_cycle: Boolean(document.getElementById("sar-strict-cycle")?.checked),
-                tp_pct: parseFloat(document.getElementById("sar-tp-pct")?.value || "1.30"),
-                use_ttp: Boolean(document.getElementById("sar-use-ttp")?.checked),
-                ttp_trail_pct: parseFloat(document.getElementById("sar-ttp-trail")?.value || "0.35"),
-                use_fixed_sl: Boolean(document.getElementById("sar-use-fixed-sl")?.checked),
-                fixed_sl_pct: parseFloat(document.getElementById("sar-fixed-sl-pct")?.value || "1.50"),
-                use_breakeven: Boolean(document.getElementById("sar-use-be")?.checked),
-                be_trigger_pct: parseFloat(document.getElementById("sar-be-trigger")?.value || "0.50"),
-                use_trailing: Boolean(document.getElementById("sar-use-trailing")?.checked),
-                trail_pct: parseFloat(document.getElementById("sar-trail-pct")?.value || "1.50"),
-                ai_tg_notify: Boolean(document.getElementById("sar-ai-tg")?.checked),
-                ai_tg_min_prob: parseFloat(document.getElementById("sar-ai-min-prob")?.value || "62"),
-                simulate_fees: Boolean(document.getElementById("sar-sim-fees")?.checked),
-                taker_fee_pct: parseFloat(document.getElementById("sar-taker-fee")?.value || "0.05"),
-                shadow_sim_enabled: Boolean(document.getElementById("sar-shadow-enabled")?.checked),
+                rsi_len: parseInt(document.getElementById("cfg-rsi-len")?.value || "14", 10),
+                rsi_buy_level: parseFloat(document.getElementById("cfg-rsi-buy")?.value || "40"),
+                rsi_sell_level: parseFloat(document.getElementById("cfg-rsi-sell")?.value || "60"),
+                exit_on_rsi_sell: Boolean(document.getElementById("cfg-exit-rsi-sell")?.checked),
+                only_confirmed: Boolean(document.getElementById("cfg-only-confirmed")?.checked),
+                strict_buy_sell_cycle: Boolean(document.getElementById("cfg-strict-cycle")?.checked),
+                tp_pct: parseFloat(document.getElementById("cfg-tp-pct")?.value || "1.50"),
+                use_ttp: Boolean(document.getElementById("cfg-use-ttp")?.checked),
+                ttp_trail_pct: parseFloat(document.getElementById("cfg-ttp-trail")?.value || "0.40"),
+                use_trailing: Boolean(document.getElementById("cfg-use-trailing")?.checked),
+                trail_pct: parseFloat(document.getElementById("cfg-trail-pct")?.value || "1.20"),
+                use_breakeven: Boolean(document.getElementById("cfg-use-be")?.checked),
+                be_trigger_pct: parseFloat(document.getElementById("cfg-be-trigger")?.value || "0.60"),
+                use_fixed_sl: Boolean(document.getElementById("cfg-use-fixed-sl")?.checked),
+                fixed_sl_pct: parseFloat(document.getElementById("cfg-fixed-sl-pct")?.value || "1.60"),
+                anti_whipsaw_sec: parseInt(document.getElementById("cfg-whipsaw-sec")?.value || "300", 10),
+                ai_tg_notify: Boolean(document.getElementById("cfg-ai-tg")?.checked),
+                ai_tg_min_prob: parseFloat(document.getElementById("cfg-ai-min-prob")?.value || "60"),
+                simulate_fees: Boolean(document.getElementById("cfg-sim-fees")?.checked),
+                taker_fee_pct: parseFloat(document.getElementById("cfg-taker-fee")?.value || "0.05"),
+                shadow_sim_enabled: Boolean(document.getElementById("cfg-shadow-enabled")?.checked),
             };
             try {
                 const res = await fetch("/api/update-strategy-settings", {
@@ -4175,7 +3577,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (js.status === "success") {
                     const st = document.getElementById("pine-save-status");
                     if (st) st.textContent = "Nastavenia ulozene o " + new Date().toLocaleTimeString("sk-SK");
-                    showToast("Nastavenia SAR + AI ulozene.", "ok");
+                    const bdg = document.getElementById("pine-active-badge");
+                    if (bdg && js.settings) {
+                        bdg.textContent = "RSI(" + js.settings.rsi_len + ") BUY>" + Number(js.settings.rsi_buy_level).toFixed(0) +
+                            " / SELL<" + Number(js.settings.rsi_sell_level).toFixed(0) +
+                            " · TP +" + js.settings.tp_pct + "% · TTP -" + js.settings.ttp_trail_pct +
+                            "% · BE +" + js.settings.be_trigger_pct + "% · SL -" + js.settings.fixed_sl_pct + "%";
+                    }
+                    showToast("RSI a ochranné nastavenia uložené.", "ok");
                     await refreshStatus();
                 } else {
                     showToast(js.message || "Chyba pri ukladani.", "err");
@@ -4206,11 +3615,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const feeU = Number(t.est_total_fee_usdc || 0);
                 const netCls = netU >= 0 ? "text-green" : "text-red";
                 const grCls = grU >= 0 ? "text-green" : "text-red";
-                const prot = [];
-                if (t.be_active) prot.push("BE AKTIVNY (0.00%)");
-                if (t.ttp_active && t.ttp_stop_price) prot.push("TTP " + formatPriceSmart(t.ttp_stop_price));
-                if (t.fixed_sl_price) prot.push("SL " + formatPriceSmart(t.fixed_sl_price));
-                if (!prot.length) prot.push("SAR Exit");
                 return (
                     "<tr>" +
                         "<td><b>" + t.market_pair + "</b></td>" +
@@ -4221,7 +3625,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         "<td>-" + feeU.toFixed(3) + " $</td>" +
                         "<td class='" + netCls + "'>" + (netU >= 0 ? "+" : "") + netP.toFixed(2) + "% (" + (netU >= 0 ? "+" : "") + netU.toFixed(2) + " $)</td>" +
                         "<td class='" + grCls + "'>" + (grU >= 0 ? "+" : "") + grP.toFixed(2) + "% (" + (grU >= 0 ? "+" : "") + grU.toFixed(2) + " $)</td>" +
-                        "<td class='text-cyan'>" + prot.join(" | ") + "</td>" +
+                        "<td class='text-cyan'>" + (t.protection_label || "--") + "</td>" +
                         "<td><button class='btn btn-mini btn-sell' onclick=\"sellSingleCoin('" + coin + "')\">SELL</button></td>" +
                     "</tr>"
                 );
@@ -4428,7 +3832,7 @@ async def get_status():
         "stage": CURRENT_STAGE,
         "market_regime": MARKET_REGIME,
         "is_sideways": IS_SIDEWAYS_MARKET,
-        "block_bear_sideways_buys": bool(SETTINGS.get("block_bear_sideways_buys", True)),
+        "block_bear_sideways_buys": bool(SETTINGS.get("block_bear_sideways_buys", False)),
         "use_btc_filter": SETTINGS.get("use_btc_filter", False),
         "compounding_enabled": SETTINGS.get("compounding_enabled", False),
         "max_parallel": SETTINGS.get("max_parallel", 4),
