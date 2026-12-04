@@ -2077,18 +2077,16 @@ async def close_trade_position(coin: str, reason: str):
 
             real_avail = await fetch_coin_available_balance(coin_upper)
             if real_avail is not None:
-                if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem.", persist=False)
-                    del ACTIVE_TRADES[coin_upper]
-                    COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
-                    LAST_TRADE_TIME[coin_upper] = time.time()
-                    save_persistent_data()
-                    return
                 sell_amount = min(sell_amount, real_avail)
 
             fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
             if not fmt_sz:
-                fmt_sz = f"{sell_amount:.4f}"
+                log_event(f"Pozicia {symbol} ma zostatok ({sell_amount}) pod minimom burzy minSz ({min_sz}) - uvolnujem.", persist=False)
+                del ACTIVE_TRADES[coin_upper]
+                COIN_CYCLE_STATE[coin_upper] = "AWAITING_NEW_BUY"
+                LAST_TRADE_TIME[coin_upper] = time.time()
+                save_persistent_data()
+                return
 
             order_body = json.dumps({
                 "instId": symbol, "tdMode": "cash", "side": "sell",
@@ -2186,14 +2184,15 @@ async def close_trade_position(coin: str, reason: str):
 
 async def positions_exit_monitor_loop():
     global ACTIVE_TRADES, CURRENT_STAGE
-    await asyncio.sleep(3)
+    if not ACTIVE_TRADES:
+        await asyncio.sleep(2)
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
                 CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Real Fill · BE +{SETTINGS.get('be_trigger_pct', 0.5)}% · TTP +{SETTINGS.get('tp_pct', 1.3)}%/-{SETTINGS.get('ttp_trail_pct', 0.35)}% · SL -{SETTINGS.get('fixed_sl_pct', 1.5)}%). Cakam..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
             continue
 
         try:
@@ -2207,8 +2206,8 @@ async def positions_exit_monitor_loop():
             use_ttp_now = bool(SETTINGS.get("use_ttp", True))
             ttp_trail_pct_now = max(0.01, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
             anti_whipsaw_sec = safe_float(SETTINGS.get("anti_whipsaw_sec"), 600.0)
-            # Rezerva na nakupny + predajny poplatok + maly demo sklz (cca +0.15% nad nakupom)
-            fee_buffer_pct = (safe_float(SETTINGS.get("taker_fee_pct"), 0.05) * 3.0) if SETTINGS.get("simulate_fees", True) else 0.05
+            base_fee_pct = (safe_float(SETTINGS.get("taker_fee_pct"), 0.05) * 2.0) if SETTINGS.get("simulate_fees", True) else 0.0
+            stage_parts = []
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -2217,7 +2216,13 @@ async def positions_exit_monitor_loop():
                 symbol = trade["market_pair"]
 
                 ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
-                current_price = safe_float(ticker_res["data"][0]["last"]) if ticker_res.get("code") == "0" and ticker_res.get("data") else safe_float(trade.get("current_price"), trade["entry_price"])
+                current_price = 0.0
+                if ticker_res.get("code") == "0" and ticker_res.get("data"):
+                    current_price = safe_float(ticker_res["data"][0]["last"], 0.0)
+                if current_price <= 0:
+                    current_price = safe_float(MARKET_SCANNER_CACHE.get(coin, {}).get("price"), 0.0)
+                if current_price <= 0:
+                    current_price = safe_float(trade.get("current_price"), trade["entry_price"])
                 if current_price <= 0 or coin not in ACTIVE_TRADES:
                     continue
 
@@ -2240,6 +2245,7 @@ async def positions_exit_monitor_loop():
                 trade["gross_pnl_usdc"] = gross_pnl_usdc
                 trade["live_pnl_pct"] = pnl_pct
                 trade["live_pnl_usdc"] = pnl_usdc
+                stage_parts.append(f"{coin} ({pnl_pct:+.2f}%)")
 
                 atr_sl_p = safe_float(trade.get("atr_sl_price"), 0.0)
                 tp_p = entry_p * (1.0 + (tp_pct_now / 100.0)) if (tp_pct_now > 0 and entry_p > 0) else 0.0
@@ -2248,7 +2254,9 @@ async def positions_exit_monitor_loop():
                 trade["ttp_enabled"] = use_ttp_now
                 trade["ttp_trail_pct"] = ttp_trail_pct_now
 
-                be_floor_price = entry_p * (1.0 + (fee_buffer_pct / 100.0))
+                entry_slip = max(0.0, safe_float(trade.get("entry_slippage_pct"), 0.0))
+                dynamic_be_buffer = base_fee_pct + entry_slip + 0.10
+                be_floor_price = entry_p * (1.0 + (dynamic_be_buffer / 100.0))
 
                 # 1. Trailing Take Profit (2. stupen ochrany: po dosiahnuti +1.30% uzamkne zisk s odstupom -0.35%)
                 if use_ttp_now and tp_p > 0:
@@ -2283,17 +2291,17 @@ async def positions_exit_monitor_loop():
                     await close_trade_position(coin, f"TP +{tp_pct_now:.2f}% ({tp_p:.4f})")
                     continue
 
-                # 2. Skory Break-Even (1. stupen ochrany: pri +0.50% posunie stopku na vstup + poplatky)
+                # 2. Skory Break-Even (1. stupen ochrany: pri +0.50% posunie stopku na vstup + poplatky + sklz)
                 if use_be and not trade.get("be_active", False):
                     if highest_p >= entry_p * (1.0 + (be_trig / 100.0)):
                         trade["be_active"] = True
                         log_event(
-                            f"Skory Break-Even aktivovany pre {symbol} pri +{be_trig:.2f}% -> ochrana na nule ({be_floor_price:.4f}).",
+                            f"Skory Break-Even aktivovany pre {symbol} pri +{be_trig:.2f}% -> ochrana na {be_floor_price:.4f} (+{dynamic_be_buffer:.2f}%).",
                             persist=True,
                         )
 
                 if use_be and trade.get("be_active", False) and current_price <= be_floor_price:
-                    await close_trade_position(coin, "Break-Even Exit (uzavrete na urovni nakupu + poplatky)")
+                    await close_trade_position(coin, f"Break-Even Exit (ochrana +{dynamic_be_buffer:.2f}% vratane sklzu)")
                     continue
 
                 # 3. Havarijny Stop-Loss (-1.50% - len ak obchod nikdy nedosiahol ani +0.50% pre BE)
@@ -2320,7 +2328,7 @@ async def positions_exit_monitor_loop():
                 else:
                     trade["trail_stop_price"] = None
 
-                # 5. Predaj na potvrdenom SAR signale (po uplynuti 10-min zamku)
+                # 5. Predaj na potvrdenom SAR signale + nudzovy unik pocas zamku pri SAR + T3 obrate
                 age_sec = time.time() - safe_float(trade.get("opened_ts"), 0.0)
                 sig = await evaluate_sar_long_strategy(
                     symbol,
@@ -2328,17 +2336,26 @@ async def positions_exit_monitor_loop():
                     exit_only_for_active=True,
                     live_tick_price=current_price,
                 )
-                if sig.get("sell", False) and age_sec >= anti_whipsaw_sec:
-                    sell_rsn = sig.get("sell_reason") or "Cervena SAR bodka (SELL)"
-                    log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam okamzity predaj.")
-                    await close_trade_position(coin, sell_rsn)
-                    continue
+                sc_info = MARKET_SCANNER_CACHE.get(coin, {})
+                t3_is_red = "T3 CERVENA" in str(sc_info.get("sar_state", ""))
 
-            CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%)"
-            await asyncio.sleep(0.25)
+                if sig.get("sell", False):
+                    if age_sec >= anti_whipsaw_sec:
+                        sell_rsn = sig.get("sell_reason") or "Cervena SAR bodka (SELL)"
+                        log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam okamzity predaj.")
+                        await close_trade_position(coin, sell_rsn)
+                        continue
+                    elif t3_is_red and gross_pnl_pct <= -0.75:
+                        sell_rsn = f"Nudzovy Exit pocas zamku (Cerveny SAR + Cervena T3 pri {gross_pnl_pct:.2f}%)"
+                        log_event(f"NUDZOVY PREDAJ [{symbol}]: {sell_rsn}")
+                        await close_trade_position(coin, sell_rsn)
+                        continue
+
+            CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | " + (" | ".join(stage_parts) if stage_parts else "Monitorujem...")
+            await asyncio.sleep(0.6)
         except Exception as e:
             log_event(f"Chyba v monitore pozicii: {e}")
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
 
 
 def update_confirmed_market_regime(raw_regime: str, raw_sideways: bool, required_streak: int = 2) -> tuple[str, bool]:
@@ -2378,6 +2395,7 @@ def is_auto_buy_blocked_by_regime() -> tuple[bool, str]:
 async def autonomous_scanner_loop():
     global IS_SIDEWAYS_MARKET, MARKET_REGIME, AI_LIVE_ADVICE_TOP3
     await asyncio.sleep(3)
+    last_gainer_scan_ts = 0.0
     log_event(f"Autonomny SAR + AI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Prioritny TF: {CURRENT_TIMEFRAME}).")
     while True:
         try:
@@ -2468,7 +2486,11 @@ async def autonomous_scanner_loop():
                         reason_txt=str(top_item["ai_reason"]),
                     )
 
-            pick = await scan_top_gainers_ai(tf_str)
+            if time.time() - last_gainer_scan_ts >= 60.0:
+                last_gainer_scan_ts = time.time()
+                pick = await scan_top_gainers_ai(tf_str)
+            else:
+                pick = TOP_GAINER_PICK
             if pick and pick.get("can_buy") and regime_blocked:
                 g_sym = str(pick.get("symbol", "")).upper()
                 if g_sym:
@@ -2624,6 +2646,9 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
+        for coin_k in list(COIN_CYCLE_STATE.keys()):
+            if coin_k not in ACTIVE_TRADES:
+                COIN_CYCLE_STATE[coin_k] = "READY_BUY"
         apply_default_preset_settings(force_overwrite=False)
         regime_now, sideways_now = await get_market_regime_and_sideways(tf_lower)
         MARKET_REGIME = regime_now
@@ -4495,3 +4520,4 @@ async def get_status():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
     uvicorn.run(app, host="0.0.0.0", port=port)
+    
