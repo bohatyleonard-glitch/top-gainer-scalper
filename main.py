@@ -979,13 +979,12 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             persist=True,
         )
         send_telegram_msg(
-            f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>
-"
-            f"<b>Par:</b> {okx_symbol}
-"
-            f"<b>Vstup:</b> {current_price:.4f}
-"
-            f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}"
+            "\n".join([
+                f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>",
+                f"<b>Par:</b> {okx_symbol}",
+                f"<b>Vstup:</b> {current_price:.4f}",
+                f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
+            ])
         )
 
 
@@ -1085,11 +1084,11 @@ async def close_trade_position(coin: str, reason: str):
             LAST_TRADE_TIME[coin] = time.time()
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
-                f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>
-"
-                f"<b>Par:</b> {symbol}
-"
-                f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)"
+                "\n".join([
+                    f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>",
+                    f"<b>Par:</b> {symbol}",
+                    f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)",
+                ])
             )
         except Exception as e:
             log_event(f"Chyba pri zatvarani {symbol}: {e}")
@@ -1963,7 +1962,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const stopTxt = stopVal > 0
                             ? (t.ttp_active ? '<span class="text-green">TTP: ' + stopVal.toFixed(4) + '</span>' : '<span class="text-red">SL: ' + stopVal.toFixed(4) + '</span>')
                             : '<span class="text-muted">OFF</span>';
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin('' + escapeHtml(c) + '')">SELL</button></td></tr>';
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-mini btn-sell" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
 
