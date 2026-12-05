@@ -74,7 +74,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
-CURRENT_TIMEFRAME = "8M"
+CURRENT_TIMEFRAME = "15M"
 CURRENT_STAGE = "STAV: RSI Long Engine pripraveny (Live OKX sviecky + Demo exekucia)..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
@@ -95,6 +95,10 @@ ACTIVE_TRADES: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
 LAST_EXECUTED_SIGNAL_CANDLE_TS: dict[str, str] = {}
 LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
+# Po uzavreti pozicie (TP/TTP/SL/RSI SELL) zablokuje okamzity opätovny nakup,
+# kym sa po predaji nevytvori novy cisty BUY crossover (napr. RSI klesne <= buy_level a opat pretnutim > buy_level)
+AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
+RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
@@ -106,7 +110,8 @@ SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
     "compounding_enabled": False,
-    "reentry_cooldown_sec": 120,
+    "reentry_cooldown_sec": 900,
+    "require_fresh_buy_after_exit": True,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
     # --- TYP SVIECIEK ('normal' alebo 'heikin_ashi') ---
@@ -203,6 +208,8 @@ def save_persistent_data():
             "active_trades": ACTIVE_TRADES,
             "last_signal_ts": LAST_EXECUTED_SIGNAL_CANDLE_TS,
             "last_sell_signal_ts": LAST_EXECUTED_SELL_CANDLE_TS,
+            "awaiting_fresh_buy_after_exit": AWAITING_FRESH_BUY_AFTER_EXIT,
+            "rsi_was_below_buy_level": RSI_WAS_BELOW_BUY_LEVEL,
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
@@ -217,7 +224,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -247,6 +254,14 @@ def load_persistent_data():
         if isinstance(saved_sell_sig_ts, dict):
             LAST_EXECUTED_SELL_CANDLE_TS.clear()
             LAST_EXECUTED_SELL_CANDLE_TS.update(saved_sell_sig_ts)
+        saved_await_fresh = payload.get("awaiting_fresh_buy_after_exit")
+        if isinstance(saved_await_fresh, dict):
+            AWAITING_FRESH_BUY_AFTER_EXIT.clear()
+            AWAITING_FRESH_BUY_AFTER_EXIT.update({str(k): bool(v) for k, v in saved_await_fresh.items()})
+        saved_below_buy = payload.get("rsi_was_below_buy_level")
+        if isinstance(saved_below_buy, dict):
+            RSI_WAS_BELOW_BUY_LEVEL.clear()
+            RSI_WAS_BELOW_BUY_LEVEL.update({str(k): bool(v) for k, v in saved_below_buy.items()})
         saved_history = payload.get("history")
         if isinstance(saved_history, list):
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
@@ -824,11 +839,18 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         sell_reason = ""
         block_reason = ""
 
+        require_fresh_after_exit = bool(SETTINGS.get("require_fresh_buy_after_exit", True))
+        cooldown_sec = max(0.0, safe_float(SETTINGS.get("reentry_cooldown_sec"), 900.0))
+        sec_since_last_trade = time.time() - safe_float(LAST_TRADE_TIME.get(coin_key), 0.0) if coin_key in LAST_TRADE_TIME else 999999.0
+
         if rsi_curr is None or rsi_prev is None:
             signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
         else:
             crossover_buy = (rsi_prev <= buy_level) and (rsi_curr > buy_level)
             crossunder_sell = (rsi_prev >= sell_level) and (rsi_curr < sell_level)
+
+            if rsi_curr <= buy_level or rsi_prev <= buy_level:
+                RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
 
             if not rsi_enabled:
                 block_reason = "RSI indikator vypnuty"
@@ -837,8 +859,26 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                     block_reason = "Token uz je nakupeny"
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Cakam na novy RSI BUY signal po predaji"
+                elif require_fresh_after_exit and AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False):
+                    # Po predaji vyzadujeme cisty novy cyklus: predtym bol pod buy_level a teraz znovu prekrizil > buy_level
+                    if RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False) and sec_since_last_trade >= cooldown_sec:
+                        AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
+                        RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
+                        buy_signal = True
+                    else:
+                        rem = max(0, int(cooldown_sec - sec_since_last_trade))
+                        if not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
+                            block_reason = f"Po predaji cakam na pokles RSI <= {buy_level:.0f} a novy BUY"
+                        else:
+                            block_reason = f"Pauza po predaji ({rem}s) pred novym BUY"
                 else:
-                    buy_signal = True
+                    if sec_since_last_trade < cooldown_sec:
+                        rem = max(0, int(cooldown_sec - sec_since_last_trade))
+                        block_reason = f"Pauza po obchode ({rem}s)"
+                    else:
+                        RSI_WAS_BELOW_BUY_AFTER_EXIT_RESET = False
+                        RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
+                        buy_signal = True
 
             if rsi_enabled and rsi_sell_exit_enabled and crossunder_sell:
                 if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
@@ -980,6 +1020,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
 
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
+        AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
+        RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
 
         mode_label = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
         ACTIVE_TRADES[coin_name] = {
@@ -1118,6 +1160,8 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 persist=False,
             )
             LAST_TRADE_TIME[coin] = time.time()
+            AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
+            RSI_WAS_BELOW_BUY_LEVEL[coin] = False
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
                 "\n".join([
@@ -1428,6 +1472,7 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS["rsi_sell_level"]))))
         SETTINGS["rsi_only_confirmed"] = bool(p.get("rsi_only_confirmed", SETTINGS["rsi_only_confirmed"]))
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
+        SETTINGS["require_fresh_buy_after_exit"] = bool(p.get("require_fresh_buy_after_exit", SETTINGS.get("require_fresh_buy_after_exit", True)))
         SETTINGS["rsi_sell_exit_migrated_v2"] = True
 
         SETTINGS["sl_enabled"] = bool(p.get("sl_enabled", SETTINGS["sl_enabled"]))
@@ -2247,6 +2292,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
                             <b>Predaj na RSI SELL (zhora nadol)</b>
                         </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
+                            <b>Po predaji cakat na cisty novy BUY</b>
+                        </label>
                     </div>
                 </div>
 
@@ -2541,6 +2590,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_sell_level: parseFloat(document.getElementById("s-rsi-sell").value),
                 rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
                 rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
+                require_fresh_buy_after_exit: document.getElementById("s-fresh-buy-after-exit").checked,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
                 ttp_enabled: document.getElementById("s-ttp-enabled").checked,
