@@ -14,7 +14,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from jinja2 import Template
 import uvicorn
 
@@ -134,12 +134,16 @@ def safe_float(val, default: float = 0.0) -> float:
         return default
 
 
-def get_sk_time_str() -> str:
+def get_sk_now() -> datetime:
     try:
         sk_tz = ZoneInfo("Europe/Bratislava")
     except Exception:
         sk_tz = timezone(timedelta(hours=1))
-    return datetime.now(sk_tz).strftime("%H:%M:%S")
+    return datetime.now(sk_tz)
+
+
+def get_sk_time_str() -> str:
+    return get_sk_now().strftime("%H:%M:%S")
 
 
 def _detect_log_category_and_symbol(msg: str) -> tuple[str, str]:
@@ -197,7 +201,7 @@ def save_persistent_data():
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
-            "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:400],
+            "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:800],
         }
         tmp_path = f"{STATE_FILE}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -234,7 +238,7 @@ def load_persistent_data():
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
         saved_log_24h = payload.get("log_entries_24h")
         if isinstance(saved_log_24h, list):
-            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:1500]
+            SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:2000]
         saved_log_2h = payload.get("log_entries")
         if isinstance(saved_log_2h, list):
             SYSTEM_LOG_ENTRIES[:] = saved_log_2h[:500]
@@ -243,6 +247,8 @@ def load_persistent_data():
             SYSTEM_LOGS[:] = saved_logs_txt[:200]
         if not SYSTEM_LOGS and SYSTEM_LOG_ENTRIES:
             SYSTEM_LOGS[:] = [e.get("line", "") for e in SYSTEM_LOG_ENTRIES[:200] if e.get("line")]
+        if not SYSTEM_LOG_24H_ENTRIES and SYSTEM_LOG_ENTRIES:
+            SYSTEM_LOG_24H_ENTRIES[:] = list(SYSTEM_LOG_ENTRIES)
         _prune_old_logs()
     except Exception:
         pass
@@ -250,11 +256,14 @@ def load_persistent_data():
 
 def log_event(msg: str, persist: bool = False):
     now_ts = time.time()
-    ts = get_sk_time_str()
+    now_dt = get_sk_now()
+    ts = now_dt.strftime("%H:%M:%S")
+    full_dt = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}"
     cat, sym = _detect_log_category_and_symbol(msg)
     entry_obj = {
         "ts": now_ts,
+        "datetime": full_dt,
         "time": ts,
         "category": cat,
         "symbol": sym,
@@ -265,8 +274,8 @@ def log_event(msg: str, persist: bool = False):
     if len(SYSTEM_LOG_ENTRIES) > 500:
         del SYSTEM_LOG_ENTRIES[500:]
     SYSTEM_LOG_24H_ENTRIES.insert(0, entry_obj)
-    if len(SYSTEM_LOG_24H_ENTRIES) > 1500:
-        del SYSTEM_LOG_24H_ENTRIES[1500:]
+    if len(SYSTEM_LOG_24H_ENTRIES) > 2000:
+        del SYSTEM_LOG_24H_ENTRIES[2000:]
     _prune_old_logs(now_ts)
     print(line, flush=True)
     if persist:
@@ -814,7 +823,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                 sig_code = "TTP"
             else:
                 exec_sig = f"V POZICII (SL {stop_p:.4f})" if stop_p > 0 else "V POZICII"
-                status_color = "cyan"
+                status_color = "orange"
                 sig_code = "HOLD"
         elif buy_signal and not exit_only_for_active:
             exec_sig = "RSI BUY (NAKUPIT)"
@@ -822,7 +831,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
             sig_code = "BUY"
         elif block_reason:
             exec_sig = f"BLOK ({block_reason})"
-            status_color = "yellow"
+            status_color = "orange"
             sig_code = "BLOK"
         else:
             exec_sig = "CAKAJ NA RSI BUY"
@@ -1384,6 +1393,64 @@ async def update_engine_settings(request: Request):
         return JSONResponse({"status": "error", "message": str(e)})
 
 
+@app.post("/api/reset-page")
+async def api_reset_page():
+    global MARKET_SCANNER_CACHE, _BALANCE_CACHE, _BALANCE_429_BACKOFF_UNTIL
+    _BALANCE_CACHE.clear()
+    _BALANCE_429_BACKOFF_UNTIL = 0.0
+    MARKET_SCANNER_CACHE.clear()
+    DEMO_REJECTED_COOLDOWN.clear()
+    LAST_BLOCK_LOG_TS.clear()
+    load_persistent_data()
+    await update_top_liquid_symbols()
+    balance = await fetch_account_capital("USDC", force_refresh=True)
+    log_event(f"RESET STRANKY: Data a zostatok ({balance:.2f} {ACTIVE_BALANCE_CCY}) boli znovu nacitane.", persist=True)
+    return JSONResponse({
+        "status": "success",
+        "balance": round(balance, 2),
+        "balance_ccy": ACTIVE_BALANCE_CCY,
+    })
+
+
+@app.get("/api/download-logs-24h")
+async def download_logs_24h():
+    _prune_old_logs()
+    now_dt = get_sk_now()
+    stats = calculate_stats()
+    source_entries = SYSTEM_LOG_24H_ENTRIES if SYSTEM_LOG_24H_ENTRIES else SYSTEM_LOG_ENTRIES
+
+    header_lines = [
+        "======================================================================",
+        f"APEX RSI LONG ENGINE — EXPORT LOGOV (POSLEDNYCH 24 HODIN)",
+        f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
+        f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
+        f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
+        f"Nastavenia: RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Pocet zaznamov za 24h: {len(source_entries)}",
+        "======================================================================",
+        "",
+    ]
+
+    log_lines = []
+    for entry in source_entries:
+        dt_prefix = entry.get("datetime") or entry.get("time") or ""
+        cat = entry.get("category", "INFO")
+        sym = entry.get("symbol", "SYS")
+        msg = entry.get("message") or entry.get("line") or ""
+        log_lines.append(f"[{dt_prefix}] [{cat:<5}] [{sym:<9}] {msg}")
+
+    if not log_lines:
+        log_lines.append("Zatial nie su zaznamenane ziadne logy za poslednych 24 hodin.")
+
+    body_text = "\n".join(header_lines + log_lines) + "\n"
+    filename = f"apex_logy_24h_{now_dt.strftime('%Y-%m-%d_%H-%M')}.txt"
+    return PlainTextResponse(
+        content=body_text,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.post("/api/clear-stuck-trades")
 async def api_clear_stuck_trades():
     async with trade_lock:
@@ -1410,7 +1477,7 @@ async def api_clear_logs():
     SYSTEM_LOG_ENTRIES.clear()
     SYSTEM_LOGS.clear()
     LAST_LOG_PRUNE_STR = get_sk_time_str()
-    log_event("Systemove logy precistene.", persist=True)
+    log_event("Aktualne logy v okne precistene (24h archiv zachovany).", persist=True)
     return JSONResponse({"status": "success"})
 
 
@@ -1461,53 +1528,53 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APEX 禅 — Japanese Minimalist Trading Engine</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Shippori+Mincho:wght@500;700&display=swap" rel="stylesheet">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <title>ALGO_TRADING // APEX ENGINE</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-canvas: #121210;
-            --bg-surface: #191815;
-            --bg-subtle: #21201C;
-            --border-line: #2E2C27;
-            --border-strong: #45423B;
+            /* Svetly Swiss Paper rezim (predvoleny) */
+            --bg-canvas: #F5F4F0;
+            --bg-surface: #FFFFFF;
+            --bg-subtle: #ECEAE4;
+            --border-line: #D8D4CA;
+            --border-strong: #9E998E;
 
-            --text-main: #ECE9E1;
-            --text-muted: #9A9589;
-            --text-faint: #635F56;
+            --text-main: #141413;
+            --text-muted: #5C5952;
+            --text-faint: #8A867C;
 
-            --jp-bamboo: #549676;
-            --jp-bamboo-bg: rgba(84, 150, 118, 0.14);
-            --jp-vermilion: #CF533A;
-            --jp-vermilion-bg: rgba(207, 83, 58, 0.14);
-            --jp-ochre: #C99649;
-            --jp-ochre-bg: rgba(201, 150, 73, 0.14);
-            --jp-indigo: #6488A8;
-            --jp-indigo-bg: rgba(100, 136, 168, 0.14);
+            /* Vyrazne farby: Oranzova + Kriklavo zelena + Jasna cervena */
+            --accent-orange: #FF6B00;
+            --accent-orange-bg: rgba(255, 107, 0, 0.12);
+            --accent-green: #00C853;
+            --accent-green-bright: #00E65B;
+            --accent-green-bg: rgba(0, 230, 91, 0.16);
+            --accent-red: #FF1F1F;
+            --accent-red-bg: rgba(255, 31, 31, 0.12);
 
-            --font-serif: "Shippori Mincho", Georgia, serif;
             --font-sans: "Inter", -apple-system, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
 
-        [data-theme="washi"] {
-            --bg-canvas: #F4F1EA;
-            --bg-surface: #FAF8F3;
-            --bg-subtle: #EFECE3;
-            --border-line: #DDD8CC;
-            --border-strong: #BDB6A6;
+        [data-theme="dark"] {
+            --bg-canvas: #10100F;
+            --bg-surface: #181816;
+            --bg-subtle: #22221F;
+            --border-line: #30302B;
+            --border-strong: #55544C;
 
-            --text-main: #1C1B18;
-            --text-muted: #666258;
-            --text-faint: #999386;
+            --text-main: #F3F2EE;
+            --text-muted: #A3A096;
+            --text-faint: #6E6C64;
 
-            --jp-bamboo: #2F6F52;
-            --jp-bamboo-bg: rgba(47, 111, 82, 0.11);
-            --jp-vermilion: #B83B24;
-            --jp-vermilion-bg: rgba(184, 59, 36, 0.10);
-            --jp-ochre: #A36F24;
-            --jp-ochre-bg: rgba(163, 111, 36, 0.11);
-            --jp-indigo: #3B5F7E;
-            --jp-indigo-bg: rgba(59, 95, 126, 0.11);
+            --accent-orange: #FF7A1A;
+            --accent-orange-bg: rgba(255, 122, 26, 0.16);
+            --accent-green: #00FF66;
+            --accent-green-bright: #00FF66;
+            --accent-green-bg: rgba(0, 255, 102, 0.14);
+            --accent-red: #FF3333;
+            --accent-red-bg: rgba(255, 51, 51, 0.15);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1516,68 +1583,65 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             background-color: var(--bg-canvas);
             color: var(--text-main);
             font-family: var(--font-sans);
-            line-height: 1.5;
-            padding: 24px 20px 56px;
-            transition: background-color 0.2s ease, color 0.2s ease;
+            line-height: 1.45;
+            padding: 20px 18px 56px;
+            transition: background-color 0.18s ease, color 0.18s ease;
             -webkit-font-smoothing: antialiased;
         }
 
-        .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-
         .container {
-            max-width: 1260px;
+            max-width: 1280px;
             width: 100%;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
-            gap: 24px;
+            gap: 18px;
         }
 
+        /* Horná lišta */
         .header {
             display: flex;
             justify-content: space-between;
-            align-items: flex-end;
-            padding-bottom: 18px;
-            border-bottom: 1px solid var(--border-line);
-            flex-wrap: wrap;
-            gap: 16px;
-        }
-
-        .title-group {
-            display: flex;
             align-items: center;
+            padding: 16px 20px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-radius: 6px;
+            flex-wrap: wrap;
             gap: 14px;
         }
 
-        .hanko-seal {
-            width: 38px;
-            height: 38px;
-            border: 1.5px solid var(--jp-vermilion);
-            color: var(--jp-vermilion);
-            font-family: var(--font-serif);
-            font-weight: 700;
-            font-size: 1.05rem;
+        .brand-wrap {
             display: flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 3px;
-            user-select: none;
-            flex-shrink: 0;
+            flex-direction: column;
+            gap: 4px;
         }
 
         .brand-title {
-            font-family: var(--font-serif);
-            font-size: 1.3rem;
+            font-family: var(--font-mono);
+            font-size: 1.08rem;
             font-weight: 700;
             letter-spacing: 0.04em;
             color: var(--text-main);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .brand-badge {
+            background: var(--accent-orange);
+            color: #FFFFFF;
+            font-size: 0.65rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 3px;
+            letter-spacing: 0.06em;
         }
 
         .brand-sub {
             font-family: var(--font-mono);
             font-size: 0.7rem;
             color: var(--text-muted);
-            margin-top: 4px;
             display: flex;
             gap: 14px;
             flex-wrap: wrap;
@@ -1585,76 +1649,93 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .brand-sub span b {
             color: var(--text-main);
-            font-weight: 500;
+            font-weight: 700;
         }
 
         .actions {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 7px;
             flex-wrap: wrap;
         }
 
         .btn {
-            background: transparent;
+            background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            color: var(--text-muted);
+            color: var(--text-main);
             font-family: var(--font-mono);
             font-size: 0.7rem;
+            font-weight: 600;
             padding: 6px 12px;
-            border-radius: 3px;
+            border-radius: 4px;
             cursor: pointer;
-            transition: all 0.16s ease;
-            letter-spacing: 0.03em;
+            transition: all 0.14s ease;
+            letter-spacing: 0.02em;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
         }
 
         .btn:hover {
             border-color: var(--border-strong);
-            color: var(--text-main);
             background: var(--bg-subtle);
         }
 
-        .btn-active {
-            border-color: var(--jp-bamboo);
-            color: var(--jp-bamboo);
-            background: var(--jp-bamboo-bg);
-            font-weight: 600;
+        .btn-orange {
+            background: var(--accent-orange);
+            border-color: var(--accent-orange);
+            color: #FFFFFF;
         }
 
-        .btn-pill-selected {
-            background: var(--text-main);
-            color: var(--bg-canvas);
-            border-color: var(--text-main);
-            font-weight: 600;
+        .btn-orange:hover {
+            filter: brightness(1.06);
+            background: var(--accent-orange);
+            color: #FFFFFF;
         }
 
-        .btn-danger {
-            border-color: var(--jp-vermilion);
-            color: var(--jp-vermilion);
-            background: var(--jp-vermilion-bg);
-            font-weight: 600;
+        .btn-green {
+            background: var(--accent-green-bright);
+            border-color: var(--accent-green-bright);
+            color: #091A0E;
+            font-weight: 700;
         }
 
-        .btn-danger:hover:not(:disabled) {
-            background: var(--jp-vermilion);
-            color: #FAF8F3;
+        .btn-green:hover {
+            filter: brightness(1.04);
+            background: var(--accent-green-bright);
+            color: #091A0E;
         }
 
-        .btn-danger:disabled {
-            opacity: 0.35;
+        .btn-red {
+            background: var(--accent-red);
+            border-color: var(--accent-red);
+            color: #FFFFFF;
+            font-weight: 700;
+        }
+
+        .btn-red:hover:not(:disabled) {
+            filter: brightness(1.06);
+            background: var(--accent-red);
+            color: #FFFFFF;
+        }
+
+        .btn-red:disabled {
+            opacity: 0.32;
             cursor: not-allowed;
         }
 
         .btn-sm {
-            padding: 4px 10px;
+            padding: 4px 9px;
             font-size: 0.66rem;
         }
 
         .buy-inline {
             display: inline-flex;
             border: 1px solid var(--border-line);
-            border-radius: 3px;
-            background: var(--bg-surface);
+            border-radius: 4px;
+            overflow: hidden;
+            background: var(--bg-canvas);
         }
 
         .buy-inline input {
@@ -1663,28 +1744,29 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             color: var(--text-main);
             font-family: var(--font-mono);
             font-size: 0.7rem;
-            padding: 5px 9px;
-            width: 64px;
+            font-weight: 600;
+            padding: 5px 8px;
+            width: 62px;
             outline: none;
             text-transform: uppercase;
         }
 
         .buy-inline button {
             border: none;
-            border-left: 1px solid var(--border-line);
             border-radius: 0;
         }
 
+        /* Ovládací pás - TF, Paralelné, Rozpočet */
         .ribbon {
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 14px;
-            padding: 11px 16px;
+            gap: 12px;
+            padding: 10px 16px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 4px;
+            border-radius: 6px;
         }
 
         .ribbon-group {
@@ -1696,13 +1778,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .ribbon-label {
             font-family: var(--font-mono);
-            font-size: 0.64rem;
+            font-size: 0.65rem;
+            font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.08em;
-            color: var(--text-faint);
+            letter-spacing: 0.06em;
+            color: var(--text-muted);
             margin-right: 4px;
         }
 
+        /* Stavový riadok */
         .status-line {
             display: flex;
             justify-content: space-between;
@@ -1711,58 +1795,58 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             gap: 10px;
             font-family: var(--font-mono);
             font-size: 0.72rem;
-            color: var(--text-muted);
-            padding: 8px 14px;
+            padding: 9px 16px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 4px;
+            border-left: 4px solid var(--accent-orange);
+            border-radius: 6px;
         }
 
         .status-left {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 9px;
+            font-weight: 600;
         }
 
         .pulse-dot {
             display: inline-block;
-            width: 7px;
-            height: 7px;
+            width: 8px;
+            height: 8px;
             border-radius: 50%;
-            background: var(--jp-ochre);
+            background: var(--accent-green-bright);
+            box-shadow: 0 0 8px var(--accent-green-bright);
             flex-shrink: 0;
         }
 
+        /* KPI karty */
         .kpi-grid {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
-            border: 1px solid var(--border-line);
-            background: var(--bg-surface);
-            border-radius: 4px;
+            gap: 12px;
         }
 
         .kpi-item {
-            padding: 16px 20px;
-            border-right: 1px solid var(--border-line);
-        }
-
-        .kpi-item:last-child {
-            border-right: none;
+            padding: 15px 18px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-radius: 6px;
         }
 
         .kpi-label {
             font-family: var(--font-mono);
             font-size: 0.64rem;
+            font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.08em;
+            letter-spacing: 0.06em;
             color: var(--text-muted);
         }
 
         .kpi-val {
             font-family: var(--font-mono);
-            font-size: 1.38rem;
-            font-weight: 500;
-            margin-top: 6px;
+            font-size: 1.42rem;
+            font-weight: 700;
+            margin-top: 5px;
             color: var(--text-main);
         }
 
@@ -1770,13 +1854,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-family: var(--font-mono);
             font-size: 0.66rem;
             color: var(--text-faint);
-            margin-top: 4px;
+            margin-top: 3px;
         }
 
+        /* Sekcie */
         .section {
             display: flex;
             flex-direction: column;
-            gap: 9px;
+            gap: 8px;
         }
 
         .section-head {
@@ -1788,26 +1873,29 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .section-title {
-            font-family: var(--font-serif);
-            font-size: 0.94rem;
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
             font-weight: 700;
-            letter-spacing: 0.03em;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
             color: var(--text-main);
             display: flex;
             align-items: center;
             gap: 8px;
         }
 
-        .section-jp {
-            font-size: 0.7rem;
-            color: var(--text-faint);
-            font-weight: 400;
+        .section-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 2px;
+            background: var(--accent-orange);
+            display: inline-block;
         }
 
         .panel {
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 4px;
+            border-radius: 6px;
             overflow: hidden;
         }
 
@@ -1817,7 +1905,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             justify-content: space-between;
             flex-wrap: wrap;
             gap: 12px;
-            padding: 13px 16px;
+            padding: 12px 16px;
             border-bottom: 1px solid var(--border-line);
         }
 
@@ -1828,8 +1916,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .settings-cat {
             font-family: var(--font-mono);
             font-size: 0.68rem;
-            color: var(--text-muted);
-            min-width: 155px;
+            font-weight: 700;
+            color: var(--accent-orange);
+            min-width: 165px;
         }
 
         .fields {
@@ -1839,7 +1928,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex-wrap: wrap;
             flex: 1;
             font-size: 0.74rem;
-            color: var(--text-muted);
+            color: var(--text-main);
         }
 
         .field {
@@ -1854,26 +1943,27 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             color: var(--text-main);
             font-family: var(--font-mono);
             font-size: 0.72rem;
+            font-weight: 600;
             padding: 4px 7px;
             width: 68px;
             text-align: right;
-            border-radius: 3px;
+            border-radius: 4px;
         }
 
         .input-num:focus {
             outline: none;
-            border-color: var(--border-strong);
+            border-color: var(--accent-orange);
         }
 
         input[type="checkbox"] {
-            accent-color: var(--jp-bamboo);
+            accent-color: var(--accent-orange);
             width: 14px;
             height: 14px;
             cursor: pointer;
         }
 
         .table-scroll {
-            max-height: 280px;
+            max-height: 290px;
             overflow-y: auto;
         }
 
@@ -1887,10 +1977,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         th {
             text-align: left;
             font-size: 0.62rem;
-            font-weight: 500;
+            font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.06em;
-            color: var(--text-faint);
+            color: var(--text-muted);
             padding: 10px 14px;
             border-bottom: 1px solid var(--border-line);
             background: var(--bg-subtle);
@@ -1915,31 +2005,30 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .tag {
             display: inline-block;
             padding: 2px 8px;
-            border-radius: 2px;
+            border-radius: 3px;
             font-size: 0.66rem;
-            font-weight: 500;
+            font-weight: 700;
         }
 
-        .tag-green { background: var(--jp-bamboo-bg); color: var(--jp-bamboo); }
-        .tag-red { background: var(--jp-vermilion-bg); color: var(--jp-vermilion); }
-        .tag-yellow { background: var(--jp-ochre-bg); color: var(--jp-ochre); }
-        .tag-cyan { background: var(--jp-indigo-bg); color: var(--jp-indigo); }
+        .tag-green { background: var(--accent-green-bright); color: #091A0E; }
+        .tag-red { background: var(--accent-red); color: #FFFFFF; }
+        .tag-orange { background: var(--accent-orange); color: #FFFFFF; }
         .tag-muted { background: var(--bg-subtle); color: var(--text-muted); }
 
-        .text-green { color: var(--jp-bamboo); font-weight: 600; }
-        .text-red { color: var(--jp-vermilion); font-weight: 600; }
-        .text-yellow { color: var(--jp-ochre); font-weight: 600; }
+        .text-green { color: var(--accent-green); font-weight: 700; }
+        .text-red { color: var(--accent-red); font-weight: 700; }
+        .text-orange { color: var(--accent-orange); font-weight: 700; }
         .text-muted { color: var(--text-muted); }
 
         .logs {
             padding: 12px 16px;
             font-family: var(--font-mono);
             font-size: 0.7rem;
-            color: var(--text-muted);
+            color: var(--text-main);
             display: flex;
             flex-direction: column;
             gap: 5px;
-            height: 200px;
+            height: 210px;
             overflow-y: auto;
         }
 
@@ -1954,52 +2043,52 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .toast {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-strong);
-            color: var(--text-main);
+            background: var(--text-main);
+            color: var(--bg-surface);
             font-family: var(--font-mono);
             font-size: 0.7rem;
-            padding: 8px 13px;
-            border-radius: 3px;
+            font-weight: 600;
+            padding: 9px 14px;
+            border-radius: 4px;
+            border-left: 4px solid var(--accent-orange);
         }
 
         @media (max-width: 900px) {
             .kpi-grid { grid-template-columns: repeat(2, 1fr); }
-            .kpi-item:nth-child(2) { border-right: none; }
-            .kpi-item:nth-child(1), .kpi-item:nth-child(2) { border-bottom: 1px solid var(--border-line); }
         }
         @media (max-width: 550px) {
             .kpi-grid { grid-template-columns: 1fr; }
-            .kpi-item { border-right: none; border-bottom: 1px solid var(--border-line); }
         }
     </style>
 </head>
 <body>
     <div class="container">
         <header class="header">
-            <div class="title-group">
-                <div class="hanko-seal" title="Zen Discipline">禅</div>
-                <div>
-                    <div class="brand-title">APEX RSI LONG ENGINE</div>
-                    <div class="brand-sub">
-                        <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
-                        <span>DATA: <b>OKX LIVE (NORMAL SVIECKY)</b></span>
-                        <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
-                        <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
-                        <span>MAX ROZPOCET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
-                    </div>
+            <div class="brand-wrap">
+                <div class="brand-title">
+                    <span>ALGO_TRADING // APEX ENGINE</span>
+                    <span class="brand-badge">RSI LONG</span>
+                </div>
+                <div class="brand-sub">
+                    <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
+                    <span>DATA: <b>OKX LIVE</b></span>
+                    <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
+                    <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
+                    <span>MAX ROZPOCET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
                 </div>
             </div>
 
             <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">SUMI (TMAVY)</button>
+                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
+                <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
+                <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
                     <input type="text" id="custom-coin" placeholder="SOL">
-                    <button class="btn btn-active" onclick="manualBuyCustom()">BUY</button>
+                    <button class="btn btn-green" onclick="manualBuyCustom()">BUY</button>
                 </div>
-                <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-pill-selected{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
-                <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-active{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
-                <button id="sell-btn" class="btn btn-danger" onclick="sellNow()" disabled>SELL ALL</button>
+                <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-orange{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
+                <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-green{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
+                <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
             </div>
         </header>
 
@@ -2033,7 +2122,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <div class="status-line">
             <div class="status-left">
                 <span class="pulse-dot"></span>
-                <span id="current-stage" class="text-yellow">{{ CURRENT_STAGE }}</span>
+                <span id="current-stage" class="text-orange">{{ CURRENT_STAGE }}</span>
             </div>
             <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
         </div>
@@ -2063,12 +2152,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title">Strategia &amp; Ochrana <span class="section-jp">設定 · Nastavenia</span></div>
-                <button class="btn btn-active btn-sm" onclick="saveEngineSettings()">ULOZIT VSETKY NASTAVENIA</button>
+                <div class="section-title"><span class="section-dot"></span>Strategia &amp; Ochrana</div>
+                <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOZIT VSETKY NASTAVENIA</button>
             </div>
             <div class="panel">
                 <div class="settings-row">
-                    <div class="settings-cat">01 / RSI Indikator (TV)</div>
+                    <div class="settings-cat">01 / RSI INDIKATOR (TV)</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
@@ -2098,7 +2187,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">02 / SL, 1% Lock &amp; TTP</div>
+                    <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
@@ -2124,7 +2213,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">03 / Motor &amp; Poplatky</div>
+                    <div class="settings-cat">03 / MOTOR &amp; POPLATKY</div>
                     <div class="fields">
                         <label class="field">
                             Pauza po predaji (s):
@@ -2145,7 +2234,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title">Aktivne pozicie <span class="section-jp">保有 · SL / Lock / TTP</span></div>
+                <div class="section-title"><span class="section-dot"></span>Aktivne pozicie</div>
             </div>
             <div class="panel table-scroll">
                 <table>
@@ -2171,7 +2260,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title">Skener parov <span class="section-jp">監視 · OKX Live RSI</span></div>
+                <div class="section-title"><span class="section-dot"></span>Skener parov (OKX Live RSI)</div>
             </div>
             <div class="panel table-scroll">
                 <table>
@@ -2192,7 +2281,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title">Historia obchodov &amp; Udrzba <span class="section-jp">履歴 · Zaznam</span></div>
+                <div class="section-title"><span class="section-dot"></span>Historia obchodov &amp; Udrzba</div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <button class="btn btn-sm" onclick="clearStuckTrades()">VYCISTIT ZASEKNUTE</button>
                     <button class="btn btn-sm" onclick="clearHistory()">VYCISTIT HISTORIJU</button>
@@ -2218,8 +2307,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title">Systemove logy <span class="section-jp">記録 · Logy</span></div>
-                <button class="btn btn-sm" onclick="clearLogs()">VYCISTIT LOGY</button>
+                <div class="section-title"><span class="section-dot"></span>Systemove logy (<span id="logs-24h-count">0</span> zaznamov za 24h)</div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <a class="btn btn-orange btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
+                    <button class="btn btn-sm" onclick="clearLogs()">VYCISTIT OKNO</button>
+                </div>
             </div>
             <div class="panel logs" id="logs-container">
                 <div>Cakam na logy...</div>
@@ -2235,20 +2327,20 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeBudgetUi = {{ SETTINGS.max_budget_cap|int }};
 
         function applySavedTheme() {
-            const saved = localStorage.getItem("apex_jp_theme") || "sumi";
+            const saved = localStorage.getItem("apex_swiss_theme") || "light";
             const btn = document.getElementById("theme-btn");
-            if (saved === "washi") {
-                document.documentElement.setAttribute("data-theme", "washi");
-                btn.textContent = "WASHI (SVETLY)";
+            if (saved === "dark") {
+                document.documentElement.setAttribute("data-theme", "dark");
+                btn.textContent = "REŽIM: TMAVÝ";
             } else {
                 document.documentElement.removeAttribute("data-theme");
-                btn.textContent = "SUMI (TMAVY)";
+                btn.textContent = "REŽIM: SVETLÝ";
             }
         }
 
         function toggleTheme() {
-            const isWashi = document.documentElement.getAttribute("data-theme") === "washi";
-            localStorage.setItem("apex_jp_theme", isWashi ? "sumi" : "washi");
+            const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+            localStorage.setItem("apex_swiss_theme", isDark ? "light" : "dark");
             applySavedTheme();
         }
 
@@ -2264,15 +2356,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
                 const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
-                btn.classList.toggle("btn-pill-selected", bTf === String(activeTfUi || "").toUpperCase());
+                btn.classList.toggle("btn-orange", bTf === String(activeTfUi || "").toUpperCase());
             });
             document.querySelectorAll(".parallel-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-pill-selected", bVal === parseInt(activeParallelUi || 0, 10));
+                btn.classList.toggle("btn-orange", bVal === parseInt(activeParallelUi || 0, 10));
             });
             document.querySelectorAll(".budget-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-pill-selected", bVal === parseInt(activeBudgetUi || 0, 10));
+                btn.classList.toggle("btn-orange", bVal === parseInt(activeBudgetUi || 0, 10));
             });
             document.getElementById("header-tf").textContent = String(activeTfUi || "8M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
@@ -2293,12 +2385,21 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             return await r.json();
         }
 
+        async function resetPageFull() {
+            showToast("Obnovujem vsetky data zo servera...");
+            try {
+                await postApi("/api/reset-page");
+            } catch (e) {}
+            const cleanUrl = window.location.pathname + "?reset=" + Date.now();
+            window.location.replace(cleanUrl);
+        }
+
         async function toggleBot() {
             const js = await postApi("/api/toggle-bot");
             if (js.status === "success") {
                 const btn = document.getElementById("bot-btn");
                 btn.textContent = js.is_bot_active ? "ACTIVE" : "PAUSED";
-                btn.className = "btn " + (js.is_bot_active ? "btn-active" : "");
+                btn.className = "btn " + (js.is_bot_active ? "btn-green" : "");
                 showToast("Bot: " + (js.is_bot_active ? "ACTIVE" : "PAUSED"));
                 refreshStatus();
             }
@@ -2309,7 +2410,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 const btn = document.getElementById("compounding-btn");
                 btn.textContent = "COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF");
-                btn.className = "btn " + (js.compounding_enabled ? "btn-pill-selected" : "");
+                btn.className = "btn " + (js.compounding_enabled ? "btn-orange" : "");
                 showToast("COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF"));
                 refreshStatus();
             }
@@ -2399,7 +2500,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         async function refreshStatus() {
             try {
-                const r = await fetch("/api/status", { cache: "no-store" });
+                const r = await fetch("/api/status?t=" + Date.now(), { cache: "no-store" });
                 if (!r.ok) return;
                 const d = await r.json();
                 if (d.tf) activeTfUi = String(d.tf).toUpperCase();
@@ -2411,6 +2512,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("current-stage").textContent = d.current_stage || "";
                 document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
+                document.getElementById("logs-24h-count").textContent = String(d.logs_24h_count || 0);
 
                 const st = d.stats || {};
                 document.getElementById("stat-winrate").textContent = Number(st.win_rate || 0).toFixed(1) + "%";
@@ -2438,7 +2540,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const stopTxt = stopVal > 0
                             ? (t.ttp_active ? '<span class="tag tag-green">TTP · ' + stopVal.toFixed(4) + '</span>' : '<span class="tag tag-red">SL · ' + stopVal.toFixed(4) + '</span>')
                             : '<span class="tag tag-muted">OFF</span>';
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-danger" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
                 }
 
@@ -2493,7 +2595,10 @@ async def dashboard():
         CURRENT_STAGE=CURRENT_STAGE,
         SETTINGS=SETTINGS,
     )
-    return HTMLResponse(content=rendered)
+    return HTMLResponse(
+        content=rendered,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 @app.get("/api/status")
@@ -2513,6 +2618,7 @@ async def get_status():
         "scanner": MARKET_SCANNER_CACHE,
         "history": CLOSED_TRADES_HISTORY[:40],
         "logs": SYSTEM_LOGS[:80],
+        "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
     })
 
 
