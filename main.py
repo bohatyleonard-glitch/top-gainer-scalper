@@ -58,6 +58,7 @@ BALANCE_CACHE_TTL_SEC = 15.0
 _BALANCE_429_BACKOFF_UNTIL = 0.0
 
 ALLOWED_TIMEFRAMES = ["3m", "5m", "8m", "10m", "15m", "20m", "30m", "45m", "1h", "2h", "4h"]
+SUB_15M_TIMEFRAMES = {"3m", "5m", "8m", "10m"}
 ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
 
 EXCLUDED_SYMBOLS = {
@@ -95,8 +96,6 @@ ACTIVE_TRADES: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
 LAST_EXECUTED_SIGNAL_CANDLE_TS: dict[str, str] = {}
 LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
-# Po uzavreti pozicie (TP/TTP/SL/RSI SELL) zablokuje okamzity opätovny nakup,
-# kym sa po predaji nevytvori novy cisty BUY crossover (napr. RSI klesne <= buy_level a opat pretnutim > buy_level)
 AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
 RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
@@ -114,9 +113,7 @@ SETTINGS = {
     "require_fresh_buy_after_exit": True,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    # --- TYP SVIECIEK ('normal' alebo 'heikin_ashi') ---
     "candle_type": "normal",
-    # --- NASTAVENIA RSI INDIKATORA (PRESNE AKO TRADINGVIEW PINE SCRIPT v5) ---
     "rsi_enabled": True,
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
@@ -124,7 +121,6 @@ SETTINGS = {
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
     "rsi_sell_exit_migrated_v2": True,
-    # --- NASTAVENIA SL, 1% LOCK & TTP (MOZNOST ZAPNUT / VYPNUT A UPRAVIT) ---
     "sl_enabled": True,
     "sl_pct": 1.2,
     "ttp_enabled": True,
@@ -785,13 +781,35 @@ def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[flo
     return rsi_vals
 
 
+def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_ha: bool) -> tuple[bool, str]:
+    """Pri TF < 15m overi aktualnu (pocas sviecky) hodnotu 15M RSI >= buy_level (pre normalne aj HA sviecky)."""
+    min_needed = max(35, rsi_len + 20)
+    res_15m = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar=15m&limit=300")
+    if res_15m.get("code") != "0" or not res_15m.get("data") or len(res_15m["data"]) < min_needed:
+        return False, "Chybaju 15M data pre filter"
+
+    candles_15m = list(reversed(res_15m["data"]))
+    closes_15m = compute_heikin_ashi_closes(candles_15m) if use_ha else [safe_float(c[4], 0.0) for c in candles_15m]
+    rsi_15m_series = compute_tradingview_rsi_series(closes_15m, rsi_len)
+    rsi_15m_live = rsi_15m_series[-1] if rsi_15m_series else None
+
+    if rsi_15m_live is None:
+        return False, "Nedostatok dat pre 15M RSI"
+
+    if rsi_15m_live < buy_level:
+        return False, f"15M RSI {rsi_15m_live:.1f} < {buy_level:.0f}"
+
+    return True, f"15M RSI {rsi_15m_live:.1f} >= {buy_level:.0f}"
+
+
 # ==============================================================================
 # STRATEGIA (PINE SCRIPT RSI LONG ONLY + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
 
-def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
+def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     global MARKET_SCANNER_CACHE
     coin_key = symbol.split("-")[0]
+    tf_norm = str(bar_tf or "15m").lower().strip()
 
     rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
     rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
@@ -804,7 +822,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
 
     try:
         min_needed = max(35, rsi_len + 20)
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300")
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf_norm}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
                 "symbol": symbol,
@@ -843,6 +861,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         cooldown_sec = max(0.0, safe_float(SETTINGS.get("reentry_cooldown_sec"), 900.0))
         sec_since_last_trade = time.time() - safe_float(LAST_TRADE_TIME.get(coin_key), 0.0) if coin_key in LAST_TRADE_TIME else 999999.0
 
+        filter_15m_info = ""
         if rsi_curr is None or rsi_prev is None:
             signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
         else:
@@ -860,7 +879,6 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Cakam na novy RSI BUY signal po predaji"
                 elif require_fresh_after_exit and AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False):
-                    # Po predaji vyzadujeme cisty novy cyklus: predtym bol pod buy_level a teraz znovu prekrizil > buy_level
                     if RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False) and sec_since_last_trade >= cooldown_sec:
                         AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
@@ -876,9 +894,15 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                         rem = max(0, int(cooldown_sec - sec_since_last_trade))
                         block_reason = f"Pauza po obchode ({rem}s)"
                     else:
-                        RSI_WAS_BELOW_BUY_AFTER_EXIT_RESET = False
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
+
+                if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
+                    ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, buy_level, use_ha)
+                    filter_15m_info = f" | {msg_15m}"
+                    if not ok_15m:
+                        buy_signal = False
+                        block_reason = msg_15m
 
             if rsi_enabled and rsi_sell_exit_enabled and crossunder_sell:
                 if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
@@ -886,7 +910,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                     sell_reason = f"RSI SELL [{candle_mode_tag}] (pretnutie {sell_level:.1f} zhora nadol)"
 
             conf_tag = "ZAVRETA" if only_conf else "LIVE"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -942,7 +966,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA", "signal_candle_ts": ""}
 
 
-async def evaluate_strategy(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
+async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
     return await asyncio.to_thread(evaluate_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
@@ -1326,7 +1350,7 @@ async def autonomous_scanner_loop():
                     await asyncio.sleep(0.2)
                     continue
 
-                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 120)):
+                if coin_name in LAST_TRADE_TIME and (now_ts - LAST_TRADE_TIME[coin_name] < safe_float(SETTINGS.get("reentry_cooldown_sec"), 900)):
                     continue
 
                 if sig.get("buy", False):
@@ -2490,7 +2514,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
                 btn.classList.toggle("btn-orange", bVal === parseInt(activeBudgetUi || 0, 10));
             });
-            document.getElementById("header-tf").textContent = String(activeTfUi || "8M").toUpperCase();
+            document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
             document.getElementById("header-budget").textContent = String(activeBudgetUi || 1000) + " USDC";
             syncCandleLabels();
