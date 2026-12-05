@@ -94,6 +94,7 @@ TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCL
 ACTIVE_TRADES: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
 LAST_EXECUTED_SIGNAL_CANDLE_TS: dict[str, str] = {}
+LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
@@ -108,13 +109,14 @@ SETTINGS = {
     "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    # --- NASTAVENIA RSI INDIKATORA (PINE SCRIPT v5) ---
+    # --- NASTAVENIA RSI INDIKATORA (PRESNE AKO TRADINGVIEW PINE SCRIPT v5) ---
     "rsi_enabled": True,
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
-    "rsi_sell_exit_enabled": False,
+    "rsi_sell_exit_enabled": True,
+    "rsi_sell_exit_migrated_v2": True,
     # --- NASTAVENIA SL, 1% LOCK & TTP (MOZNOST ZAPNUT / VYPNUT A UPRAVIT) ---
     "sl_enabled": True,
     "sl_pct": 1.2,
@@ -198,6 +200,7 @@ def save_persistent_data():
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
             "last_signal_ts": LAST_EXECUTED_SIGNAL_CANDLE_TS,
+            "last_sell_signal_ts": LAST_EXECUTED_SELL_CANDLE_TS,
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
@@ -212,7 +215,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -225,6 +228,10 @@ def load_persistent_data():
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
+            # Jednorazove zapnutie RSI SELL výstupu aj pre existujuci ulozeny stav
+            if not saved_settings.get("rsi_sell_exit_migrated_v2", False):
+                SETTINGS["rsi_sell_exit_enabled"] = True
+                SETTINGS["rsi_sell_exit_migrated_v2"] = True
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -233,6 +240,10 @@ def load_persistent_data():
         if isinstance(saved_sig_ts, dict):
             LAST_EXECUTED_SIGNAL_CANDLE_TS.clear()
             LAST_EXECUTED_SIGNAL_CANDLE_TS.update(saved_sig_ts)
+        saved_sell_sig_ts = payload.get("last_sell_signal_ts")
+        if isinstance(saved_sell_sig_ts, dict):
+            LAST_EXECUTED_SELL_CANDLE_TS.clear()
+            LAST_EXECUTED_SELL_CANDLE_TS.update(saved_sell_sig_ts)
         saved_history = payload.get("history")
         if isinstance(saved_history, list):
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
@@ -733,7 +744,7 @@ def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[flo
 
 
 # ==============================================================================
-# STRATEGIA (PINE SCRIPT RSI LONG ONLY + 1% LOCK & TTP + SL)
+# STRATEGIA (PINE SCRIPT RSI LONG ONLY + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
 
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
@@ -745,7 +756,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
     buy_level = safe_float(SETTINGS.get("rsi_buy_level"), 40.0)
     sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
     only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
-    rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", False))
+    rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
 
     try:
         min_needed = max(30, rsi_len + 15)
@@ -787,6 +798,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         if rsi_curr is None or rsi_prev is None:
             signal_note = "Nedostatok dat pre RSI"
         else:
+            # TradingView ta.crossover(rsi, buy_level) & ta.crossunder(rsi, sell_level)
             crossover_buy = (rsi_prev <= buy_level) and (rsi_curr > buy_level)
             crossunder_sell = (rsi_prev >= sell_level) and (rsi_curr < sell_level)
 
@@ -801,11 +813,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                     buy_signal = True
 
             if rsi_enabled and rsi_sell_exit_enabled and crossunder_sell:
-                sell_signal = True
-                sell_reason = f"RSI SELL (pretnutie {sell_level:.1f} nadol)"
+                if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
+                    sell_signal = True
+                    sell_reason = f"RSI SELL (pretnutie {sell_level:.1f} zhora nadol)"
 
             conf_tag = "ZAVRETA" if only_conf else "LIVE"
-            signal_note = f"RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} [{conf_tag}]"
+            signal_note = f"RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -814,7 +827,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
             ttp_on = bool(t_obj.get("ttp_active", False))
             stop_p = safe_float(t_obj.get("active_stop_price"), 0.0)
             if sell_signal:
-                exec_sig = f"PREDAT ({sell_reason})"
+                exec_sig = f"RSI SELL ({sell_reason})"
                 status_color = "red"
                 sig_code = "SELL"
             elif ttp_on:
@@ -993,8 +1006,8 @@ async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
     return None
 
 
-async def close_trade_position(coin: str, reason: str):
-    global ACTIVE_TRADES, LAST_TRADE_TIME
+async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = ""):
+    global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SELL_CANDLE_TS
     async with trade_lock:
         if coin not in ACTIVE_TRADES:
             return
@@ -1053,6 +1066,8 @@ async def close_trade_position(coin: str, reason: str):
                 return
 
             sell_ok = True
+            if sell_candle_ts:
+                LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
             gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
             invested = safe_float(trade.get("invested_usdc"), trade["amount"] * trade["entry_price"])
             gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
@@ -1090,7 +1105,7 @@ async def close_trade_position(coin: str, reason: str):
 
 
 # ==============================================================================
-# SLUCKY NA POZADIE (MONITOR SL + 1% LOCK + TTP & AUTONOMNY SKENER)
+# SLUCKY NA POZADIE (MONITOR SL + 1% LOCK + TTP + RSI SELL & AUTONOMNY SKENER)
 # ==============================================================================
 
 async def positions_exit_monitor_loop():
@@ -1112,7 +1127,7 @@ async def positions_exit_monitor_loop():
             ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
             ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
-            rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", False))
+            rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -1182,6 +1197,7 @@ async def positions_exit_monitor_loop():
                 if abs(active_stop_price - prev_stop) > 1e-9 or state_changed:
                     save_persistent_data()
 
+                # 1. TTP / 1% Lock exit
                 if ttp_enabled and ttp_active and active_stop_price > 0 and current_price <= active_stop_price:
                     locked_gain_pct = ((active_stop_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
                     rsn = f"TTP Exit (+{locked_gain_pct:.2f}% lock / trail {ttp_trail_pct:.2f}%)"
@@ -1189,18 +1205,20 @@ async def positions_exit_monitor_loop():
                     await close_trade_position(coin, rsn)
                     continue
 
+                # 2. Stop-Loss exit
                 if not (ttp_enabled and ttp_active) and sl_enabled and active_stop_price > 0 and current_price <= active_stop_price:
                     rsn = f"Stop-Loss (-{sl_pct:.2f}%)"
                     log_event(f"SIGNAL PREDAJA [{symbol}]: {rsn} -> odosielam predaj.")
                     await close_trade_position(coin, rsn)
                     continue
 
+                # 3. RSI SELL exit (pretnutie hornej hranice RSI zhora nadol, ak nebol aktivovany TP/TTP alebo SL)
                 if rsi_sell_exit_enabled:
                     sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                     if sig.get("sell", False):
                         sell_rsn = sig.get("sell_reason") or "RSI SELL signal"
                         log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam predaj.")
-                        await close_trade_position(coin, sell_rsn)
+                        await close_trade_position(coin, sell_rsn, sell_candle_ts=sig.get("signal_candle_ts", ""))
                         continue
 
                 ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | SL: {active_stop_price:.4f}" if sl_enabled else "")
@@ -1374,6 +1392,7 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS["rsi_sell_level"]))))
         SETTINGS["rsi_only_confirmed"] = bool(p.get("rsi_only_confirmed", SETTINGS["rsi_only_confirmed"]))
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
+        SETTINGS["rsi_sell_exit_migrated_v2"] = True
 
         SETTINGS["sl_enabled"] = bool(p.get("sl_enabled", SETTINGS["sl_enabled"]))
         SETTINGS["sl_pct"] = max(0.05, min(50.0, float(p.get("sl_pct", SETTINGS["sl_pct"]))))
@@ -1383,8 +1402,8 @@ async def update_engine_settings(request: Request):
 
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} "
-            f"({'ON' if SETTINGS['rsi_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | "
+            f"Strategia & nastavenia ulozene | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
         )
@@ -1421,11 +1440,11 @@ async def download_logs_24h():
 
     header_lines = [
         "======================================================================",
-        f"APEX RSI LONG ENGINE — EXPORT LOGOV (POSLEDNYCH 24 HODIN)",
+        "APEX RSI LONG ENGINE — EXPORT LOGOV (POSLEDNYCH 24 HODIN)",
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -1533,7 +1552,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            /* Svetly Swiss Paper rezim (predvoleny) */
             --bg-canvas: #F5F4F0;
             --bg-surface: #FFFFFF;
             --bg-subtle: #ECEAE4;
@@ -1544,7 +1562,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             --text-muted: #5C5952;
             --text-faint: #8A867C;
 
-            /* Vyrazne farby: Oranzova + Kriklavo zelena + Jasna cervena */
             --accent-orange: #FF6B00;
             --accent-orange-bg: rgba(255, 107, 0, 0.12);
             --accent-green: #00C853;
@@ -1598,7 +1615,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             gap: 18px;
         }
 
-        /* Horná lišta */
         .header {
             display: flex;
             justify-content: space-between;
@@ -1756,7 +1772,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             border-radius: 0;
         }
 
-        /* Ovládací pás - TF, Paralelné, Rozpočet */
         .ribbon {
             display: flex;
             justify-content: space-between;
@@ -1786,7 +1801,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             margin-right: 4px;
         }
 
-        /* Stavový riadok */
         .status-line {
             display: flex;
             justify-content: space-between;
@@ -1819,7 +1833,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex-shrink: 0;
         }
 
-        /* KPI karty */
         .kpi-grid {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
@@ -1857,7 +1870,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             margin-top: 3px;
         }
 
-        /* Sekcie */
         .section {
             display: flex;
             flex-direction: column;
@@ -2067,7 +2079,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="brand-wrap">
                 <div class="brand-title">
                     <span>ALGO_TRADING // APEX ENGINE</span>
-                    <span class="brand-badge">RSI LONG</span>
+                    <span class="brand-badge">RSI LONG + SELL EXIT</span>
                 </div>
                 <div class="brand-sub">
                     <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
@@ -2181,7 +2193,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
-                            Predaj na RSI SELL
+                            <b>Predaj na RSI SELL (zhora nadol)</b>
                         </label>
                     </div>
                 </div>
