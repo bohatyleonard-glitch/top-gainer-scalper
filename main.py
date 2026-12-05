@@ -109,6 +109,8 @@ SETTINGS = {
     "reentry_cooldown_sec": 120,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
+    # --- TYP SVIECIEK ('normal' alebo 'heikin_ashi') ---
+    "candle_type": "normal",
     # --- NASTAVENIA RSI INDIKATORA (PRESNE AKO TRADINGVIEW PINE SCRIPT v5) ---
     "rsi_enabled": True,
     "rsi_len": 14,
@@ -228,10 +230,11 @@ def load_persistent_data():
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
-            # Jednorazove zapnutie RSI SELL výstupu aj pre existujuci ulozeny stav
             if not saved_settings.get("rsi_sell_exit_migrated_v2", False):
                 SETTINGS["rsi_sell_exit_enabled"] = True
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
+            if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
+                SETTINGS["candle_type"] = "normal"
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -703,8 +706,32 @@ async def update_top_liquid_symbols():
 
 
 # ==============================================================================
-# VYPOCET RSI (PRESNE WILDER / RMA AKO PINE SCRIPT ta.rsi) NA NORMALNYCH SVIECKACH
+# HEIKIN-ASHI KONVERZIA & VYPOCET RSI (PRESNE WILDER / RMA AKO TV ta.rsi)
 # ==============================================================================
+
+def compute_heikin_ashi_closes(candles: list) -> list[float]:
+    ha_closes: list[float] = []
+    prev_ha_open: float | None = None
+    prev_ha_close: float | None = None
+
+    for c in candles:
+        o = safe_float(c[1], 0.0)
+        h = safe_float(c[2], 0.0)
+        l = safe_float(c[3], 0.0)
+        cl = safe_float(c[4], 0.0)
+
+        ha_close = (o + h + l + cl) / 4.0
+        if prev_ha_open is None or prev_ha_close is None:
+            ha_open = (o + cl) / 2.0
+        else:
+            ha_open = (prev_ha_open + prev_ha_close) / 2.0
+
+        ha_closes.append(ha_close)
+        prev_ha_open = ha_open
+        prev_ha_close = ha_close
+
+    return ha_closes
+
 
 def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[float | None]:
     n = len(closes)
@@ -744,7 +771,7 @@ def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[flo
 
 
 # ==============================================================================
-# STRATEGIA (PINE SCRIPT RSI LONG ONLY + 1% LOCK & TTP + SL + RSI SELL EXIT)
+# STRATEGIA (PINE SCRIPT RSI LONG ONLY + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
 
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active: bool = False) -> dict:
@@ -757,9 +784,11 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
     sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
     only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
     rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
+    use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+    candle_mode_tag = "HA" if use_ha else "NORM"
 
     try:
-        min_needed = max(30, rsi_len + 15)
+        min_needed = max(35, rsi_len + 20)
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={bar_tf}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -783,7 +812,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         else:
             eval_candles = candles
 
-        closes = [safe_float(c[4], 0.0) for c in eval_candles]
+        closes = compute_heikin_ashi_closes(eval_candles) if use_ha else [safe_float(c[4], 0.0) for c in eval_candles]
         rsi_series = compute_tradingview_rsi_series(closes, rsi_len)
 
         rsi_curr = rsi_series[-1] if len(rsi_series) >= 1 else None
@@ -796,9 +825,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
         block_reason = ""
 
         if rsi_curr is None or rsi_prev is None:
-            signal_note = "Nedostatok dat pre RSI"
+            signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
         else:
-            # TradingView ta.crossover(rsi, buy_level) & ta.crossunder(rsi, sell_level)
             crossover_buy = (rsi_prev <= buy_level) and (rsi_curr > buy_level)
             crossunder_sell = (rsi_prev >= sell_level) and (rsi_curr < sell_level)
 
@@ -815,10 +843,10 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
             if rsi_enabled and rsi_sell_exit_enabled and crossunder_sell:
                 if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
                     sell_signal = True
-                    sell_reason = f"RSI SELL (pretnutie {sell_level:.1f} zhora nadol)"
+                    sell_reason = f"RSI SELL [{candle_mode_tag}] (pretnutie {sell_level:.1f} zhora nadol)"
 
             conf_tag = "ZAVRETA" if only_conf else "LIVE"
-            signal_note = f"RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -827,7 +855,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
             ttp_on = bool(t_obj.get("ttp_active", False))
             stop_p = safe_float(t_obj.get("active_stop_price"), 0.0)
             if sell_signal:
-                exec_sig = f"RSI SELL ({sell_reason})"
+                exec_sig = f"RSI SELL [{candle_mode_tag}]"
                 status_color = "red"
                 sig_code = "SELL"
             elif ttp_on:
@@ -839,7 +867,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
                 status_color = "orange"
                 sig_code = "HOLD"
         elif buy_signal and not exit_only_for_active:
-            exec_sig = "RSI BUY (NAKUPIT)"
+            exec_sig = f"RSI BUY [{candle_mode_tag}]"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -847,7 +875,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "8m", exit_only_for_active
             status_color = "orange"
             sig_code = "BLOK"
         else:
-            exec_sig = "CAKAJ NA RSI BUY"
+            exec_sig = f"CAKAJ [{candle_mode_tag}]"
             status_color = "muted"
             sig_code = "WAIT"
 
@@ -953,6 +981,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
 
+        mode_label = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
             "current_price": current_price,
@@ -972,19 +1001,21 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "live_pnl_pct": round(init_net_pct, 3),
             "live_pnl_usdc": round(init_net_usdc, 4),
             "tf": CURRENT_TIMEFRAME,
+            "candle_mode": mode_label,
             "source": source,
             "signal_candle_ts": signal_candle_ts,
         }
         save_persistent_data()
 
         log_event(
-            f"NAKUP [{source}] [{CURRENT_TIMEFRAME}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [{source}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
             persist=True,
         )
         send_telegram_msg(
-            "\n".join([
-                f"<b>NAKUP [{source} · TF: {CURRENT_TIMEFRAME}]</b>",
+            "
+".join([
+                f"<b>NAKUP [{source} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
                 f"<b>Par:</b> {okx_symbol}",
                 f"<b>Vstup:</b> {current_price:.4f}",
                 f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
@@ -1090,7 +1121,8 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             LAST_TRADE_TIME[coin] = time.time()
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
-                "\n".join([
+                "
+".join([
                     f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>",
                     f"<b>Par:</b> {symbol}",
                     f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)",
@@ -1114,7 +1146,8 @@ async def positions_exit_monitor_loop():
     while True:
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME} · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na RSI BUY signal..."
+                mode_lbl = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME}/{mode_lbl} · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na RSI BUY signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(3)
@@ -1197,7 +1230,6 @@ async def positions_exit_monitor_loop():
                 if abs(active_stop_price - prev_stop) > 1e-9 or state_changed:
                     save_persistent_data()
 
-                # 1. TTP / 1% Lock exit
                 if ttp_enabled and ttp_active and active_stop_price > 0 and current_price <= active_stop_price:
                     locked_gain_pct = ((active_stop_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
                     rsn = f"TTP Exit (+{locked_gain_pct:.2f}% lock / trail {ttp_trail_pct:.2f}%)"
@@ -1205,14 +1237,12 @@ async def positions_exit_monitor_loop():
                     await close_trade_position(coin, rsn)
                     continue
 
-                # 2. Stop-Loss exit
                 if not (ttp_enabled and ttp_active) and sl_enabled and active_stop_price > 0 and current_price <= active_stop_price:
                     rsn = f"Stop-Loss (-{sl_pct:.2f}%)"
                     log_event(f"SIGNAL PREDAJA [{symbol}]: {rsn} -> odosielam predaj.")
                     await close_trade_position(coin, rsn)
                     continue
 
-                # 3. RSI SELL exit (pretnutie hornej hranice RSI zhora nadol, ak nebol aktivovany TP/TTP alebo SL)
                 if rsi_sell_exit_enabled:
                     sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                     if sig.get("sell", False):
@@ -1231,7 +1261,8 @@ async def positions_exit_monitor_loop():
 
 async def autonomous_scanner_loop():
     await asyncio.sleep(3)
-    log_event(f"Autonomny RSI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov (Live OKX sviecky -> Demo ucet).")
+    mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
+    log_event(f"Autonomny RSI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov ({mode_lbl} sviecky · Live OKX -> Demo ucet).")
     while True:
         try:
             _prune_old_logs()
@@ -1282,11 +1313,12 @@ async def lifespan(app: FastAPI):
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
-    log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · Live data / Demo ucet) spusteny | Stav: {STATE_FILE}", persist=True)
+    mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
+    log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live data / Demo ucet) spusteny | Stav: {STATE_FILE}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · TF {CURRENT_TIMEFRAME}) spusteny!")
+    send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!")
     try:
         yield
     finally:
@@ -1380,11 +1412,17 @@ async def set_tf(tf_val: str):
 
 @app.post("/api/update-engine-settings")
 async def update_engine_settings(request: Request):
+    global MARKET_SCANNER_CACHE
     try:
         p = await request.json()
         SETTINGS["reentry_cooldown_sec"] = max(0, min(86400, int(p.get("reentry_cooldown_sec", SETTINGS["reentry_cooldown_sec"]))))
         SETTINGS["simulate_fees"] = bool(p.get("simulate_fees", SETTINGS["simulate_fees"]))
         SETTINGS["taker_fee_pct"] = max(0.0, min(2.0, float(p.get("taker_fee_pct", SETTINGS["taker_fee_pct"]))))
+
+        prev_mode = str(SETTINGS.get("candle_type", "normal")).lower()
+        req_mode = str(p.get("candle_type", SETTINGS.get("candle_type", "normal"))).lower().strip()
+        if req_mode in {"normal", "heikin_ashi"}:
+            SETTINGS["candle_type"] = req_mode
 
         SETTINGS["rsi_enabled"] = bool(p.get("rsi_enabled", SETTINGS["rsi_enabled"]))
         SETTINGS["rsi_len"] = max(2, min(100, int(p.get("rsi_len", SETTINGS["rsi_len"]))))
@@ -1400,9 +1438,13 @@ async def update_engine_settings(request: Request):
         SETTINGS["ttp_lock_pct"] = max(0.05, min(50.0, float(p.get("ttp_lock_pct", SETTINGS["ttp_lock_pct"]))))
         SETTINGS["ttp_trail_pct"] = max(0.05, min(25.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
 
+        if prev_mode != SETTINGS["candle_type"]:
+            MARKET_SCANNER_CACHE.clear()
+
+        mode_lbl = "HEIKIN-ASHI" if SETTINGS["candle_type"] == "heikin_ashi" else "NORMALNE"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
@@ -1437,14 +1479,15 @@ async def download_logs_24h():
     now_dt = get_sk_now()
     stats = calculate_stats()
     source_entries = SYSTEM_LOG_24H_ENTRIES if SYSTEM_LOG_24H_ENTRIES else SYSTEM_LOG_ENTRIES
+    mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
 
     header_lines = [
         "======================================================================",
         "APEX RSI LONG ENGINE — EXPORT LOGOV (POSLEDNYCH 24 HODIN)",
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
-        f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
+        f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -1949,7 +1992,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             gap: 6px;
         }
 
-        .input-num {
+        .input-num, .select-ctl {
             background: var(--bg-canvas);
             border: 1px solid var(--border-line);
             color: var(--text-main);
@@ -1957,12 +2000,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-size: 0.72rem;
             font-weight: 600;
             padding: 4px 7px;
-            width: 68px;
-            text-align: right;
             border-radius: 4px;
         }
 
-        .input-num:focus {
+        .input-num {
+            width: 68px;
+            text-align: right;
+        }
+
+        .input-num:focus, .select-ctl:focus {
             outline: none;
             border-color: var(--accent-orange);
         }
@@ -2079,12 +2125,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="brand-wrap">
                 <div class="brand-title">
                     <span>ALGO_TRADING // APEX ENGINE</span>
-                    <span class="brand-badge">RSI LONG + SELL EXIT</span>
+                    <span class="brand-badge" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
                 </div>
                 <div class="brand-sub">
                     <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
                     <span>DATA: <b>OKX LIVE</b></span>
                     <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
+                    <span>SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
                     <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
                     <span>MAX ROZPOCET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
                 </div>
@@ -2174,6 +2221,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <label class="field">
                             <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
                             <b>RSI Aktivny</b>
+                        </label>
+                        <label class="field">
+                            Sviečky:
+                            <select id="s-candle-type" class="select-ctl">
+                                <option value="normal" {% if SETTINGS.candle_type != 'heikin_ashi' %}selected{% endif %}>Normálne sviečky</option>
+                                <option value="heikin_ashi" {% if SETTINGS.candle_type == 'heikin_ashi' %}selected{% endif %}>Heikin-Ashi (HA)</option>
+                            </select>
                         </label>
                         <label class="field">
                             Dlzka:
@@ -2337,6 +2391,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeTfUi = "{{ CURRENT_TIMEFRAME|upper }}";
         let activeParallelUi = {{ SETTINGS.max_parallel|int }};
         let activeBudgetUi = {{ SETTINGS.max_budget_cap|int }};
+        let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
 
         function applySavedTheme() {
             const saved = localStorage.getItem("apex_swiss_theme") || "light";
@@ -2365,6 +2420,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 .replace(/'/g, "&#39;");
         }
 
+        function syncCandleLabels() {
+            const isHa = String(activeCandleTypeUi || "normal").toLowerCase() === "heikin_ashi";
+            document.getElementById("header-candle-badge").textContent = isHa ? "HEIKIN-ASHI" : "NORMÁLNE";
+            document.getElementById("header-candle-type").textContent = isHa ? "HA" : "NORM";
+            const sel = document.getElementById("s-candle-type");
+            if (sel && document.activeElement !== sel) {
+                sel.value = isHa ? "heikin_ashi" : "normal";
+            }
+        }
+
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
                 const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
@@ -2381,6 +2446,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             document.getElementById("header-tf").textContent = String(activeTfUi || "8M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
             document.getElementById("header-budget").textContent = String(activeBudgetUi || 1000) + " USDC";
+            syncCandleLabels();
         }
 
         function showToast(msg) {
@@ -2465,10 +2531,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         async function saveEngineSettings() {
+            const selectedCandle = document.getElementById("s-candle-type").value;
             const payload = {
                 reentry_cooldown_sec: parseInt(document.getElementById("s-cooldown").value, 10),
                 simulate_fees: document.getElementById("s-sim-fees").checked,
                 taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
+                candle_type: selectedCandle,
                 rsi_enabled: document.getElementById("s-rsi-enabled").checked,
                 rsi_len: parseInt(document.getElementById("s-rsi-len").value, 10),
                 rsi_buy_level: parseFloat(document.getElementById("s-rsi-buy").value),
@@ -2488,7 +2556,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Vsetky nastavenia ulozene.");
+                activeCandleTypeUi = (js.settings && js.settings.candle_type) || selectedCandle;
+                syncControlHighlights();
+                showToast("Vsetky nastavenia ulozene (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
                 refreshStatus();
             } else {
                 showToast(js.message || "Chyba pri ukladani");
@@ -2519,6 +2589,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const srvSettings = d.settings || {};
                 if (srvSettings.max_parallel) activeParallelUi = parseInt(srvSettings.max_parallel, 10);
                 if (srvSettings.max_budget_cap) activeBudgetUi = parseInt(srvSettings.max_budget_cap, 10);
+                if (srvSettings.candle_type) activeCandleTypeUi = String(srvSettings.candle_type);
                 syncControlHighlights();
 
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
@@ -2552,7 +2623,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const stopTxt = stopVal > 0
                             ? (t.ttp_active ? '<span class="tag tag-green">TTP · ' + stopVal.toFixed(4) + '</span>' : '<span class="tag tag-red">SL · ' + stopVal.toFixed(4) + '</span>')
                             : '<span class="tag tag-muted">OFF</span>';
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
+                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin('' + escapeHtml(c) + '')">SELL</button></td></tr>';
                     }).join("");
                 }
 
