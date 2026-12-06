@@ -121,6 +121,10 @@ SETTINGS = {
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
     "rsi_sell_exit_migrated_v2": True,
+    "rsi_smooth_enabled": False,
+    "rsi_smooth_type": "EMA",
+    "rsi_smooth_len": 3,
+    "operator_notes": "",
     "sl_enabled": True,
     "sl_pct": 1.2,
     "ttp_enabled": True,
@@ -238,6 +242,10 @@ def load_persistent_data():
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
             if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
                 SETTINGS["candle_type"] = "normal"
+            if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
+                SETTINGS["rsi_smooth_type"] = "EMA"
+            SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+            SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -781,6 +789,52 @@ def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[flo
     return rsi_vals
 
 
+def smooth_rsi_series(rsi_vals: list[float | None], smooth_type: str = "EMA", smooth_len: int = 3) -> list[float | None]:
+    n = len(rsi_vals)
+    length = max(1, min(30, int(smooth_len)))
+    if length <= 1 or n == 0:
+        return list(rsi_vals)
+
+    mode = str(smooth_type or "EMA").upper().strip()
+    out: list[float | None] = [None] * n
+
+    first_idx = next((i for i, v in enumerate(rsi_vals) if v is not None), None)
+    if first_idx is None:
+        return out
+
+    if mode == "SMA":
+        for i in range(first_idx + length - 1, n):
+            window = [rsi_vals[j] for j in range(i - length + 1, i + 1) if rsi_vals[j] is not None]
+            if len(window) == length:
+                out[i] = sum(window) / length
+        return out
+
+    # EMA alebo RMA (Wilder)
+    alpha = (1.0 / length) if mode == "RMA" else (2.0 / (length + 1.0))
+    valid_slice = [(i, float(rsi_vals[i])) for i in range(first_idx, n) if rsi_vals[i] is not None]
+    if len(valid_slice) < length:
+        return out
+
+    init_idx, _ = valid_slice[length - 1]
+    acc = sum(val for _, val in valid_slice[:length]) / length
+    out[init_idx] = acc
+
+    for idx, val in valid_slice[length:]:
+        acc = alpha * val + (1.0 - alpha) * acc
+        out[idx] = acc
+
+    return out
+
+
+def _get_effective_rsi_series(closes: list[float], length: int) -> list[float | None]:
+    raw_series = compute_tradingview_rsi_series(closes, length)
+    if bool(SETTINGS.get("rsi_smooth_enabled", False)):
+        s_type = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper().strip()
+        s_len = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+        return smooth_rsi_series(raw_series, smooth_type=s_type, smooth_len=s_len)
+    return raw_series
+
+
 def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_ha: bool) -> tuple[bool, str]:
     """Pri TF < 15m overi aktualnu (pocas sviecky) hodnotu 15M RSI >= buy_level (pre normalne aj HA sviecky)."""
     min_needed = max(35, rsi_len + 20)
@@ -790,7 +844,7 @@ def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_
 
     candles_15m = list(reversed(res_15m["data"]))
     closes_15m = compute_heikin_ashi_closes(candles_15m) if use_ha else [safe_float(c[4], 0.0) for c in candles_15m]
-    rsi_15m_series = compute_tradingview_rsi_series(closes_15m, rsi_len)
+    rsi_15m_series = _get_effective_rsi_series(closes_15m, rsi_len)
     rsi_15m_live = rsi_15m_series[-1] if rsi_15m_series else None
 
     if rsi_15m_live is None:
@@ -846,7 +900,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             eval_candles = candles
 
         closes = compute_heikin_ashi_closes(eval_candles) if use_ha else [safe_float(c[4], 0.0) for c in eval_candles]
-        rsi_series = compute_tradingview_rsi_series(closes, rsi_len)
+        rsi_series = _get_effective_rsi_series(closes, rsi_len)
 
         rsi_curr = rsi_series[-1] if len(rsi_series) >= 1 else None
         rsi_prev = rsi_series[-2] if len(rsi_series) >= 2 else None
@@ -910,7 +964,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     sell_reason = f"RSI SELL [{candle_mode_tag}] (pretnutie {sell_level:.1f} zhora nadol)"
 
             conf_tag = "ZAVRETA" if only_conf else "LIVE"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}): {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
+            smooth_tag = ""
+            if bool(SETTINGS.get("rsi_smooth_enabled", False)):
+                st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
+                sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+                smooth_tag = f" [{st_lbl}({sl_lbl})]"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -1498,6 +1557,13 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
         SETTINGS["require_fresh_buy_after_exit"] = bool(p.get("require_fresh_buy_after_exit", SETTINGS.get("require_fresh_buy_after_exit", True)))
         SETTINGS["rsi_sell_exit_migrated_v2"] = True
+        SETTINGS["rsi_smooth_enabled"] = bool(p.get("rsi_smooth_enabled", SETTINGS.get("rsi_smooth_enabled", False)))
+        req_smooth_type = str(p.get("rsi_smooth_type", SETTINGS.get("rsi_smooth_type", "EMA"))).upper().strip()
+        if req_smooth_type in {"EMA", "RMA", "SMA"}:
+            SETTINGS["rsi_smooth_type"] = req_smooth_type
+        SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
+        if "operator_notes" in p:
+            SETTINGS["operator_notes"] = str(p.get("operator_notes") or "")[:4000]
 
         SETTINGS["sl_enabled"] = bool(p.get("sl_enabled", SETTINGS["sl_enabled"]))
         SETTINGS["sl_pct"] = max(0.05, min(50.0, float(p.get("sl_pct", SETTINGS["sl_pct"]))))
@@ -1517,6 +1583,18 @@ async def update_engine_settings(request: Request):
             persist=True,
         )
         return JSONResponse({"status": "success", "settings": SETTINGS})
+    except Exception as e:
+        return JSONResponse({"status": "error", "message": str(e)})
+
+
+@app.post("/api/save-notes")
+async def save_operator_notes(request: Request):
+    try:
+        p = await request.json()
+        SETTINGS["operator_notes"] = str(p.get("operator_notes") or "")[:4000]
+        save_persistent_data()
+        log_event("Poznamky ulozene.", persist=True)
+        return JSONResponse({"status": "success", "operator_notes": SETTINGS["operator_notes"]})
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
 
@@ -2075,9 +2153,23 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             text-align: right;
         }
 
-        .input-num:focus, .select-ctl:focus {
+        .input-num:focus, .select-ctl:focus, .notes-area:focus {
             outline: none;
             border-color: var(--accent-orange);
+        }
+
+        .notes-area {
+            width: 100%;
+            min-height: 76px;
+            resize: vertical;
+            background: var(--bg-canvas);
+            border: 1px solid var(--border-line);
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            line-height: 1.45;
+            padding: 8px 10px;
+            border-radius: 4px;
         }
 
         input[type="checkbox"] {
@@ -2320,6 +2412,22 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
                             <b>Po predaji cakat na cisty novy BUY</b>
                         </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
+                            <b>Vyhladit RSI</b>
+                        </label>
+                        <label class="field">
+                            Typ vyhladenia:
+                            <select id="s-rsi-smooth-type" class="select-ctl">
+                                <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
+                                <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            Dlzka vyhladenia:
+                            <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
+                        </label>
                     </div>
                 </div>
 
@@ -2364,6 +2472,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             Poplatok 1 strana (%):
                             <input type="number" id="s-fee-pct" class="input-num" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
                         </label>
+                    </div>
+                </div>
+
+                <div class="settings-row">
+                    <div class="settings-cat" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
+                        <span>04 / POZNÁMKOVÝ BLOK</span>
+                        <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
+                    </div>
+                    <div class="fields" style="width:100%;">
+                        <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapis vlastne poznamky alebo nastavenia (ulozia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
                     </div>
                 </div>
             </div>
@@ -2615,6 +2733,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
                 rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
                 require_fresh_buy_after_exit: document.getElementById("s-fresh-buy-after-exit").checked,
+                rsi_smooth_enabled: document.getElementById("s-rsi-smooth-enabled").checked,
+                rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
+                rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
+                operator_notes: document.getElementById("s-operator-notes").value,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
                 ttp_enabled: document.getElementById("s-ttp-enabled").checked,
@@ -2634,6 +2756,21 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 refreshStatus();
             } else {
                 showToast(js.message || "Chyba pri ukladani");
+            }
+        }
+
+        async function saveOperatorNotes() {
+            const notesVal = document.getElementById("s-operator-notes").value;
+            const r = await fetch("/api/save-notes", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ operator_notes: notesVal })
+            });
+            const js = await r.json();
+            if (js.status === "success") {
+                showToast("Poznamky ulozene.");
+            } else {
+                showToast(js.message || "Chyba pri ukladani poznamok");
             }
         }
 
@@ -2662,6 +2799,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (srvSettings.max_parallel) activeParallelUi = parseInt(srvSettings.max_parallel, 10);
                 if (srvSettings.max_budget_cap) activeBudgetUi = parseInt(srvSettings.max_budget_cap, 10);
                 if (srvSettings.candle_type) activeCandleTypeUi = String(srvSettings.candle_type);
+                const notesEl = document.getElementById("s-operator-notes");
+                if (notesEl && document.activeElement !== notesEl && typeof srvSettings.operator_notes === "string") {
+                    notesEl.value = srvSettings.operator_notes;
+                }
                 syncControlHighlights();
 
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
