@@ -117,6 +117,12 @@ SETTINGS = {
     "rsi_enabled": True,
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
+    "rsi_buy1_enabled": True,
+    "rsi_buy1_level": 30.0,
+    "rsi_buy2_enabled": True,
+    "rsi_buy2_level": 40.0,
+    "rsi_buy3_enabled": True,
+    "rsi_buy3_level": 50.0,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
@@ -141,6 +147,18 @@ def safe_float(val, default: float = 0.0) -> float:
         return default if (math.isnan(num) or math.isinf(num)) else num
     except Exception:
         return default
+
+
+def get_active_buy_zones() -> list[tuple[str, float]]:
+    zones: list[tuple[str, float]] = []
+    if bool(SETTINGS.get("rsi_buy1_enabled", True)):
+        zones.append(("BUY1", safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
+    if bool(SETTINGS.get("rsi_buy2_enabled", True)):
+        zones.append(("BUY2", safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
+    if bool(SETTINGS.get("rsi_buy3_enabled", True)):
+        zones.append(("BUY3", safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+    zones.sort(key=lambda item: item[1])
+    return zones
 
 
 def get_sk_now() -> datetime:
@@ -246,6 +264,12 @@ def load_persistent_data():
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
+            SETTINGS["rsi_buy1_enabled"] = bool(SETTINGS.get("rsi_buy1_enabled", True))
+            SETTINGS["rsi_buy2_enabled"] = bool(SETTINGS.get("rsi_buy2_enabled", True))
+            SETTINGS["rsi_buy3_enabled"] = bool(SETTINGS.get("rsi_buy3_enabled", True))
+            SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
+            SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
+            SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -857,7 +881,7 @@ def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_
 
 
 # ==============================================================================
-# STRATEGIA (PINE SCRIPT RSI LONG ONLY + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
+# STRATEGIA (PINE SCRIPT RSI LONG ONLY + 3 BUY ZONY + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
 
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
@@ -867,7 +891,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
     rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
     rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
-    buy_level = safe_float(SETTINGS.get("rsi_buy_level"), 40.0)
+    active_buy_zones = get_active_buy_zones()
     sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
     only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
     rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
@@ -886,7 +910,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 "exec_signal": "CAKAJ",
                 "signal": "NO_DATA",
             }
-            return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA DAT", "signal_candle_ts": ""}
+            return {"buy": False, "buy_zone": "", "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA DAT", "signal_candle_ts": ""}
 
         candles = list(reversed(res["data"]))
         live_candle = candles[-1]
@@ -907,6 +931,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         signal_candle_ts = str(eval_candles[-1][0]) if eval_candles else ""
 
         buy_signal = False
+        matched_buy_zone = ""
+        matched_buy_level = 0.0
         sell_signal = False
         sell_reason = ""
         block_reason = ""
@@ -916,17 +942,29 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         sec_since_last_trade = time.time() - safe_float(LAST_TRADE_TIME.get(coin_key), 0.0) if coin_key in LAST_TRADE_TIME else 999999.0
 
         filter_15m_info = ""
+        zones_summary = "/".join(f"{lvl:.0f}" for _, lvl in active_buy_zones) if active_buy_zones else "OFF"
         if rsi_curr is None or rsi_prev is None:
             signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
         else:
-            crossover_buy = (rsi_prev <= buy_level) and (rsi_curr > buy_level)
+            crossed_zones = [
+                (z_name, z_lvl)
+                for z_name, z_lvl in active_buy_zones
+                if (rsi_prev <= z_lvl) and (rsi_curr > z_lvl)
+            ]
+            crossover_buy = len(crossed_zones) > 0
+            if crossover_buy:
+                matched_buy_zone, matched_buy_level = crossed_zones[0]
+
             crossunder_sell = (rsi_prev >= sell_level) and (rsi_curr < sell_level)
 
-            if rsi_curr <= buy_level or rsi_prev <= buy_level:
+            highest_active_buy = max((z_lvl for _, z_lvl in active_buy_zones), default=0.0)
+            if active_buy_zones and (rsi_curr <= highest_active_buy or rsi_prev <= highest_active_buy):
                 RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
 
             if not rsi_enabled:
                 block_reason = "RSI indikator vypnuty"
+            elif not active_buy_zones:
+                block_reason = "Vsetky 3 BUY hladiny su vypnute"
             elif crossover_buy:
                 if coin_key in ACTIVE_TRADES:
                     block_reason = "Token uz je nakupeny"
@@ -940,7 +978,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     else:
                         rem = max(0, int(cooldown_sec - sec_since_last_trade))
                         if not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
-                            block_reason = f"Po predaji cakam na pokles RSI <= {buy_level:.0f} a novy BUY"
+                            block_reason = f"Po predaji cakam na pokles RSI <= {matched_buy_level:.0f} a novy BUY"
                         else:
                             block_reason = f"Pauza po predaji ({rem}s) pred novym BUY"
                 else:
@@ -952,7 +990,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         buy_signal = True
 
                 if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
-                    ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, buy_level, use_ha)
+                    ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, matched_buy_level, use_ha)
                     filter_15m_info = f" | {msg_15m}"
                     if not ok_15m:
                         buy_signal = False
@@ -969,7 +1007,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
                 sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
                 smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{buy_level:.0f} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -990,7 +1028,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 status_color = "orange"
                 sig_code = "HOLD"
         elif buy_signal and not exit_only_for_active:
-            exec_sig = f"RSI BUY [{candle_mode_tag}]"
+            zone_tag = f"{matched_buy_zone}@{matched_buy_level:.0f}" if matched_buy_zone else "BUY"
+            exec_sig = f"RSI {zone_tag} [{candle_mode_tag}]"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -1014,6 +1053,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         return {
             "buy": False if exit_only_for_active else buy_signal,
+            "buy_zone": f"{matched_buy_zone} ({matched_buy_level:.0f})" if matched_buy_zone else "",
             "sell": sell_signal,
             "sell_reason": sell_reason,
             "block_reason": block_reason,
@@ -1022,7 +1062,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         }
     except Exception as e:
         log_event(f"Vynimka pri vyhodnocovani {symbol}: {e}")
-        return {"buy": False, "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA", "signal_candle_ts": ""}
+        return {"buy": False, "buy_zone": "", "sell": False, "sell_reason": "", "block_reason": "", "signal_note": "CHYBA", "signal_candle_ts": ""}
 
 
 async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
@@ -1033,7 +1073,7 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
-async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = ""):
+async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
@@ -1107,6 +1147,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
 
         mode_label = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
+        zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
             "current_price": current_price,
@@ -1128,18 +1169,19 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "tf": CURRENT_TIMEFRAME,
             "candle_mode": mode_label,
             "source": source,
+            "buy_zone": buy_zone,
             "signal_candle_ts": signal_candle_ts,
         }
         save_persistent_data()
 
         log_event(
-            f"NAKUP [{source}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
             f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
             persist=True,
         )
         send_telegram_msg(
             "\n".join([
-                f"<b>NAKUP [{source} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
+                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
                 f"<b>Par:</b> {okx_symbol}",
                 f"<b>Vstup:</b> {current_price:.4f}",
                 f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
@@ -1413,7 +1455,12 @@ async def autonomous_scanner_loop():
                     continue
 
                 if sig.get("buy", False):
-                    await execute_autonomous_buy(symbol, source="AUTO", signal_candle_ts=sig.get("signal_candle_ts", ""))
+                    await execute_autonomous_buy(
+                        symbol,
+                        source="AUTO",
+                        signal_candle_ts=sig.get("signal_candle_ts", ""),
+                        buy_zone=sig.get("buy_zone", ""),
+                    )
                 elif sig.get("block_reason"):
                     log_block_throttled(symbol, sig["block_reason"], cooldown_sec=180.0)
 
@@ -1551,7 +1598,13 @@ async def update_engine_settings(request: Request):
 
         SETTINGS["rsi_enabled"] = bool(p.get("rsi_enabled", SETTINGS["rsi_enabled"]))
         SETTINGS["rsi_len"] = max(2, min(100, int(p.get("rsi_len", SETTINGS["rsi_len"]))))
-        SETTINGS["rsi_buy_level"] = max(10.0, min(100.0, float(p.get("rsi_buy_level", SETTINGS["rsi_buy_level"]))))
+        SETTINGS["rsi_buy1_enabled"] = bool(p.get("rsi_buy1_enabled", SETTINGS.get("rsi_buy1_enabled", True)))
+        SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, float(p.get("rsi_buy1_level", SETTINGS.get("rsi_buy1_level", 30.0)))))
+        SETTINGS["rsi_buy2_enabled"] = bool(p.get("rsi_buy2_enabled", SETTINGS.get("rsi_buy2_enabled", True)))
+        SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, float(p.get("rsi_buy2_level", SETTINGS.get("rsi_buy2_level", 40.0)))))
+        SETTINGS["rsi_buy3_enabled"] = bool(p.get("rsi_buy3_enabled", SETTINGS.get("rsi_buy3_enabled", True)))
+        SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, float(p.get("rsi_buy3_level", SETTINGS.get("rsi_buy3_level", 50.0)))))
+        SETTINGS["rsi_buy_level"] = SETTINGS["rsi_buy2_level"]
         SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS["rsi_sell_level"]))))
         SETTINGS["rsi_only_confirmed"] = bool(p.get("rsi_only_confirmed", SETTINGS["rsi_only_confirmed"]))
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
@@ -1575,9 +1628,12 @@ async def update_engine_settings(request: Request):
             MARKET_SCANNER_CACHE.clear()
 
         mode_lbl = "HEIKIN-ASHI" if SETTINGS["candle_type"] == "heikin_ashi" else "NORMALNE"
+        b1_lbl = f"{SETTINGS['rsi_buy1_level']}" if SETTINGS["rsi_buy1_enabled"] else "OFF"
+        b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
+        b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
@@ -1625,6 +1681,9 @@ async def download_logs_24h():
     stats = calculate_stats()
     source_entries = SYSTEM_LOG_24H_ENTRIES if SYSTEM_LOG_24H_ENTRIES else SYSTEM_LOG_ENTRIES
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
+    b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 30.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
+    b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 40.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
+    b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 50.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
 
     header_lines = [
         "======================================================================",
@@ -1632,7 +1691,7 @@ async def download_logs_24h():
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy>{SETTINGS['rsi_buy_level']} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -2393,8 +2452,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="number" id="s-rsi-len" class="input-num" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
                         </label>
                         <label class="field">
-                            Spodna BUY:
-                            <input type="number" id="s-rsi-buy" class="input-num" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_buy_level }}">
+                            <input type="checkbox" id="s-rsi-buy1-enabled" {% if SETTINGS.rsi_buy1_enabled %}checked{% endif %}>
+                            <b>1. BUY:</b>
+                            <input type="number" id="s-rsi-buy1" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy1_level }}">
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-rsi-buy2-enabled" {% if SETTINGS.rsi_buy2_enabled %}checked{% endif %}>
+                            <b>2. BUY:</b>
+                            <input type="number" id="s-rsi-buy2" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy2_level }}">
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-rsi-buy3-enabled" {% if SETTINGS.rsi_buy3_enabled %}checked{% endif %}>
+                            <b>3. BUY:</b>
+                            <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
                         </label>
                         <label class="field">
                             Horna SELL:
@@ -2728,7 +2798,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 candle_type: selectedCandle,
                 rsi_enabled: document.getElementById("s-rsi-enabled").checked,
                 rsi_len: parseInt(document.getElementById("s-rsi-len").value, 10),
-                rsi_buy_level: parseFloat(document.getElementById("s-rsi-buy").value),
+                rsi_buy1_enabled: document.getElementById("s-rsi-buy1-enabled").checked,
+                rsi_buy1_level: parseFloat(document.getElementById("s-rsi-buy1").value),
+                rsi_buy2_enabled: document.getElementById("s-rsi-buy2-enabled").checked,
+                rsi_buy2_level: parseFloat(document.getElementById("s-rsi-buy2").value),
+                rsi_buy3_enabled: document.getElementById("s-rsi-buy3-enabled").checked,
+                rsi_buy3_level: parseFloat(document.getElementById("s-rsi-buy3").value),
                 rsi_sell_level: parseFloat(document.getElementById("s-rsi-sell").value),
                 rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
                 rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
