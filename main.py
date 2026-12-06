@@ -833,7 +833,6 @@ def smooth_rsi_series(rsi_vals: list[float | None], smooth_type: str = "EMA", sm
                 out[i] = sum(window) / length
         return out
 
-    # EMA alebo RMA (Wilder)
     alpha = (1.0 / length) if mode == "RMA" else (2.0 / (length + 1.0))
     valid_slice = [(i, float(rsi_vals[i])) for i in range(first_idx, n) if rsi_vals[i] is not None]
     if len(valid_slice) < length:
@@ -860,7 +859,6 @@ def _get_effective_rsi_series(closes: list[float], length: int) -> list[float | 
 
 
 def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_ha: bool) -> tuple[bool, str]:
-    """Pri TF < 15m overi aktualnu (pocas sviecky) hodnotu 15M RSI >= buy_level (pre normalne aj HA sviecky)."""
     min_needed = max(35, rsi_len + 20)
     res_15m = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar=15m&limit=300")
     if res_15m.get("code") != "0" or not res_15m.get("data") or len(res_15m["data"]) < min_needed:
@@ -1070,6 +1068,126 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 
 
 # ==============================================================================
+# PASIVNA SIMULACIA ODMIETNUTEHO PARU (IBA DO LOGU, BEZ ZASAHU DO W/L A BILANCIE)
+# ==============================================================================
+
+def _simulate_rejected_pair_outcome_sync(
+    okx_symbol: str,
+    entry_price: float,
+    start_ts: float,
+    bar_tf: str,
+    buy_zone: str = "",
+) -> str:
+    """Čisto pasívny odhad výsledku odmietnutého páru. Nikdy nemení W/L, bilanciu ani pozície."""
+    if entry_price <= 0:
+        return "[SIM ONLY - NEPOCITA SA DO W/L] Nedostatok cenových dát pre odhad."
+
+    tf_norm = str(bar_tf or "15m").lower().strip()
+    use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+    sl_enabled = bool(SETTINGS.get("sl_enabled", True))
+    sl_pct = max(0.05, safe_float(SETTINGS.get("sl_pct"), 1.2))
+    ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
+    ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
+    ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
+    rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
+    sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
+    rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
+
+    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_symbol}&bar={tf_norm}&limit=300")
+    if res.get("code") != "0" or not res.get("data"):
+        return f"[SIM ONLY - NEPOCITA SA DO W/L] {okx_symbol}: nepodarilo sa načítať sviečky pre odhad."
+
+    candles = list(reversed(res["data"]))
+    closes_all = compute_heikin_ashi_closes(candles) if use_ha else [safe_float(c[4], 0.0) for c in candles]
+    rsi_all = _get_effective_rsi_series(closes_all, rsi_len)
+
+    start_ms = int(start_ts * 1000)
+    highest_p = entry_price
+    ttp_active = False
+
+    for idx, c in enumerate(candles):
+        c_ts_ms = int(safe_float(c[0], 0.0))
+        if c_ts_ms < start_ms:
+            continue
+
+        c_high = max(safe_float(c[2], entry_price), safe_float(c[4], entry_price))
+        c_low = min(safe_float(c[3], entry_price), safe_float(c[4], entry_price))
+        c_close = safe_float(c[4], entry_price)
+
+        if c_high > highest_p:
+            highest_p = c_high
+
+        if ttp_enabled:
+            lock_trigger = entry_price * (1.0 + ttp_lock_pct / 100.0)
+            if not ttp_active and highest_p >= lock_trigger:
+                ttp_active = True
+
+        stop_price = 0.0
+        if ttp_enabled and ttp_active:
+            floor_p = entry_price * (1.0 + ttp_lock_pct / 100.0)
+            trail_p = highest_p * (1.0 - ttp_trail_pct / 100.0)
+            stop_price = max(floor_p, trail_p)
+            if stop_price > 0 and c_low <= stop_price:
+                raw_pct = ((stop_price - entry_price) / entry_price) * 100.0
+                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
+                net_pct = raw_pct - fee_adj
+                badge = "🟩" if net_pct >= 0 else "🟥"
+                zone_txt = f" ({buy_zone})" if buy_zone else ""
+                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: TTP Exit {net_pct:+.2f}%"
+
+        if not (ttp_enabled and ttp_active) and sl_enabled:
+            sl_price = entry_price * (1.0 - sl_pct / 100.0)
+            if c_low <= sl_price:
+                raw_pct = ((sl_price - entry_price) / entry_price) * 100.0
+                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
+                net_pct = raw_pct - fee_adj
+                badge = "🟩" if net_pct >= 0 else "🟥"
+                zone_txt = f" ({buy_zone})" if buy_zone else ""
+                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: Stop-Loss {net_pct:+.2f}%"
+
+        if rsi_sell_exit_enabled and idx >= 1:
+            r_prev = rsi_all[idx - 1]
+            r_curr = rsi_all[idx]
+            if r_prev is not None and r_curr is not None and r_prev >= sell_level and r_curr < sell_level:
+                raw_pct = ((c_close - entry_price) / entry_price) * 100.0
+                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
+                net_pct = raw_pct - fee_adj
+                badge = "🟩" if net_pct >= 0 else "🟥"
+                zone_txt = f" ({buy_zone})" if buy_zone else ""
+                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: RSI SELL {net_pct:+.2f}%"
+
+    last_close = safe_float(candles[-1][4], entry_price) if candles else entry_price
+    raw_pct = ((last_close - entry_price) / entry_price) * 100.0
+    fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
+    net_pct = raw_pct - fee_adj
+    badge = "🟩" if net_pct >= 0 else "🟥"
+    zone_txt = f" ({buy_zone})" if buy_zone else ""
+    return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Priebežný odhad {okx_symbol}{zone_txt}: {net_pct:+.2f}% (zatiaľ bez výstupu)"
+
+
+async def _schedule_rejected_pair_sim_log(
+    okx_symbol: str,
+    entry_price: float,
+    start_ts: float,
+    bar_tf: str,
+    buy_zone: str = "",
+):
+    await asyncio.sleep(20)
+    try:
+        sim_msg = await asyncio.to_thread(
+            _simulate_rejected_pair_outcome_sync,
+            okx_symbol,
+            entry_price,
+            start_ts,
+            bar_tf,
+            buy_zone,
+        )
+        log_event(sim_msg, persist=True)
+    except Exception:
+        pass
+
+
+# ==============================================================================
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
@@ -1127,8 +1245,18 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         if order_res.get("code") != "0":
             err_msg = order_res.get("msg", "Neznama chyba OKX")
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+            rejected_at_ts = time.time()
+            DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
             log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+            asyncio.create_task(
+                _schedule_rejected_pair_sim_log(
+                    okx_symbol,
+                    current_price,
+                    rejected_at_ts,
+                    CURRENT_TIMEFRAME.lower(),
+                    buy_zone=buy_zone,
+                )
+            )
             return
 
         coin_amount = float(formatted_sz)
@@ -2996,3 +3124,4 @@ async def get_status():
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)
+```[cite: 3]
