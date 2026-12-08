@@ -133,6 +133,8 @@ SETTINGS = {
     "operator_notes": "",
     "sl_enabled": True,
     "sl_pct": 1.2,
+    "candle_sl_enabled": False,
+    "candle_sl_lookback": 2,
     "ttp_enabled": True,
     "ttp_lock_pct": 1.0,
     "ttp_trail_pct": 0.35,
@@ -270,6 +272,8 @@ def load_persistent_data():
             SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
             SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
             SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+            SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
+            SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -752,8 +756,8 @@ async def update_top_liquid_symbols():
 # HEIKIN-ASHI KONVERZIA & VYPOCET RSI (PRESNE WILDER / RMA AKO TV ta.rsi)
 # ==============================================================================
 
-def compute_heikin_ashi_closes(candles: list) -> list[float]:
-    ha_closes: list[float] = []
+def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
+    ha_list: list[dict] = []
     prev_ha_open: float | None = None
     prev_ha_close: float | None = None
 
@@ -769,11 +773,88 @@ def compute_heikin_ashi_closes(candles: list) -> list[float]:
         else:
             ha_open = (prev_ha_open + prev_ha_close) / 2.0
 
-        ha_closes.append(ha_close)
+        ha_high = max(h, ha_open, ha_close)
+        ha_low = min(l, ha_open, ha_close)
+
+        ha_list.append({
+            "ts": str(c[0]),
+            "open": ha_open,
+            "high": ha_high,
+            "low": ha_low,
+            "close": ha_close,
+        })
         prev_ha_open = ha_open
         prev_ha_close = ha_close
 
-    return ha_closes
+    return ha_list
+
+
+def compute_heikin_ashi_closes(candles: list) -> list[float]:
+    return [item["close"] for item in compute_heikin_ashi_candles_data(candles)]
+
+
+def compute_candle_wick_sl_sync(
+    okx_symbol: str,
+    bar_tf: str,
+    entry_price: float,
+    lookback: int = 2,
+    use_ha: bool = False,
+    only_conf: bool = True,
+) -> float | None:
+    """Vypocita uroven SL zo spodneho knotu (low) poslednych N sviecok podla aktivneho rezimu (HA/NORM)."""
+    n_back = max(1, min(3, int(lookback)))
+    if entry_price <= 0:
+        return None
+    tf_norm = str(bar_tf or "15m").lower().strip()
+    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_symbol}&bar={tf_norm}&limit=50")
+    if res.get("code") != "0" or not res.get("data"):
+        return None
+
+    candles = list(reversed(res["data"]))
+    if only_conf:
+        closed_candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
+        if len(closed_candles) < n_back:
+            closed_candles = candles[:-1]
+    else:
+        closed_candles = candles[:-1] if len(candles) > 1 else candles
+
+    if not closed_candles:
+        return None
+
+    if use_ha:
+        ha_rows = compute_heikin_ashi_candles_data(closed_candles)
+        slice_rows = ha_rows[-n_back:]
+        lows = [safe_float(r.get("low"), 0.0) for r in slice_rows if safe_float(r.get("low"), 0.0) > 0]
+    else:
+        slice_candles = closed_candles[-n_back:]
+        lows = [safe_float(c[3], 0.0) for c in slice_candles if safe_float(c[3], 0.0) > 0]
+
+    if not lows:
+        return None
+
+    lowest_wick = min(lows)
+    if lowest_wick <= 0 or lowest_wick >= entry_price:
+        return None
+    return lowest_wick
+
+
+async def compute_candle_wick_sl(
+    okx_symbol: str,
+    bar_tf: str,
+    entry_price: float,
+    lookback: int = 2,
+    use_ha: bool = False,
+    only_conf: bool = True,
+) -> float | None:
+    return await asyncio.to_thread(
+        compute_candle_wick_sl_sync,
+        okx_symbol,
+        bar_tf,
+        entry_price,
+        lookback,
+        use_ha,
+        only_conf,
+    )
 
 
 def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[float | None]:
@@ -1068,126 +1149,6 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 
 
 # ==============================================================================
-# PASIVNA SIMULACIA ODMIETNUTEHO PARU (IBA DO LOGU, BEZ ZASAHU DO W/L A BILANCIE)
-# ==============================================================================
-
-def _simulate_rejected_pair_outcome_sync(
-    okx_symbol: str,
-    entry_price: float,
-    start_ts: float,
-    bar_tf: str,
-    buy_zone: str = "",
-) -> str:
-    """Čisto pasívny odhad výsledku odmietnutého páru. Nikdy nemení W/L, bilanciu ani pozície."""
-    if entry_price <= 0:
-        return "[SIM ONLY - NEPOCITA SA DO W/L] Nedostatok cenových dát pre odhad."
-
-    tf_norm = str(bar_tf or "15m").lower().strip()
-    use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
-    sl_enabled = bool(SETTINGS.get("sl_enabled", True))
-    sl_pct = max(0.05, safe_float(SETTINGS.get("sl_pct"), 1.2))
-    ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
-    ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
-    ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
-    rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
-    sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
-    rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
-
-    res = okx_public_request_sync(f"/api/v5/market/candles?instId={okx_symbol}&bar={tf_norm}&limit=300")
-    if res.get("code") != "0" or not res.get("data"):
-        return f"[SIM ONLY - NEPOCITA SA DO W/L] {okx_symbol}: nepodarilo sa načítať sviečky pre odhad."
-
-    candles = list(reversed(res["data"]))
-    closes_all = compute_heikin_ashi_closes(candles) if use_ha else [safe_float(c[4], 0.0) for c in candles]
-    rsi_all = _get_effective_rsi_series(closes_all, rsi_len)
-
-    start_ms = int(start_ts * 1000)
-    highest_p = entry_price
-    ttp_active = False
-
-    for idx, c in enumerate(candles):
-        c_ts_ms = int(safe_float(c[0], 0.0))
-        if c_ts_ms < start_ms:
-            continue
-
-        c_high = max(safe_float(c[2], entry_price), safe_float(c[4], entry_price))
-        c_low = min(safe_float(c[3], entry_price), safe_float(c[4], entry_price))
-        c_close = safe_float(c[4], entry_price)
-
-        if c_high > highest_p:
-            highest_p = c_high
-
-        if ttp_enabled:
-            lock_trigger = entry_price * (1.0 + ttp_lock_pct / 100.0)
-            if not ttp_active and highest_p >= lock_trigger:
-                ttp_active = True
-
-        stop_price = 0.0
-        if ttp_enabled and ttp_active:
-            floor_p = entry_price * (1.0 + ttp_lock_pct / 100.0)
-            trail_p = highest_p * (1.0 - ttp_trail_pct / 100.0)
-            stop_price = max(floor_p, trail_p)
-            if stop_price > 0 and c_low <= stop_price:
-                raw_pct = ((stop_price - entry_price) / entry_price) * 100.0
-                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
-                net_pct = raw_pct - fee_adj
-                badge = "🟩" if net_pct >= 0 else "🟥"
-                zone_txt = f" ({buy_zone})" if buy_zone else ""
-                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: TTP Exit {net_pct:+.2f}%"
-
-        if not (ttp_enabled and ttp_active) and sl_enabled:
-            sl_price = entry_price * (1.0 - sl_pct / 100.0)
-            if c_low <= sl_price:
-                raw_pct = ((sl_price - entry_price) / entry_price) * 100.0
-                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
-                net_pct = raw_pct - fee_adj
-                badge = "🟩" if net_pct >= 0 else "🟥"
-                zone_txt = f" ({buy_zone})" if buy_zone else ""
-                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: Stop-Loss {net_pct:+.2f}%"
-
-        if rsi_sell_exit_enabled and idx >= 1:
-            r_prev = rsi_all[idx - 1]
-            r_curr = rsi_all[idx]
-            if r_prev is not None and r_curr is not None and r_prev >= sell_level and r_curr < sell_level:
-                raw_pct = ((c_close - entry_price) / entry_price) * 100.0
-                fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
-                net_pct = raw_pct - fee_adj
-                badge = "🟩" if net_pct >= 0 else "🟥"
-                zone_txt = f" ({buy_zone})" if buy_zone else ""
-                return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Odhad {okx_symbol}{zone_txt}: RSI SELL {net_pct:+.2f}%"
-
-    last_close = safe_float(candles[-1][4], entry_price) if candles else entry_price
-    raw_pct = ((last_close - entry_price) / entry_price) * 100.0
-    fee_adj = (2.0 * max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10))) if SETTINGS.get("simulate_fees", True) else 0.0
-    net_pct = raw_pct - fee_adj
-    badge = "🟩" if net_pct >= 0 else "🟥"
-    zone_txt = f" ({buy_zone})" if buy_zone else ""
-    return f"[SIM ONLY - NEPOCITA SA DO W/L] {badge} Priebežný odhad {okx_symbol}{zone_txt}: {net_pct:+.2f}% (zatiaľ bez výstupu)"
-
-
-async def _schedule_rejected_pair_sim_log(
-    okx_symbol: str,
-    entry_price: float,
-    start_ts: float,
-    bar_tf: str,
-    buy_zone: str = "",
-):
-    await asyncio.sleep(20)
-    try:
-        sim_msg = await asyncio.to_thread(
-            _simulate_rejected_pair_outcome_sync,
-            okx_symbol,
-            entry_price,
-            start_ts,
-            bar_tf,
-            buy_zone,
-        )
-        log_event(sim_msg, persist=True)
-    except Exception:
-        pass
-
-
-# ==============================================================================
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
@@ -1248,15 +1209,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             rejected_at_ts = time.time()
             DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
             log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
-            asyncio.create_task(
-                _schedule_rejected_pair_sim_log(
-                    okx_symbol,
-                    current_price,
-                    rejected_at_ts,
-                    CURRENT_TIMEFRAME.lower(),
-                    buy_zone=buy_zone,
-                )
-            )
             return
 
         coin_amount = float(formatted_sz)
@@ -1265,22 +1217,46 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
+        use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+        mode_label = "HA" if use_ha else "NORM"
+        only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
+        candle_sl_enabled = bool(SETTINGS.get("candle_sl_enabled", False))
+        candle_sl_lookback = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
         sl_enabled = bool(SETTINGS.get("sl_enabled", True))
         sl_pct = max(0.05, safe_float(SETTINGS.get("sl_pct"), 1.2))
-        initial_stop = current_price * (1.0 - sl_pct / 100.0) if sl_enabled else 0.0
+
+        initial_stop = 0.0
+        candle_sl_active = False
+        if candle_sl_enabled:
+            wick_stop = await compute_candle_wick_sl(
+                okx_symbol,
+                CURRENT_TIMEFRAME.lower(),
+                current_price,
+                lookback=candle_sl_lookback,
+                use_ha=use_ha,
+                only_conf=only_conf,
+            )
+            if wick_stop is not None and 0 < wick_stop < current_price:
+                initial_stop = wick_stop
+                candle_sl_active = True
+            elif sl_enabled:
+                initial_stop = current_price * (1.0 - sl_pct / 100.0)
+        elif sl_enabled:
+            initial_stop = current_price * (1.0 - sl_pct / 100.0)
 
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
 
-        mode_label = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
         zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
             "entry_price": current_price,
             "current_price": current_price,
             "highest_price": current_price,
             "ttp_active": False,
+            "candle_sl_active": candle_sl_active,
+            "candle_sl_lookback": candle_sl_lookback,
             "active_stop_price": initial_stop,
             "amount": coin_amount,
             "lot_sz": lot_sz,
@@ -1302,9 +1278,15 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         }
         save_persistent_data()
 
+        sl_info = ""
+        if candle_sl_active and initial_stop > 0:
+            sl_info = f" | Knot SL ({candle_sl_lookback}sv {mode_label}): {initial_stop:.4f}"
+        elif initial_stop > 0:
+            sl_info = f" | SL: {initial_stop:.4f}"
+
         log_event(
             f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
+            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_info}",
             persist=True,
         )
         send_telegram_msg(
@@ -1450,8 +1432,12 @@ async def positions_exit_monitor_loop():
 
         try:
             tf_str = CURRENT_TIMEFRAME.lower()
+            use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+            mode_lbl = "HA" if use_ha else "NORM"
             sl_enabled = bool(SETTINGS.get("sl_enabled", True))
             sl_pct = max(0.05, safe_float(SETTINGS.get("sl_pct"), 1.2))
+            candle_sl_enabled = bool(SETTINGS.get("candle_sl_enabled", False))
+            candle_sl_lookback = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
             ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
             ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
@@ -1513,10 +1499,18 @@ async def positions_exit_monitor_loop():
                         state_changed = True
 
                 active_stop_price = 0.0
+                is_candle_sl = False
                 if ttp_enabled and ttp_active:
                     floor_price = entry_p * (1.0 + ttp_lock_pct / 100.0)
                     trail_price = highest_p * (1.0 - ttp_trail_pct / 100.0)
                     active_stop_price = max(floor_price, trail_price)
+                elif candle_sl_enabled:
+                    saved_stop = safe_float(trade.get("active_stop_price"), 0.0)
+                    if bool(trade.get("candle_sl_active", False)) and 0 < saved_stop < entry_p:
+                        active_stop_price = saved_stop
+                        is_candle_sl = True
+                    elif sl_enabled:
+                        active_stop_price = entry_p * (1.0 - sl_pct / 100.0)
                 elif sl_enabled:
                     active_stop_price = entry_p * (1.0 - sl_pct / 100.0)
 
@@ -1532,11 +1526,18 @@ async def positions_exit_monitor_loop():
                     await close_trade_position(coin, rsn)
                     continue
 
-                if not (ttp_enabled and ttp_active) and sl_enabled and active_stop_price > 0 and current_price <= active_stop_price:
-                    rsn = f"Stop-Loss (-{sl_pct:.2f}%)"
-                    log_event(f"SIGNAL PREDAJA [{symbol}]: {rsn} -> odosielam predaj.")
-                    await close_trade_position(coin, rsn)
-                    continue
+                if not (ttp_enabled and ttp_active) and active_stop_price > 0 and current_price <= active_stop_price:
+                    if is_candle_sl:
+                        lb_used = int(safe_float(trade.get("candle_sl_lookback"), candle_sl_lookback))
+                        rsn = f"Knot SL ({lb_used}sv {mode_lbl} @ {active_stop_price:.4f})"
+                    elif sl_enabled:
+                        rsn = f"Stop-Loss (-{sl_pct:.2f}%)"
+                    else:
+                        rsn = ""
+                    if rsn:
+                        log_event(f"SIGNAL PREDAJA [{symbol}]: {rsn} -> odosielam predaj.")
+                        await close_trade_position(coin, rsn)
+                        continue
 
                 if rsi_sell_exit_enabled:
                     sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
@@ -1546,7 +1547,7 @@ async def positions_exit_monitor_loop():
                         await close_trade_position(coin, sell_rsn, sell_candle_ts=sig.get("signal_candle_ts", ""))
                         continue
 
-                ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | SL: {active_stop_price:.4f}" if sl_enabled else "")
+                ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | SL: {active_stop_price:.4f}" if active_stop_price > 0 else "")
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%{ttp_tag})"
                 await asyncio.sleep(0.2)
         except Exception as e:
@@ -1748,6 +1749,8 @@ async def update_engine_settings(request: Request):
 
         SETTINGS["sl_enabled"] = bool(p.get("sl_enabled", SETTINGS["sl_enabled"]))
         SETTINGS["sl_pct"] = max(0.05, min(50.0, float(p.get("sl_pct", SETTINGS["sl_pct"]))))
+        SETTINGS["candle_sl_enabled"] = bool(p.get("candle_sl_enabled", SETTINGS.get("candle_sl_enabled", False)))
+        SETTINGS["candle_sl_lookback"] = max(1, min(3, int(p.get("candle_sl_lookback", SETTINGS.get("candle_sl_lookback", 2)))))
         SETTINGS["ttp_enabled"] = bool(p.get("ttp_enabled", SETTINGS["ttp_enabled"]))
         SETTINGS["ttp_lock_pct"] = max(0.05, min(50.0, float(p.get("ttp_lock_pct", SETTINGS["ttp_lock_pct"]))))
         SETTINGS["ttp_trail_pct"] = max(0.05, min(25.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
@@ -1759,10 +1762,11 @@ async def update_engine_settings(request: Request):
         b1_lbl = f"{SETTINGS['rsi_buy1_level']}" if SETTINGS["rsi_buy1_enabled"] else "OFF"
         b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
         b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
+        csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
         save_persistent_data()
         log_event(
             f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
-            f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | "
+            f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
         )
@@ -1819,7 +1823,7 @@ async def download_logs_24h():
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -2641,6 +2645,18 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="number" id="s-sl-pct" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.sl_pct }}">
                         </label>
                         <label class="field">
+                            <input type="checkbox" id="s-candle-sl-enabled" {% if SETTINGS.candle_sl_enabled %}checked{% endif %}>
+                            <b>Knot sviečky SL</b>
+                        </label>
+                        <label class="field">
+                            Sviečky dozadu:
+                            <select id="s-candle-sl-lookback" class="select-ctl">
+                                <option value="1" {% if SETTINGS.candle_sl_lookback == 1 %}selected{% endif %}>1</option>
+                                <option value="2" {% if SETTINGS.candle_sl_lookback == 2 %}selected{% endif %}>2</option>
+                                <option value="3" {% if SETTINGS.candle_sl_lookback == 3 %}selected{% endif %}>3</option>
+                            </select>
+                        </label>
+                        <label class="field">
                             <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
                             <b>TTP &amp; Lock Aktivny</b>
                         </label>
@@ -2942,6 +2958,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 operator_notes: document.getElementById("s-operator-notes").value,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
+                candle_sl_enabled: document.getElementById("s-candle-sl-enabled").checked,
+                candle_sl_lookback: parseInt(document.getElementById("s-candle-sl-lookback").value, 10),
                 ttp_enabled: document.getElementById("s-ttp-enabled").checked,
                 ttp_lock_pct: parseFloat(document.getElementById("s-ttp-lock").value),
                 ttp_trail_pct: parseFloat(document.getElementById("s-ttp-trail").value),
@@ -3124,4 +3142,3 @@ async def get_status():
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)
-
