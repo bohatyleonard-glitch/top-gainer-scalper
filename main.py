@@ -920,7 +920,6 @@ def _is_zone_hma_filter_enabled(zone_name: str) -> bool:
 
 
 def is_buy_zone_hma_bullish(closes: list[float], zone_name: str) -> tuple[bool, str]:
-    """Overi, ci trendova ciara (predvolene HMA 65) je zelena (bullish) pre danu BUY zonu."""
     if not _is_zone_hma_filter_enabled(zone_name):
         return True, ""
 
@@ -958,7 +957,6 @@ def compute_candle_wick_sl_sync(
     use_ha: bool = False,
     only_conf: bool = True,
 ) -> float | None:
-    """Vypocita uroven SL zo spodneho knotu (low) poslednych N sviecok podla aktivneho rezimu (HA/NORM)."""
     n_back = max(1, min(3, int(lookback)))
     if entry_price <= 0:
         return None
@@ -3988,11 +3986,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             document.getElementById("market-hma-label").textContent = hmaName;
         }
 
+        let chartInteractionsBound = false;
         function bindMarketChartInteractions() {
+            if (chartInteractionsBound) return;
             const tvBox = document.getElementById("market-tv-box");
             const priceWrap = document.getElementById("market-chart-wrap");
             const rsiWrap = document.getElementById("market-rsi-wrap");
             if (!tvBox || !priceWrap || !rsiWrap) return;
+            chartInteractionsBound = true;
 
             const getIndexFromClientX = (clientX, rect) => {
                 const left = 10, right = 74;
@@ -4354,37 +4355,38 @@ async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: in
     for trade in CLOSED_TRADES_HISTORY[:100]:
         if str(trade.get("symbol", "")).upper() != symbol:
             continue
-        if trade.get("entry_ts"):
-            et = int(trade["entry_ts"])
-            markers.append({"time": (et // bucket_sec) * bucket_sec, "side": "BUY", "text": "BUY"})
-        if trade.get("exit_ts"):
-            xt = int(trade["exit_ts"])
-            markers.append({"time": (xt // bucket_sec) * bucket_sec, "side": "SELL", "text": "SELL"})
-    for trade in ACTIVE_TRADES.values():
-        if str(trade.get("market_pair", "")).upper() == symbol and trade.get("bought_at_ts"):
-            bt = int(trade["bought_at_ts"])
-            markers.append({"time": (bt // bucket_sec) * bucket_sec, "side": "BUY", "text": "BUY"})
+        e_ts = safe_float(trade.get("entry_ts"), 0.0)
+        x_ts = safe_float(trade.get("exit_ts"), 0.0)
+        if e_ts > 0:
+            markers.append({"time": int(e_ts // bucket_sec) * bucket_sec, "side": "BUY", "label": "BUY"})
+        if x_ts > 0:
+            markers.append({"time": int(x_ts // bucket_sec) * bucket_sec, "side": "SELL", "label": "SELL"})
+    coin_key = symbol.split("-")[0]
+    if coin_key in ACTIVE_TRADES:
+        t_act = ACTIVE_TRADES[coin_key]
+        if str(t_act.get("market_pair", "")).upper() == symbol:
+            b_ts = safe_float(t_act.get("bought_at_ts"), 0.0)
+            if b_ts > 0:
+                markers.append({"time": int(b_ts // bucket_sec) * bucket_sec, "side": "BUY", "label": "BUY"})
 
-    t = (ticker_res.get("data") or [{}])[0]
-    last = safe_float(t.get("last"), candles[-1]["close"] if candles else 0.0)
-    open_24h = safe_float(t.get("open24h"), 0.0)
+    ticker_data = ticker_res["data"][0] if (ticker_res.get("code") == "0" and ticker_res.get("data")) else {}
+    last = safe_float(ticker_data.get("last"), candles[-1]["close"] if candles else 0.0)
+    open_24h = safe_float(ticker_data.get("open24h"), 0.0)
     change_pct = ((last - open_24h) / open_24h * 100.0) if open_24h > 0 else 0.0
+    volume_24h = safe_float(ticker_data.get("volCcy24h"), sum(c["volume"] for c in candles[-96:]))
+
     return JSONResponse({
         "code": "0",
         "symbol": symbol,
         "bar": timeframe,
-        "ticker": {
-            "last": last,
-            "change_pct": round(change_pct, 2),
-            "volume_24h": safe_float(t.get("volCcy24h"), safe_float(t.get("vol24h"), 0.0)),
-        },
+        "ticker": {"last": last, "change_pct": round(change_pct, 2), "volume_24h": volume_24h},
         "candles": candles,
         "indicators": {
             "rsi_len": rsi_len,
-            "rsi": [round(v, 3) if v is not None else None for v in rsi_series],
+            "rsi": [round(v, 4) if v is not None else None for v in rsi_series],
             "hma_type": hma_type,
             "hma_len": hma_len,
-            "hma": [round(v, 8) if v is not None else None for v in hma_series],
+            "hma": [round(v, 8) if math.isfinite(v) else None for v in hma_series],
             "levels": {
                 "buy1": safe_float(SETTINGS.get("rsi_buy1_level"), 30.0) if SETTINGS.get("rsi_buy1_enabled", True) else None,
                 "buy2": safe_float(SETTINGS.get("rsi_buy2_level"), 40.0) if SETTINGS.get("rsi_buy2_enabled", True) else None,
@@ -4393,35 +4395,32 @@ async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: in
             },
         },
         "markers": markers,
-    }, headers={"Cache-Control": "no-store"})
+    }, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/api/status")
 async def get_status():
     _prune_old_logs()
-    balance = await fetch_account_capital("USDC")
+    balance = await fetch_account_capital("USDC", force_refresh=False)
     stats = calculate_stats()
-    return JSONResponse(
-        content={
-            "is_bot_active": IS_BOT_ACTIVE,
-            "tf": CURRENT_TIMEFRAME,
-            "current_stage": CURRENT_STAGE,
-            "balance": round(balance, 2),
-            "balance_ccy": ACTIVE_BALANCE_CCY,
-            "server_time": get_sk_time_str(),
-            "last_log_prune": LAST_LOG_PRUNE_STR,
-            "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
-            "settings": SETTINGS,
-            "stats": stats,
-            "active_trades": ACTIVE_TRADES,
-            "scanner": MARKET_SCANNER_CACHE,
-            "history": CLOSED_TRADES_HISTORY[:50],
-            "logs": SYSTEM_LOGS[:80],
-        },
-        headers={"Cache-Control": "no-store"},
-    )
+    return JSONResponse({
+        "status": "ok",
+        "is_bot_active": IS_BOT_ACTIVE,
+        "tf": CURRENT_TIMEFRAME,
+        "current_stage": CURRENT_STAGE,
+        "server_time": get_sk_time_str(),
+        "balance": round(balance, 2),
+        "balance_ccy": ACTIVE_BALANCE_CCY,
+        "settings": SETTINGS,
+        "active_trades": ACTIVE_TRADES,
+        "scanner": MARKET_SCANNER_CACHE,
+        "history": CLOSED_TRADES_HISTORY[:50],
+        "logs": SYSTEM_LOGS[:100],
+        "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
+        "stats": stats,
+    }, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "8000"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
