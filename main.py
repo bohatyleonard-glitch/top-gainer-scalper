@@ -2702,9 +2702,95 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             .table-scroll { overflow-x: auto; }
             table { min-width: 680px; }
         }
+
+        /* Complete APEX dashboard layout */
+        body { padding:0; min-height:100vh; background:#080C12; color:#EAF0F7; }
+        .app-shell { min-height:100vh; display:grid; grid-template-columns:216px minmax(0,1fr); }
+        .sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; padding:24px 14px 18px; background:linear-gradient(180deg,#101722 0%,#0B111A 100%); border-right:1px solid #202B39; }
+        .side-brand { text-align:center; padding:2px 8px 26px; border-bottom:1px solid #202B39; }
+        .brand-mark { width:52px; height:52px; margin:0 auto 10px; display:grid; place-items:center; border-radius:16px; color:#F3BD55; font-size:35px; font-weight:800; background:linear-gradient(145deg,#293342,#111923); border:1px solid #39475A; box-shadow:0 8px 25px #0007; }
+        .side-brand-name { font-weight:800; font-size:15px; letter-spacing:.09em; }
+        .side-brand-sub { margin-top:5px; color:#7F91A7; font-size:10px; letter-spacing:.16em; }
+        .side-nav { display:grid; gap:7px; padding:22px 0; }
+        .side-link { display:flex; align-items:center; gap:12px; min-height:44px; padding:0 13px; border-radius:10px; color:#9BAABD; text-decoration:none; font-size:13px; font-weight:600; transition:.18s ease; }
+        .side-link:hover,.side-link.active { color:#35D98B; background:linear-gradient(90deg,#0D4937aa,#12352D44); }
+        .side-link.active { box-shadow:inset 3px 0 #28D887; }
+        .nav-icon { width:20px; text-align:center; font-size:19px; color:inherit; }
+        .sidebar-status { margin-top:auto; padding:14px 13px; display:grid; grid-template-columns:12px 1fr; gap:5px 8px; align-items:center; border:1px solid #243849; border-radius:12px; background:#0C1A20; color:#35D98B; font-size:12px; }
+        .sidebar-status small { grid-column:2; color:#8798A9; font-size:10px; }
+        .sidebar-foot { padding:16px 3px 0; color:#536477; font:9px var(--font-mono); letter-spacing:.12em; text-align:center; }
+        .workspace { min-width:0; padding:22px clamp(16px,2.1vw,32px) 42px; }
+        .container { max-width:1660px; gap:17px; }
+        .header { position:relative; padding:15px 20px; border:1px solid #202B39; border-radius:15px; background:linear-gradient(110deg,#141D29,#101720 70%); box-shadow:0 12px 32px #0003; }
+        .brand-title { font-family:var(--font-sans); font-size:15px; letter-spacing:.02em; }
+        .brand-sub { gap:8px 15px; font-family:var(--font-sans); font-size:10px; }
+        .brand-badge { border-radius:99px; padding:4px 10px; background:#103A2B; color:#38DC91; border:1px solid #1C8055; }
+        .actions { gap:7px; }
+        .btn { border-radius:9px; padding:8px 12px; font-family:var(--font-sans); font-size:10px; }
+        .btn-orange { background:#D39A42; border-color:#D39A42; }
+        .btn-green { background:#18B875; border-color:#18B875; color:#04150D; }
+        .btn-red { background:#C84C59; border-color:#C84C59; }
+        .ribbon { padding:10px 14px; border-radius:12px; background:#101720; border-color:#202B39; }
+        .ribbon-label { font-family:var(--font-sans); }
+        .status-line { padding:11px 15px; border-radius:11px; background:#101A21; border:1px solid #1D3D34; border-left:3px solid #27CF82; font-family:var(--font-sans); }
+        .kpi-grid { gap:13px; }
+        .kpi-item { position:relative; min-height:112px; padding:17px 19px; overflow:hidden; border:1px solid #202B39; border-radius:14px; background:linear-gradient(145deg,#151F2B,#101720); box-shadow:0 10px 25px #0002; }
+        .kpi-item:after { content:""; position:absolute; width:95px; height:95px; right:-32px; bottom:-48px; border-radius:50%; background:#1C9B6B22; filter:blur(7px); }
+        .kpi-label { font-family:var(--font-sans); letter-spacing:.08em; }
+        .kpi-val { font-family:var(--font-sans); font-size:clamp(20px,2vw,27px); letter-spacing:-.04em; }
+        .kpi-sub { font-family:var(--font-sans); font-size:10px; }
+        .section { gap:9px; }
+        .section-head { padding:0 2px; }
+        .section-title { font-family:var(--font-sans); font-size:13px; letter-spacing:.015em; }
+        .section-dot { width:8px; height:8px; border-radius:50%; background:#27D68A; box-shadow:0 0 10px #27D68A66; }
+        .panel { border:1px solid #202B39; border-radius:13px; background:#101720; box-shadow:0 10px 28px #0002; }
+        .settings-row { padding:14px 17px; }
+        .settings-cat { color:#D9A44D; font-family:var(--font-sans); font-size:10px; }
+        .fields { gap:12px 17px; font-size:11px; }
+        .input-num,.select-ctl,.notes-area { border-radius:7px; background:#0B1119; border-color:#2A394B; }
+        .table-scroll { max-height:330px; }
+        table { font-family:var(--font-sans); font-size:11px; }
+        th { padding:12px 14px; background:#151F2B; font-family:var(--font-sans); font-size:9px; letter-spacing:.08em; }
+        td { padding:12px 14px; border-bottom-color:#1D2936; }
+        tr:hover td { background:#172330; }
+        .tag { border-radius:99px; padding:4px 9px; }
+        .tag-green { background:#103C2C; color:#42D995; border:1px solid #1A6949; }
+        .tag-red { background:#421F29; color:#FF7A84; border:1px solid #73313B; }
+        .tag-orange { background:#45351D; color:#E9B85F; border:1px solid #705226; }
+        .tag-muted { background:#202B38; color:#A0AFBF; }
+        .logs { height:190px; padding:14px 17px; font-size:10px; }
+        .toast { border-radius:10px; }
+        #overview { scroll-margin-top:20px; }
+        #strategy,#positions,#scanner,#history,#logs { scroll-margin-top:20px; }
+        @media(max-width:1050px) { .app-shell { grid-template-columns:76px minmax(0,1fr); } .sidebar { padding:18px 8px; } .side-brand-name,.side-brand-sub,.side-link:not(.active) { font-size:0; } .side-brand-name,.side-brand-sub { display:none; } .side-link { justify-content:center; padding:0; font-size:0; } .side-link .nav-icon { font-size:20px; } .sidebar-status { grid-template-columns:1fr; justify-items:center; padding:10px 3px; } .sidebar-status b,.sidebar-status small { display:none; } .sidebar-foot { font-size:0; } }
+        @media(max-width:720px) { .app-shell { display:block; } .sidebar { position:relative; height:auto; padding:10px 12px; border-right:0; border-bottom:1px solid #202B39; } .side-brand { display:none; } .side-nav { display:flex; overflow-x:auto; gap:5px; padding:0; } .side-link { min-width:43px; min-height:40px; } .sidebar-status,.sidebar-foot { display:none; } .workspace { padding:12px 10px 28px; } .header { padding:13px; } .brand-sub { display:none; } .actions { width:100%; } .actions .btn { flex:1 1 auto; justify-content:center; } .kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .kpi-item { min-height:96px; padding:13px; } .kpi-val { font-size:19px; } .table-scroll { overflow-x:auto; } table { min-width:680px; } }
+        @media(max-width:420px) { .kpi-grid { grid-template-columns:1fr; } }
     </style>
 </head>
 <body>
+    <div class="app-shell">
+        <aside class="sidebar" aria-label="Hlavná navigácia">
+            <div class="side-brand">
+                <div class="brand-mark">A</div>
+                <div class="side-brand-name">APEX ENGINE</div>
+                <div class="side-brand-sub">RSI LONG ENGINE</div>
+            </div>
+            <nav class="side-nav">
+                <a class="side-link active" href="#overview"><span class="nav-icon">⌂</span>Prehľad</a>
+                <a class="side-link" href="#scanner"><span class="nav-icon">▥</span>Skener</a>
+                <a class="side-link" href="#positions"><span class="nav-icon">▤</span>Pozície</a>
+                <a class="side-link" href="#history"><span class="nav-icon">◷</span>História</a>
+                <a class="side-link" href="#strategy"><span class="nav-icon">⚙</span>Nastavenia</a>
+                <a class="side-link" href="#logs"><span class="nav-icon">≋</span>Logy</a>
+            </nav>
+            <div class="sidebar-status">
+                <span class="pulse-dot"></span><b>Demo režim</b>
+                <small>OKX · stav systému</small>
+                <small id="side-stage">{{ CURRENT_STAGE }}</small>
+            </div>
+            <div class="sidebar-foot">APEX · TRADING TERMINAL</div>
+        </aside>
+        <main class="workspace">
     <div class="container">
         <header class="header">
             <div class="brand-wrap">
@@ -3054,6 +3140,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
     </div>
 
+    </div>
+        </main>
+    </div>
     <div class="toast-container" id="toast-container"></div>
 
     <script>
@@ -3359,6 +3448,20 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 console.error("refreshStatus error:", err);
             }
         }
+
+        // Stable anchors for the redesigned sidebar navigation.
+        (function setupDashboardNavigation() {
+            const sections = Array.from(document.querySelectorAll(".container > .section"));
+            const findSection = (needle) => sections.find(el => (el.querySelector(".section-title")?.textContent || "").toLowerCase().includes(needle));
+            const overview = document.querySelector(".container > .kpi-grid");
+            if (overview) overview.id = "overview";
+            const mapping = [["strategy", "strategia"], ["positions", "aktivne pozicie"], ["scanner", "skener parov"], ["history", "historia obchodov"], ["logs", "systemove logy"]];
+            mapping.forEach(([id, title]) => { const el = findSection(title); if (el) el.id = id; });
+            document.querySelectorAll(".side-link").forEach(link => link.addEventListener("click", () => {
+                document.querySelectorAll(".side-link").forEach(x => x.classList.remove("active"));
+                link.classList.add("active");
+            }));
+        })();
 
         applySavedTheme();
         syncControlHighlights();
