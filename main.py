@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
@@ -567,6 +568,11 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
 
     first_res = _okx_single_base_request_sync(primary_base, method, request_path, body)
     if first_res.get("code") == "0":
+        return first_res
+
+    # POST order requests are never replayed on another host: a timeout can mean
+    # the exchange accepted the first order but its response was lost.
+    if method.upper() != "GET":
         return first_res
 
     is_transient_503 = str(first_res.get("code")) in {"503", "-1"} or "503" in str(first_res.get("msg", ""))
@@ -1328,7 +1334,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
 
-        LAST_TRADE_TIME[coin_name] = now_ts
         free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
@@ -1358,12 +1363,15 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
+        client_order_id = "apexb" + uuid.uuid4().hex[:24]
         order_body = json.dumps({
             "instId": okx_symbol,
             "tdMode": "cash",
             "side": "buy",
             "ordType": "market",
             "sz": formatted_sz,
+            "tgtCcy": "base_ccy",
+            "clOrdId": client_order_id,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         if order_res.get("code") != "0":
@@ -1406,6 +1414,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         elif sl_enabled:
             initial_stop = current_price * (1.0 - sl_pct / 100.0)
 
+        LAST_TRADE_TIME[coin_name] = time.time()
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
@@ -1502,9 +1511,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             real_avail = await fetch_coin_available_balance(coin)
             if real_avail is not None:
                 if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem zo zoznamu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                    trade["reconciliation_required"] = True
+                    trade["execution_status"] = "DUST_OR_BALANCE_MISMATCH"
+                    log_event(f"Pozicia {symbol} ma na OKX len {real_avail} (minSz {min_sz}); ponechavam ju v evidencii na kontrolu.", persist=True)
                     save_persistent_data()
                     return
                 sell_amount = min(sell_amount, real_avail)
@@ -1513,12 +1522,14 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             if not fmt_sz:
                 fmt_sz = f"{sell_amount:.4f}"
 
+            client_order_id = "apexs" + uuid.uuid4().hex[:24]
             order_body = json.dumps({
                 "instId": symbol,
                 "tdMode": "cash",
                 "side": "sell",
                 "ordType": "market",
                 "sz": fmt_sz,
+                "clOrdId": client_order_id,
             })
             sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
             if sell_res.get("code") != "0":
@@ -1526,10 +1537,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 trade["sell_fail_count"] = fail_cnt
                 trade["sell_retry_after"] = now_ts + 30.0
                 if fail_cnt >= 10:
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
-                    save_persistent_data()
+                    trade["reconciliation_required"] = True
+                    trade["execution_status"] = "SELL_FAILED_NEEDS_RECONCILIATION"
+                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - pozicia zostava v evidencii; vyzaduje kontrolu OKX.", persist=True)
                 else:
                     log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
                 return
@@ -2087,7 +2097,9 @@ async def sell_single_coin(coin: str):
         return JSONResponse({"status": "error", "message": f"Pozicia {coin_upper} nie je otvorena."})
     symbol = ACTIVE_TRADES[coin_upper]["market_pair"]
     await close_trade_position(coin_upper, f"Rucny predaj ({symbol})")
-    return JSONResponse({"status": "success", "sold": symbol})
+    if coin_upper not in ACTIVE_TRADES:
+        return JSONResponse({"status": "success", "sold": symbol})
+    return JSONResponse({"status": "error", "message": f"Predaj {symbol} nebol potvrdeny; pozicia zostava evidovana."})
 
 
 @app.post("/api/sell-now")
@@ -2100,8 +2112,10 @@ async def sell_now():
             continue
         symbol = ACTIVE_TRADES[coin]["market_pair"]
         await close_trade_position(coin, "Rucny okamzity predaj (Emergency)")
-        sold.append(symbol)
-    return JSONResponse({"status": "success", "sold": sold})
+        if coin not in ACTIVE_TRADES:
+            sold.append(symbol)
+    remaining = list(ACTIVE_TRADES.keys())
+    return JSONResponse({"status": "success" if not remaining else "partial", "sold": sold, "remaining": remaining})
 
 
 HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
@@ -2114,46 +2128,47 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-canvas: #F5F4F0;
-            --bg-surface: #FFFFFF;
-            --bg-subtle: #ECEAE4;
-            --border-line: #D8D4CA;
-            --border-strong: #9E998E;
+            color-scheme: dark;
+            --bg-canvas: #0B0D10;
+            --bg-surface: #13171D;
+            --bg-subtle: #1B222B;
+            --border-line: #252D37;
+            --border-strong: #3B4654;
 
-            --text-main: #141413;
-            --text-muted: #5C5952;
-            --text-faint: #8A867C;
+            --text-main: #E8EDF3;
+            --text-muted: #A0AAB7;
+            --text-faint: #6F7B89;
 
-            --accent-orange: #FF6B00;
-            --accent-orange-bg: rgba(255, 107, 0, 0.12);
-            --accent-green: #00C853;
-            --accent-green-bright: #00E65B;
-            --accent-green-bg: rgba(0, 230, 91, 0.16);
-            --accent-red: #FF1F1F;
-            --accent-red-bg: rgba(255, 31, 31, 0.12);
+            --accent-orange: #E7A64B;
+            --accent-orange-bg: rgba(231, 166, 75, 0.12);
+            --accent-green: #35D07F;
+            --accent-green-bright: #35D07F;
+            --accent-green-bg: rgba(53, 208, 127, 0.13);
+            --accent-red: #F06B72;
+            --accent-red-bg: rgba(240, 107, 114, 0.13);
 
             --font-sans: "Inter", -apple-system, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
 
-        [data-theme="dark"] {
-            --bg-canvas: #10100F;
-            --bg-surface: #181816;
-            --bg-subtle: #22221F;
-            --border-line: #30302B;
-            --border-strong: #55544C;
-
-            --text-main: #F3F2EE;
-            --text-muted: #A3A096;
-            --text-faint: #6E6C64;
-
-            --accent-orange: #FF7A1A;
-            --accent-orange-bg: rgba(255, 122, 26, 0.16);
-            --accent-green: #00FF66;
-            --accent-green-bright: #00FF66;
-            --accent-green-bg: rgba(0, 255, 102, 0.14);
-            --accent-red: #FF3333;
-            --accent-red-bg: rgba(255, 51, 51, 0.15);
+        [data-theme="dark"] { color-scheme: dark; }
+        [data-theme="light"] {
+            color-scheme: light;
+            --bg-canvas: #F4F6F8;
+            --bg-surface: #FFFFFF;
+            --bg-subtle: #EEF1F4;
+            --border-line: #DCE2E8;
+            --border-strong: #AEB9C5;
+            --text-main: #17202B;
+            --text-muted: #596675;
+            --text-faint: #84909D;
+            --accent-orange: #B96A16;
+            --accent-orange-bg: rgba(185, 106, 22, 0.10);
+            --accent-green: #138A52;
+            --accent-green-bright: #20A765;
+            --accent-green-bg: rgba(32, 167, 101, 0.12);
+            --accent-red: #C83E49;
+            --accent-red-bg: rgba(200, 62, 73, 0.10);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2650,6 +2665,43 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         @media (max-width: 550px) {
             .kpi-grid { grid-template-columns: 1fr; }
         }
+
+        /* APEX minimal terminal refinement */
+        body { padding: 22px clamp(12px, 2.2vw, 30px) 48px; background-image: radial-gradient(ellipse at 50% -18%, rgba(62, 91, 122, .16), transparent 58%); }
+        .container { max-width: 1500px; gap: 16px; }
+        .header, .ribbon, .status-line, .kpi-item, .panel { border-radius: 12px; box-shadow: 0 8px 26px rgba(0,0,0,.12); }
+        .header { padding: 18px 22px; border-color: rgba(126,148,174,.18); }
+        .brand-title { letter-spacing: .015em; font-size: 1.02rem; }
+        .brand-badge { border-radius: 999px; padding: 4px 10px; background: rgba(53,208,127,.13); color: var(--accent-green); border: 1px solid rgba(53,208,127,.25); }
+        .btn { border-radius: 8px; padding: 8px 12px; transition: transform .15s ease, border-color .15s ease, background .15s ease; }
+        .btn:hover { transform: translateY(-1px); }
+        .btn-orange { background: #C58B3B; border-color: #C58B3B; }
+        .btn-green { background: #35D07F; border-color: #35D07F; }
+        .ribbon { padding: 12px 16px; }
+        .status-line { border-left-width: 3px; }
+        .kpi-grid { gap: 14px; }
+        .kpi-item { padding: 18px 20px; border-color: rgba(126,148,174,.18); }
+        .kpi-val { font-size: clamp(1.2rem, 2vw, 1.65rem); letter-spacing: -.035em; }
+        .section { gap: 10px; }
+        .section-title { letter-spacing: .025em; }
+        .panel { border-color: rgba(126,148,174,.18); }
+        th { background: var(--bg-subtle); }
+        td, th { padding: 12px 15px; }
+        .tag { border-radius: 999px; padding: 4px 9px; }
+        .logs { line-height: 1.65; }
+        .toast { border-radius: 9px; box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+        ::-webkit-scrollbar { width: 9px; height: 9px; }
+        ::-webkit-scrollbar-thumb { background: #3B4654; border-radius: 20px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        @media (max-width: 760px) {
+            body { padding: 10px 9px 28px; }
+            .header { padding: 14px; }
+            .actions { width: 100%; }
+            .actions .btn { flex: 1 1 auto; justify-content: center; }
+            .brand-sub { gap: 8px 12px; }
+            .table-scroll { overflow-x: auto; }
+            table { min-width: 680px; }
+        }
     </style>
 </head>
 <body>
@@ -2671,7 +2723,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
 
             <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
+                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: TMAVÝ</button>
                 <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
@@ -3011,19 +3063,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
 
         function applySavedTheme() {
-            const saved = localStorage.getItem("apex_swiss_theme") || "light";
+            const saved = localStorage.getItem("apex_swiss_theme") || "dark";
             const btn = document.getElementById("theme-btn");
-            if (saved === "dark") {
-                document.documentElement.setAttribute("data-theme", "dark");
-                btn.textContent = "REŽIM: TMAVÝ";
-            } else {
-                document.documentElement.removeAttribute("data-theme");
-                btn.textContent = "REŽIM: SVETLÝ";
-            }
+            document.documentElement.setAttribute("data-theme", saved);
+            btn.textContent = saved === "dark" ? "REŽIM: TMAVÝ" : "REŽIM: SVETLÝ";
         }
 
         function toggleTheme() {
-            const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+            const isDark = document.documentElement.getAttribute("data-theme") !== "light";
             localStorage.setItem("apex_swiss_theme", isDark ? "light" : "dark");
             applySavedTheme();
         }
