@@ -123,6 +123,8 @@ SETTINGS = {
     "rsi_buy2_level": 40.0,
     "rsi_buy3_enabled": True,
     "rsi_buy3_level": 50.0,
+    "hma_buy1_filter_enabled": False,
+    "hma_buy2_filter_enabled": False,
     "hma_buy3_filter_enabled": True,
     "hma_filter_type": "HMA",
     "hma_filter_len": 65,
@@ -277,6 +279,8 @@ def load_persistent_data():
             SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
             SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
             SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+            SETTINGS["hma_buy1_filter_enabled"] = bool(SETTINGS.get("hma_buy1_filter_enabled", False))
+            SETTINGS["hma_buy2_filter_enabled"] = bool(SETTINGS.get("hma_buy2_filter_enabled", False))
             SETTINGS["hma_buy3_filter_enabled"] = bool(SETTINGS.get("hma_buy3_filter_enabled", True))
             req_hma_type = str(SETTINGS.get("hma_filter_type", "HMA")).upper().strip()
             if req_hma_type not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA"}:
@@ -895,9 +899,20 @@ def compute_trend_ma_series(values: list[float], ma_type: str = "HMA", period: i
     return _compute_hma_float_series(values, p)
 
 
-def is_buy3_hma_bullish(closes: list[float]) -> tuple[bool, str]:
-    """Overi, ci trendova ciara (predvolene HMA 65) je zelena (bullish) pre zonu BUY3."""
-    if not bool(SETTINGS.get("hma_buy3_filter_enabled", True)):
+def _is_zone_hma_filter_enabled(zone_name: str) -> bool:
+    z = str(zone_name or "").upper().strip()
+    if z == "BUY1":
+        return bool(SETTINGS.get("hma_buy1_filter_enabled", False))
+    if z == "BUY2":
+        return bool(SETTINGS.get("hma_buy2_filter_enabled", False))
+    if z == "BUY3":
+        return bool(SETTINGS.get("hma_buy3_filter_enabled", True))
+    return False
+
+
+def is_buy_zone_hma_bullish(closes: list[float], zone_name: str) -> tuple[bool, str]:
+    """Overi, ci trendova ciara (predvolene HMA 65) je zelena (bullish) pre danu BUY zonu."""
+    if not _is_zone_hma_filter_enabled(zone_name):
         return True, ""
 
     ma_type = str(SETTINGS.get("hma_filter_type", "HMA")).upper().strip()
@@ -922,7 +937,8 @@ def is_buy3_hma_bullish(closes: list[float]) -> tuple[bool, str]:
         return True, ""
 
     pos_note = " a cena pod ciarou" if (require_price_pos and curr_close < curr_ma) else ""
-    return False, f"BUY3 blokovany: {ma_type}({ma_len}) je cervena (bearish{pos_note})"
+    z_lbl = str(zone_name or "BUY").upper().strip()
+    return False, f"{z_lbl} blokovany: {ma_type}({ma_len}) je cervena (bearish{pos_note})"
 
 
 def compute_candle_wick_sl_sync(
@@ -1200,8 +1216,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
 
-                if buy_signal and matched_buy_zone == "BUY3":
-                    hma_ok, hma_reason = is_buy3_hma_bullish(closes)
+                if buy_signal and matched_buy_zone:
+                    hma_ok, hma_reason = is_buy_zone_hma_bullish(closes, matched_buy_zone)
                     if not hma_ok:
                         buy_signal = False
                         block_reason = hma_reason
@@ -1224,11 +1240,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
                 sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
                 smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            hma_tag = ""
-            if bool(SETTINGS.get("hma_buy3_filter_enabled", True)):
-                hma_t_lbl = str(SETTINGS.get("hma_filter_type", "HMA")).upper()
-                hma_l_lbl = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
-                hma_tag = f" | BUY3 {hma_t_lbl}({hma_l_lbl}):ON"
+            hma_t_lbl = str(SETTINGS.get("hma_filter_type", "HMA")).upper()
+            hma_l_lbl = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
+            z_flags = [
+                f"B1:{'ON' if bool(SETTINGS.get('hma_buy1_filter_enabled', False)) else 'OFF'}",
+                f"B2:{'ON' if bool(SETTINGS.get('hma_buy2_filter_enabled', False)) else 'OFF'}",
+                f"B3:{'ON' if bool(SETTINGS.get('hma_buy3_filter_enabled', True)) else 'OFF'}",
+            ]
+            hma_tag = f" | {hma_t_lbl}({hma_l_lbl}) [{','.join(z_flags)}]"
             signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{hma_tag}{filter_15m_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
@@ -1877,6 +1896,8 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_buy3_enabled"] = bool(p.get("rsi_buy3_enabled", SETTINGS.get("rsi_buy3_enabled", True)))
         SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, float(p.get("rsi_buy3_level", SETTINGS.get("rsi_buy3_level", 50.0)))))
         SETTINGS["rsi_buy_level"] = SETTINGS["rsi_buy2_level"]
+        SETTINGS["hma_buy1_filter_enabled"] = bool(p.get("hma_buy1_filter_enabled", SETTINGS.get("hma_buy1_filter_enabled", False)))
+        SETTINGS["hma_buy2_filter_enabled"] = bool(p.get("hma_buy2_filter_enabled", SETTINGS.get("hma_buy2_filter_enabled", False)))
         SETTINGS["hma_buy3_filter_enabled"] = bool(p.get("hma_buy3_filter_enabled", SETTINGS.get("hma_buy3_filter_enabled", True)))
         req_hma_type = str(p.get("hma_filter_type", SETTINGS.get("hma_filter_type", "HMA"))).upper().strip()
         if req_hma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA"}:
@@ -1912,11 +1933,16 @@ async def update_engine_settings(request: Request):
         b1_lbl = f"{SETTINGS['rsi_buy1_level']}" if SETTINGS["rsi_buy1_enabled"] else "OFF"
         b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
         b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
-        hma3_lbl = f"{SETTINGS['hma_filter_type']}({SETTINGS['hma_filter_len']}) {'ON' if SETTINGS['hma_buy3_filter_enabled'] else 'OFF'}"
+        hma_zones_lbl = (
+            f"B1:{'ON' if SETTINGS['hma_buy1_filter_enabled'] else 'OFF'}/"
+            f"B2:{'ON' if SETTINGS['hma_buy2_filter_enabled'] else 'OFF'}/"
+            f"B3:{'ON' if SETTINGS['hma_buy3_filter_enabled'] else 'OFF'}"
+        )
+        hma_lbl = f"{SETTINGS['hma_filter_type']}({SETTINGS['hma_filter_len']}) [{hma_zones_lbl}]"
         csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [BUY3 Trend: {hma3_lbl}] / Sell<{SETTINGS['rsi_sell_level']} "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [Trend: {hma_lbl}] / Sell<{SETTINGS['rsi_sell_level']} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
@@ -1967,7 +1993,12 @@ async def download_logs_24h():
     b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 30.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
     b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 40.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
     b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 50.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
-    hma3_lbl = f"{SETTINGS.get('hma_filter_type', 'HMA')}({SETTINGS.get('hma_filter_len', 65)}) {'ON' if SETTINGS.get('hma_buy3_filter_enabled', True) else 'OFF'}"
+    hma_zones_lbl = (
+        f"B1:{'ON' if SETTINGS.get('hma_buy1_filter_enabled', False) else 'OFF'}/"
+        f"B2:{'ON' if SETTINGS.get('hma_buy2_filter_enabled', False) else 'OFF'}/"
+        f"B3:{'ON' if SETTINGS.get('hma_buy3_filter_enabled', True) else 'OFF'}"
+    )
+    hma_lbl = f"{SETTINGS.get('hma_filter_type', 'HMA')}({SETTINGS.get('hma_filter_len', 65)}) [{hma_zones_lbl}]"
 
     header_lines = [
         "======================================================================",
@@ -1975,7 +2006,7 @@ async def download_logs_24h():
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [BUY3 Trend: {hma3_lbl}] / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [Trend: {hma_lbl}] / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -2751,8 +2782,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
                         </label>
                         <label class="field">
+                            <input type="checkbox" id="s-hma-buy1-enabled" {% if SETTINGS.hma_buy1_filter_enabled %}checked{% endif %}>
+                            <b>1. BUY Trend</b>
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-buy2-enabled" {% if SETTINGS.hma_buy2_filter_enabled %}checked{% endif %}>
+                            <b>2. BUY Trend</b>
+                        </label>
+                        <label class="field">
                             <input type="checkbox" id="s-hma-buy3-enabled" {% if SETTINGS.hma_buy3_filter_enabled %}checked{% endif %}>
-                            <b>3. BUY Trend:</b>
+                            <b>3. BUY Trend</b>
                         </label>
                         <label class="field">
                             Ciara:
@@ -3123,6 +3162,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_buy2_level: parseFloat(document.getElementById("s-rsi-buy2").value),
                 rsi_buy3_enabled: document.getElementById("s-rsi-buy3-enabled").checked,
                 rsi_buy3_level: parseFloat(document.getElementById("s-rsi-buy3").value),
+                hma_buy1_filter_enabled: document.getElementById("s-hma-buy1-enabled").checked,
+                hma_buy2_filter_enabled: document.getElementById("s-hma-buy2-enabled").checked,
                 hma_buy3_filter_enabled: document.getElementById("s-hma-buy3-enabled").checked,
                 hma_filter_type: document.getElementById("s-hma-type").value,
                 hma_filter_len: parseInt(document.getElementById("s-hma-len").value, 10),
