@@ -707,6 +707,8 @@ def record_closed_trade(
     gross_pnl_usdc: float | None = None,
     fee_usdc: float = 0.0,
     persist: bool = False,
+    entry_ts: float | None = None,
+    exit_ts: float | None = None,
 ):
     g_pct = pnl_pct if gross_pnl_pct is None else gross_pnl_pct
     g_usdc = pnl_usdc if gross_pnl_usdc is None else gross_pnl_usdc
@@ -721,6 +723,8 @@ def record_closed_trade(
         "gross_pnl_usdc": round(g_usdc, 2),
         "fee_usdc": round(fee_usdc, 4),
         "reason": reason,
+        "entry_ts": int(entry_ts) if entry_ts and entry_ts > 0 else None,
+        "exit_ts": int(exit_ts) if exit_ts and exit_ts > 0 else int(time.time()),
     }
     CLOSED_TRADES_HISTORY.insert(0, trade_rec)
     if len(CLOSED_TRADES_HISTORY) > 200:
@@ -1433,6 +1437,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "lot_sz": lot_sz,
             "min_sz": min_sz,
             "bought_at": get_sk_time_str(),
+            "bought_at_ts": int(time.time()),
             "market_pair": okx_symbol,
             "invested_usdc": actual_spent_usdc,
             "entry_fee_usdc": entry_fee_est,
@@ -1565,6 +1570,8 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 gross_pnl_usdc=gross_pnl_usdc,
                 fee_usdc=total_fee_usdc,
                 persist=False,
+                entry_ts=safe_float(trade.get("bought_at_ts"), 0.0),
+                exit_ts=time.time(),
             )
             LAST_TRADE_TIME[coin] = time.time()
             AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
@@ -2677,10 +2684,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .market-quote-row { display:flex; align-items:flex-end; gap:20px; flex-wrap:wrap; margin:4px 0 12px; }
         .market-last { font:700 clamp(1.35rem,3vw,2rem) var(--font-mono); letter-spacing:-.04em; }
         .market-meta { color:var(--text-muted); font: .72rem var(--font-mono); display:flex; gap:16px; flex-wrap:wrap; }
-        .market-chart-wrap { position:relative; height:360px; min-height:260px; width:100%; }
-        #market-chart { display:block; width:100%; height:100%; }
+        .market-chart-wrap { position:relative; height:330px; min-height:260px; width:100%; }
+        #market-chart, #market-rsi-chart { display:block; width:100%; height:100%; }
+        .market-rsi-head { display:flex; align-items:center; gap:14px; padding:8px 2px 4px; color:var(--text-muted); font:.72rem var(--font-mono); }
+        .market-rsi-head strong { color:var(--text-main); }
+        #market-rsi-value { color:var(--accent-orange); font-weight:700; }
+        .market-rsi-legend { margin-left:auto; color:var(--text-faint); }
+        .market-rsi-wrap { position:relative; height:150px; min-height:120px; width:100%; }
+        .market-chart-legend { display:flex; gap:16px; flex-wrap:wrap; padding:8px 2px 2px; color:var(--text-muted); font:.66rem var(--font-mono); }
+        .market-chart-legend span { display:inline-flex; align-items:center; gap:6px; }
+        .legend-line { display:inline-block; width:18px; height:2px; background:#e2b84b; }
+        .green-legend { background:#35d07f; } .red-legend { background:#f06b72; }
         .market-chart-foot { display:flex; justify-content:space-between; gap:10px; color:var(--text-faint); font:.68rem var(--font-mono); padding-top:8px; }
-        @media (max-width:650px) { .market-chart-panel { padding:12px; } .market-chart-wrap { height:290px; } .market-quote-row { gap:10px; } .market-controls { width:100%; } .market-controls input { flex:1; } }
+        @media (max-width:650px) { .market-chart-panel { padding:12px; } .market-chart-wrap { height:285px; } .market-rsi-wrap { height:135px; } .market-quote-row { gap:10px; } .market-controls { width:100%; } .market-controls input { flex:1; } }
 
         /* APEX minimal terminal refinement */
         body { padding: 22px clamp(12px, 2.2vw, 30px) 48px; background-image: radial-gradient(ellipse at 50% -18%, rgba(62, 91, 122, .16), transparent 58%); }
@@ -2897,8 +2913,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div><div class="kpi-label" id="market-symbol-label">SOL-USDC</div><div class="market-last" id="market-last-price">--</div></div>
                     <div class="market-meta"><span>24H: <b id="market-change">--</b></span><span>OBJEM: <b id="market-volume">--</b></span><span>POSLEDNÁ AKTUALIZÁCIA: <b id="market-updated">--</b></span></div>
                 </div>
-                <div class="market-chart-wrap"><canvas id="market-chart" aria-label="OHLC sviečkový graf OKX"></canvas></div>
-                <div class="market-chart-foot"><span>OHLC SVIEČKY · OBJEM</span><span>Len zobrazovacie trhové dáta – neovplyvňujú obchodné signály.</span></div>
+                <div class="market-chart-wrap"><canvas id="market-chart" aria-label="OHLC sviečkový graf OKX s HMA a značkami obchodov"></canvas></div>
+                <div class="market-rsi-head"><strong>RSI <span id="market-rsi-period">14</span></strong><span id="market-rsi-value">--</span><span class="market-rsi-legend">BUY1 / BUY2 / BUY3 · SELL</span></div>
+                <div class="market-rsi-wrap"><canvas id="market-rsi-chart" aria-label="RSI panel s úrovňami BUY1 BUY2 BUY3 a SELL"></canvas></div>
+                <div class="market-chart-legend"><span><i class="legend-line hma-legend"></i><b id="market-hma-label">HMA 65</b></span><span><i class="legend-line green-legend"></i>Rastúca</span><span><i class="legend-line red-legend"></i>Klesajúca</span><span>▲ BUY / ▼ SELL = vykonané obchody</span></div>
+                <div class="market-chart-foot"><span>OHLC · OBJEM · HMA · RSI</span><span>Len zobrazovacie dáta – stratégia a exekúcia zostávajú nezmenené.</span></div>
             </div>
         </section>
 
@@ -3413,6 +3432,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         // LIVE OKX chart is display-only. It does not feed or alter the strategy engine.
         let marketChartRows = [];
+        let marketChartIndicators = {};
+        let marketChartMarkers = [];
         let marketChartBusy = false;
         let marketChartTimer = null;
         let marketChartResizeObserver = null;
@@ -3432,55 +3453,95 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         function drawMarketChart() {
             const canvas = document.getElementById("market-chart");
-            if (!canvas) return;
-            const rect = canvas.getBoundingClientRect();
+            const rsiCanvas = document.getElementById("market-rsi-chart");
+            if (!canvas || !rsiCanvas) return;
+            const rows = marketChartRows.slice(-100);
             const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-            const width = Math.max(320, Math.floor(rect.width));
-            const height = Math.max(240, Math.floor(rect.height));
-            canvas.width = Math.floor(width * dpr);
-            canvas.height = Math.floor(height * dpr);
-            const ctx = canvas.getContext("2d");
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             const css = getComputedStyle(document.documentElement);
             const muted = css.getPropertyValue("--text-faint").trim() || "#77818d";
             const grid = css.getPropertyValue("--border-line").trim() || "#26303a";
             const text = css.getPropertyValue("--text-muted").trim() || "#a0aab7";
             const bg = css.getPropertyValue("--bg-surface").trim() || "#13171d";
-            ctx.clearRect(0, 0, width, height);
-            ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
-            if (!marketChartRows.length) {
-                ctx.fillStyle = muted; ctx.font = "12px monospace"; ctx.textAlign = "center";
-                ctx.fillText("Čakám na trhové dáta OKX…", width / 2, height / 2); return;
+            const setup = (el, minH) => {
+                const rect = el.getBoundingClientRect();
+                const w = Math.max(320, Math.floor(rect.width));
+                const h = Math.max(minH, Math.floor(rect.height));
+                el.width = Math.floor(w * dpr); el.height = Math.floor(h * dpr);
+                const c = el.getContext("2d"); c.setTransform(dpr,0,0,dpr,0,0);
+                c.clearRect(0,0,w,h); c.fillStyle=bg; c.fillRect(0,0,w,h);
+                return {c,w,h};
+            };
+            const price = setup(canvas, 240);
+            const rsi = setup(rsiCanvas, 110);
+            const ctx = price.c, rctx = rsi.c;
+            if (!rows.length) {
+                ctx.fillStyle=muted; ctx.font="12px monospace"; ctx.textAlign="center";
+                ctx.fillText("Čakám na trhové dáta OKX…",price.w/2,price.h/2); return;
             }
-            const left = 12, right = 76, top = 14, bottom = 48;
-            const plotW = width - left - right, plotH = height - top - bottom;
-            const volH = Math.max(35, plotH * .19), priceH = plotH - volH - 12;
-            const rows = marketChartRows.slice(-100);
-            const lo = Math.min(...rows.map(x => x.low));
-            const hi = Math.max(...rows.map(x => x.high));
-            const pad = (hi - lo || hi * .01 || 1) * .07;
-            const minP = lo - pad, maxP = hi + pad;
-            const y = v => top + (maxP - v) / (maxP - minP) * priceH;
-            const step = plotW / rows.length;
-            const bodyW = Math.max(2, Math.min(11, step * .62));
-            ctx.font = "10px monospace"; ctx.textAlign = "right"; ctx.strokeStyle = grid; ctx.fillStyle = text; ctx.lineWidth = 1;
-            for (let i=0;i<=4;i++) { const yy=top+i*priceH/4; ctx.beginPath(); ctx.moveTo(left,yy); ctx.lineTo(width-right,yy); ctx.stroke(); const val=maxP-i*(maxP-minP)/4; ctx.fillText(formatMarketNumber(val),width-7,yy+3); }
-            rows.forEach((c,i) => {
-                const x = left + i*step + step/2;
-                const up = c.close >= c.open;
-                const color = up ? "#35d07f" : "#f06b72";
-                ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=1;
-                ctx.beginPath(); ctx.moveTo(x,y(c.high)); ctx.lineTo(x,y(c.low)); ctx.stroke();
-                const yo=y(Math.max(c.open,c.close)), yc=y(Math.min(c.open,c.close));
+            const left=12,right=76,top=14,bottom=28,plotW=price.w-left-right;
+            const plotH=price.h-top-bottom,volH=Math.max(30,plotH*.17),priceH=plotH-volH-10;
+            const lows=rows.map(x=>x.low), highs=rows.map(x=>x.high);
+            const hmaAll=marketChartIndicators.hma||[];
+            const hma=hmaAll.slice(-rows.length);
+            const validHma=hma.filter(v=>Number.isFinite(v));
+            const lo=Math.min(...lows,...validHma), hi=Math.max(...highs,...validHma);
+            const pad=(hi-lo||hi*.01||1)*.07, minP=lo-pad,maxP=hi+pad;
+            const y=v=>top+(maxP-v)/(maxP-minP)*priceH;
+            const step=plotW/rows.length, bodyW=Math.max(2,Math.min(11,step*.62));
+            const vmax=Math.max(...rows.map(x=>x.volume||0),1);
+            ctx.font="10px monospace";ctx.textAlign="right";ctx.strokeStyle=grid;ctx.fillStyle=text;ctx.lineWidth=1;
+            for(let i=0;i<=4;i++){const yy=top+i*priceH/4;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(price.w-right,yy);ctx.stroke();ctx.fillText(formatMarketNumber(maxP-i*(maxP-minP)/4),price.w-7,yy+3);}
+            rows.forEach((c,i)=>{
+                const x=left+i*step+step/2,up=c.close>=c.open,color=up?"#35d07f":"#f06b72";
+                ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1;
+                ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();
+                const yo=y(Math.max(c.open,c.close)),yc=y(Math.min(c.open,c.close));
                 ctx.fillRect(x-bodyW/2,yo,bodyW,Math.max(1,yc-yo));
-                const vmax=Math.max(...rows.map(r=>r.volume||0),1);
                 const vh=(c.volume||0)/vmax*volH;
-                ctx.globalAlpha=.55; ctx.fillRect(x-bodyW/2,top+priceH+12+volH-vh,bodyW,Math.max(1,vh)); ctx.globalAlpha=1;
+                ctx.globalAlpha=.42;ctx.fillRect(x-bodyW/2,top+priceH+10+volH-vh,bodyW,Math.max(1,vh));ctx.globalAlpha=1;
             });
-            ctx.fillStyle=muted; ctx.textAlign="left";
-            const first = new Date(rows[0].time*1000), last = new Date(rows[rows.length-1].time*1000);
-            ctx.fillText(first.toLocaleString(),left,height-9);
-            ctx.textAlign="right"; ctx.fillText(last.toLocaleTimeString(),width-right,height-9);
+            // HMA is the same configured moving-average calculation used by the strategy.
+            for(let i=1;i<rows.length;i++){
+                const a=hma[i-1],b=hma[i]; if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+                ctx.strokeStyle=b>=a?"#35d07f":"#f06b72";ctx.lineWidth=2;
+                ctx.beginPath();ctx.moveTo(left+(i-1)*step+step/2,y(a));ctx.lineTo(left+i*step+step/2,y(b));ctx.stroke();
+            }
+            // Only confirmed, actually executed bot trades are marked.
+            const timeIndex=new Map(rows.map((c,i)=>[Number(c.time),i]));
+            marketChartMarkers.forEach(m=>{
+                const idx=timeIndex.get(Number(m.time)); if(idx===undefined)return;
+                const c=rows[idx],x=left+idx*step+step/2,isBuy=m.side==="BUY";
+                const yy=isBuy?y(c.low)+10:y(c.high)-10;
+                ctx.fillStyle=isBuy?"#35d07f":"#f06b72";ctx.beginPath();
+                ctx.moveTo(x,yy+(isBuy?7:-7));ctx.lineTo(x-6,yy+(isBuy?-5:5));ctx.lineTo(x+6,yy+(isBuy?-5:5));ctx.closePath();ctx.fill();
+            });
+            ctx.fillStyle=muted;ctx.textAlign="left";
+            ctx.fillText(new Date(rows[0].time*1000).toLocaleString(),left,price.h-8);
+            ctx.textAlign="right";ctx.fillText(new Date(rows[rows.length-1].time*1000).toLocaleTimeString(),price.w-right,price.h-8);
+
+            // RSI sub-panel: levels are read directly from the live strategy settings.
+            const rsiRows=(marketChartIndicators.rsi||[]).slice(-rows.length);
+            const rleft=12,rright=76,rtop=8,rbottom=20,rw=rsi.w-rleft-rright,rh=rsi.h-rtop-rbottom;
+            const ry=v=>rtop+(100-v)/100*rh, rstep=rw/rows.length;
+            rctx.font="10px monospace";rctx.textAlign="right";rctx.fillStyle=text;rctx.strokeStyle=grid;
+            [0,30,50,70,100].forEach(v=>{const yy=ry(v);rctx.beginPath();rctx.moveTo(rleft,yy);rctx.lineTo(rsi.w-rright,yy);rctx.stroke();rctx.fillText(String(v),rsi.w-7,yy+3);});
+            const levels=marketChartIndicators.levels||{};
+            const levelRows=[
+                ["BUY1",levels.buy1,"#e0b34d"],["BUY2",levels.buy2,"#d69b45"],
+                ["BUY3",levels.buy3,"#bd84df"],["SELL",levels.sell,"#f06b72"]
+            ];
+            levelRows.forEach(([label,val,color])=>{
+                if(!Number.isFinite(Number(val)))return;
+                const yy=ry(Number(val));rctx.strokeStyle=color;rctx.setLineDash([4,3]);rctx.beginPath();rctx.moveTo(rleft,yy);rctx.lineTo(rsi.w-rright,yy);rctx.stroke();rctx.setLineDash([]);
+                rctx.fillStyle=color;rctx.textAlign="left";rctx.fillText(label+" "+Number(val).toFixed(0),rleft+3,yy-3);
+            });
+            rctx.strokeStyle="#e2b84b";rctx.lineWidth=1.8;rctx.beginPath();let begun=false;
+            rsiRows.forEach((v,i)=>{if(!Number.isFinite(v)){begun=false;return;}const x=rleft+i*rstep+rstep/2,yy=ry(v);if(!begun){rctx.moveTo(x,yy);begun=true;}else rctx.lineTo(x,yy);});
+            rctx.stroke();
+            const lastRsi=[...rsiRows].reverse().find(Number.isFinite);
+            document.getElementById("market-rsi-value").textContent=Number.isFinite(lastRsi)?lastRsi.toFixed(2):"--";
+            document.getElementById("market-rsi-period").textContent=marketChartIndicators.rsi_len||"--";
+            document.getElementById("market-hma-label").textContent=(marketChartIndicators.hma_type||"HMA")+" "+(marketChartIndicators.hma_len||65);
         }
 
         async function loadMarketChart(force) {
@@ -3499,6 +3560,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const data = await response.json();
                 if (!response.ok || data.code !== "0") throw new Error(data.message || "OKX market data unavailable");
                 marketChartRows = Array.isArray(data.candles) ? data.candles : [];
+                marketChartIndicators = data.indicators || {};
+                marketChartMarkers = Array.isArray(data.markers) ? data.markers : [];
                 document.getElementById("market-symbol-label").textContent = symbol;
                 document.getElementById("market-last-price").textContent = formatMarketNumber(data.ticker.last);
                 const change = Number(data.ticker.change_pct || 0);
@@ -3523,9 +3586,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (symbol) symbol.addEventListener("keydown", e => { if (e.key === "Enter") loadMarketChart(true); });
             if (tf) tf.addEventListener("change", () => loadMarketChart(true));
             const canvas = document.getElementById("market-chart");
+            const rsiCanvas = document.getElementById("market-rsi-chart");
             if (canvas && "ResizeObserver" in window) {
                 marketChartResizeObserver = new ResizeObserver(() => drawMarketChart());
                 marketChartResizeObserver.observe(canvas.parentElement);
+                if (rsiCanvas) marketChartResizeObserver.observe(rsiCanvas.parentElement);
             } else window.addEventListener("resize", drawMarketChart);
             loadMarketChart(false);
             marketChartTimer = setInterval(() => loadMarketChart(false), 5000);
@@ -3687,8 +3752,44 @@ async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: in
     ticker = ticker_res["data"][0]
     last = safe_float(ticker.get("last"))
     open24 = safe_float(ticker.get("open24h"))
+
+    # Display-only indicator calculations reuse the bot's own indicator functions/settings.
+    chart_closes = compute_heikin_ashi_closes(candle_res["data"][::-1]) if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else [safe_float(r[4]) for r in candle_res["data"][::-1]]
+    hma_type = str(SETTINGS.get("hma_filter_type", "HMA")).upper()
+    hma_len = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
+    hma_values = compute_trend_ma_series(chart_closes, ma_type=hma_type, period=hma_len)
+    rsi_len = max(2, min(100, int(safe_float(SETTINGS.get("rsi_len"), 14))))
+    rsi_values = _get_effective_rsi_series(chart_closes, rsi_len)
+    buy_zones = {name: level for name, level in get_active_buy_zones()}
+    markers = []
+    for trade in CLOSED_TRADES_HISTORY:
+        if str(trade.get("symbol", "")).upper() != symbol:
+            continue
+        if trade.get("entry_ts"):
+            markers.append({"time": int(trade["entry_ts"]), "side": "BUY"})
+        if trade.get("exit_ts"):
+            markers.append({"time": int(trade["exit_ts"]), "side": "SELL"})
+    for coin, trade in ACTIVE_TRADES.items():
+        if str(trade.get("market_pair", "")).upper() == symbol and trade.get("bought_at_ts"):
+            markers.append({"time": int(trade["bought_at_ts"]), "side": "BUY"})
+    marker_limit_start = candles[0]["time"] if candles else 0
+    markers = [m for m in markers if marker_limit_start <= int(m["time"]) <= (candles[-1]["time"] if candles else 0)]
     return JSONResponse({
         "code": "0", "symbol": symbol, "bar": timeframe,
+        "indicators": {
+            "hma": hma_values,
+            "hma_type": hma_type,
+            "hma_len": hma_len,
+            "rsi": rsi_values,
+            "rsi_len": rsi_len,
+            "levels": {
+                "buy1": buy_zones.get("BUY1"),
+                "buy2": buy_zones.get("BUY2"),
+                "buy3": buy_zones.get("BUY3"),
+                "sell": safe_float(SETTINGS.get("rsi_sell_level"), 60.0),
+            },
+        },
+        "markers": markers,
         "ticker": {
             "last": last,
             "change_pct": ((last / open24) - 1.0) * 100.0 if open24 > 0 else 0.0,
