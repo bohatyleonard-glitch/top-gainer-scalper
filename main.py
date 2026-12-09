@@ -2666,6 +2666,22 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             .kpi-grid { grid-template-columns: 1fr; }
         }
 
+        /* Live OKX market chart - display only, no trading decisions */
+        .market-chart-panel { padding: 16px 18px; }
+        .market-chart-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+        .market-chart-title { display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:.02em; }
+        .market-live-dot { width:8px; height:8px; border-radius:50%; background:var(--accent-green); box-shadow:0 0 10px rgba(53,208,127,.55); display:inline-block; }
+        .market-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+        .market-controls input, .market-controls select { min-height:34px; border:1px solid var(--border-line); border-radius:7px; background:var(--bg-subtle); color:var(--text-main); padding:6px 9px; font:600 .75rem var(--font-mono); }
+        .market-controls input { width:125px; text-transform:uppercase; }
+        .market-quote-row { display:flex; align-items:flex-end; gap:20px; flex-wrap:wrap; margin:4px 0 12px; }
+        .market-last { font:700 clamp(1.35rem,3vw,2rem) var(--font-mono); letter-spacing:-.04em; }
+        .market-meta { color:var(--text-muted); font: .72rem var(--font-mono); display:flex; gap:16px; flex-wrap:wrap; }
+        .market-chart-wrap { position:relative; height:360px; min-height:260px; width:100%; }
+        #market-chart { display:block; width:100%; height:100%; }
+        .market-chart-foot { display:flex; justify-content:space-between; gap:10px; color:var(--text-faint); font:.68rem var(--font-mono); padding-top:8px; }
+        @media (max-width:650px) { .market-chart-panel { padding:12px; } .market-chart-wrap { height:290px; } .market-quote-row { gap:10px; } .market-controls { width:100%; } .market-controls input { flex:1; } }
+
         /* APEX minimal terminal refinement */
         body { padding: 22px clamp(12px, 2.2vw, 30px) 48px; background-image: radial-gradient(ellipse at 50% -18%, rgba(62, 91, 122, .16), transparent 58%); }
         .container { max-width: 1500px; gap: 16px; }
@@ -2777,6 +2793,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
             <nav class="side-nav">
                 <a class="side-link active" href="#overview"><span class="nav-icon">⌂</span>Prehľad</a>
+                <a class="side-link" href="#market-live-section"><span class="nav-icon">⌁</span>Live trh</a>
                 <a class="side-link" href="#scanner"><span class="nav-icon">▥</span>Skener</a>
                 <a class="side-link" href="#positions"><span class="nav-icon">▤</span>Pozície</a>
                 <a class="side-link" href="#history"><span class="nav-icon">◷</span>História</a>
@@ -2856,6 +2873,34 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
             <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
         </div>
+
+        <section class="section" id="market-live-section">
+            <div class="section-head">
+                <div class="section-title"><span class="section-dot"></span>LIVE TRH · OKX</div>
+                <span class="tag tag-green"><span class="market-live-dot"></span> VEREJNÉ LIVE DÁTA</span>
+            </div>
+            <div class="panel market-chart-panel">
+                <div class="market-chart-head">
+                    <div class="market-chart-title">TRHOVÝ GRAF <span id="market-chart-state" class="tag tag-muted">NAČÍTAVAM</span></div>
+                    <div class="market-controls">
+                        <input id="market-symbol" value="SOL-USDC" aria-label="Obchodný pár" maxlength="24" spellcheck="false">
+                        <select id="market-timeframe" aria-label="Časový interval">
+                            <option value="3m">3m</option><option value="5m">5m</option><option value="8m">8m</option>
+                            <option value="10m">10m</option><option value="15m" selected>15m</option><option value="20m">20m</option>
+                            <option value="30m">30m</option><option value="45m">45m</option><option value="1h">1h</option>
+                            <option value="2h">2h</option><option value="4h">4h</option>
+                        </select>
+                        <button class="btn btn-sm" type="button" onclick="loadMarketChart(true)">OBNOVIŤ</button>
+                    </div>
+                </div>
+                <div class="market-quote-row">
+                    <div><div class="kpi-label" id="market-symbol-label">SOL-USDC</div><div class="market-last" id="market-last-price">--</div></div>
+                    <div class="market-meta"><span>24H: <b id="market-change">--</b></span><span>OBJEM: <b id="market-volume">--</b></span><span>POSLEDNÁ AKTUALIZÁCIA: <b id="market-updated">--</b></span></div>
+                </div>
+                <div class="market-chart-wrap"><canvas id="market-chart" aria-label="OHLC sviečkový graf OKX"></canvas></div>
+                <div class="market-chart-foot"><span>OHLC SVIEČKY · OBJEM</span><span>Len zobrazovacie trhové dáta – neovplyvňujú obchodné signály.</span></div>
+            </div>
+        </section>
 
         <section class="kpi-grid">
             <div class="kpi-item">
@@ -3366,6 +3411,126 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             else showToast(js.message || "Chyba");
         }
 
+        // LIVE OKX chart is display-only. It does not feed or alter the strategy engine.
+        let marketChartRows = [];
+        let marketChartBusy = false;
+        let marketChartTimer = null;
+        let marketChartResizeObserver = null;
+
+        function marketChartStatus(text, ok) {
+            const el = document.getElementById("market-chart-state");
+            if (!el) return;
+            el.textContent = text;
+            el.className = "tag " + (ok ? "tag-green" : "tag-muted");
+        }
+
+        function formatMarketNumber(v) {
+            const n = Number(v);
+            if (!Number.isFinite(n)) return "--";
+            return n >= 1000 ? n.toLocaleString("en-US", {maximumFractionDigits:2}) : n.toLocaleString("en-US", {maximumFractionDigits:8});
+        }
+
+        function drawMarketChart() {
+            const canvas = document.getElementById("market-chart");
+            if (!canvas) return;
+            const rect = canvas.getBoundingClientRect();
+            const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+            const width = Math.max(320, Math.floor(rect.width));
+            const height = Math.max(240, Math.floor(rect.height));
+            canvas.width = Math.floor(width * dpr);
+            canvas.height = Math.floor(height * dpr);
+            const ctx = canvas.getContext("2d");
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const css = getComputedStyle(document.documentElement);
+            const muted = css.getPropertyValue("--text-faint").trim() || "#77818d";
+            const grid = css.getPropertyValue("--border-line").trim() || "#26303a";
+            const text = css.getPropertyValue("--text-muted").trim() || "#a0aab7";
+            const bg = css.getPropertyValue("--bg-surface").trim() || "#13171d";
+            ctx.clearRect(0, 0, width, height);
+            ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
+            if (!marketChartRows.length) {
+                ctx.fillStyle = muted; ctx.font = "12px monospace"; ctx.textAlign = "center";
+                ctx.fillText("Čakám na trhové dáta OKX…", width / 2, height / 2); return;
+            }
+            const left = 12, right = 76, top = 14, bottom = 48;
+            const plotW = width - left - right, plotH = height - top - bottom;
+            const volH = Math.max(35, plotH * .19), priceH = plotH - volH - 12;
+            const rows = marketChartRows.slice(-100);
+            const lo = Math.min(...rows.map(x => x.low));
+            const hi = Math.max(...rows.map(x => x.high));
+            const pad = (hi - lo || hi * .01 || 1) * .07;
+            const minP = lo - pad, maxP = hi + pad;
+            const y = v => top + (maxP - v) / (maxP - minP) * priceH;
+            const step = plotW / rows.length;
+            const bodyW = Math.max(2, Math.min(11, step * .62));
+            ctx.font = "10px monospace"; ctx.textAlign = "right"; ctx.strokeStyle = grid; ctx.fillStyle = text; ctx.lineWidth = 1;
+            for (let i=0;i<=4;i++) { const yy=top+i*priceH/4; ctx.beginPath(); ctx.moveTo(left,yy); ctx.lineTo(width-right,yy); ctx.stroke(); const val=maxP-i*(maxP-minP)/4; ctx.fillText(formatMarketNumber(val),width-7,yy+3); }
+            rows.forEach((c,i) => {
+                const x = left + i*step + step/2;
+                const up = c.close >= c.open;
+                const color = up ? "#35d07f" : "#f06b72";
+                ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=1;
+                ctx.beginPath(); ctx.moveTo(x,y(c.high)); ctx.lineTo(x,y(c.low)); ctx.stroke();
+                const yo=y(Math.max(c.open,c.close)), yc=y(Math.min(c.open,c.close));
+                ctx.fillRect(x-bodyW/2,yo,bodyW,Math.max(1,yc-yo));
+                const vmax=Math.max(...rows.map(r=>r.volume||0),1);
+                const vh=(c.volume||0)/vmax*volH;
+                ctx.globalAlpha=.55; ctx.fillRect(x-bodyW/2,top+priceH+12+volH-vh,bodyW,Math.max(1,vh)); ctx.globalAlpha=1;
+            });
+            ctx.fillStyle=muted; ctx.textAlign="left";
+            const first = new Date(rows[0].time*1000), last = new Date(rows[rows.length-1].time*1000);
+            ctx.fillText(first.toLocaleString(),left,height-9);
+            ctx.textAlign="right"; ctx.fillText(last.toLocaleTimeString(),width-right,height-9);
+        }
+
+        async function loadMarketChart(force) {
+            if (marketChartBusy) return;
+            const symbolEl = document.getElementById("market-symbol");
+            const tfEl = document.getElementById("market-timeframe");
+            const symbol = (symbolEl.value || "SOL-USDC").trim().toUpperCase();
+            const bar = tfEl.value || "15m";
+            if (!/^[A-Z0-9]{2,15}-[A-Z0-9]{2,15}$/.test(symbol) || !symbol.endsWith("-USDC")) {
+                marketChartStatus("NEPLATNÝ PÁR", false); return;
+            }
+            marketChartBusy = true;
+            try {
+                const url = "/api/market-chart?instId=" + encodeURIComponent(symbol) + "&bar=" + encodeURIComponent(bar) + "&limit=100";
+                const response = await fetch(url, {cache:"no-store"});
+                const data = await response.json();
+                if (!response.ok || data.code !== "0") throw new Error(data.message || "OKX market data unavailable");
+                marketChartRows = Array.isArray(data.candles) ? data.candles : [];
+                document.getElementById("market-symbol-label").textContent = symbol;
+                document.getElementById("market-last-price").textContent = formatMarketNumber(data.ticker.last);
+                const change = Number(data.ticker.change_pct || 0);
+                const changeEl = document.getElementById("market-change");
+                changeEl.textContent = (change >= 0 ? "+" : "") + change.toFixed(2) + "%";
+                changeEl.className = change >= 0 ? "text-green" : "text-red";
+                document.getElementById("market-volume").textContent = formatMarketNumber(data.ticker.volume_24h);
+                document.getElementById("market-updated").textContent = new Date().toLocaleTimeString();
+                marketChartStatus("LIVE · OKX", true);
+                drawMarketChart();
+            } catch (err) {
+                marketChartStatus("DÁTA NEDOSTUPNÉ", false);
+                if (force) showToast("Trhové dáta: " + (err.message || "chyba spojenia"));
+                console.warn("market chart update failed", err);
+            } finally { marketChartBusy = false; }
+        }
+
+        function startMarketChart() {
+            const tf = document.getElementById("market-timeframe");
+            if (tf) tf.value = String(activeTfUi || "15M").toLowerCase();
+            const symbol = document.getElementById("market-symbol");
+            if (symbol) symbol.addEventListener("keydown", e => { if (e.key === "Enter") loadMarketChart(true); });
+            if (tf) tf.addEventListener("change", () => loadMarketChart(true));
+            const canvas = document.getElementById("market-chart");
+            if (canvas && "ResizeObserver" in window) {
+                marketChartResizeObserver = new ResizeObserver(() => drawMarketChart());
+                marketChartResizeObserver.observe(canvas.parentElement);
+            } else window.addEventListener("resize", drawMarketChart);
+            loadMarketChart(false);
+            marketChartTimer = setInterval(() => loadMarketChart(false), 5000);
+        }
+
         async function refreshStatus() {
             try {
                 const r = await fetch("/api/status?t=" + Date.now(), { cache: "no-store" });
@@ -3467,6 +3632,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         syncControlHighlights();
         refreshStatus();
         setInterval(refreshStatus, 4000);
+        startMarketChart();
     </script>
 </body>
 </html>
@@ -3486,6 +3652,52 @@ async def dashboard():
         content=rendered,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
+
+
+@app.get("/api/market-chart")
+async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: int = 100):
+    """Public OKX LIVE market data for dashboard only; never used by trade logic."""
+    symbol = str(instId or "").strip().upper()
+    timeframe = str(bar or "15m").strip().lower()
+    allowed_bars = set(ALLOWED_TIMEFRAMES)
+    if not symbol.endswith("-USDC") or not __import__("re").fullmatch(r"[A-Z0-9]{2,15}-USDC", symbol):
+        return JSONResponse({"code": "-1", "message": "Neplatny obchodny par."}, status_code=400)
+    if timeframe not in allowed_bars:
+        return JSONResponse({"code": "-1", "message": "Nepodporovany casovy interval."}, status_code=400)
+    limit = max(30, min(300, int(limit)))
+    candle_res, ticker_res = await asyncio.gather(
+        okx_public_request(f"/api/v5/market/candles?instId={symbol}&bar={timeframe}&limit={limit}"),
+        okx_public_request(f"/api/v5/market/ticker?instId={symbol}"),
+    )
+    if candle_res.get("code") != "0" or not candle_res.get("data"):
+        return JSONResponse({"code": "-1", "message": "OKX nevratil svieckove data.", "detail": candle_res.get("msg", "")}, status_code=502)
+    if ticker_res.get("code") != "0" or not ticker_res.get("data"):
+        return JSONResponse({"code": "-1", "message": "OKX nevratil ticker.", "detail": ticker_res.get("msg", "")}, status_code=502)
+    candles = []
+    for row in reversed(candle_res["data"]):
+        if len(row) < 6:
+            continue
+        candles.append({
+            "time": int(safe_float(row[0]) / 1000),
+            "open": safe_float(row[1]), "high": safe_float(row[2]),
+            "low": safe_float(row[3]), "close": safe_float(row[4]),
+            "volume": safe_float(row[5]),
+            "confirmed": str(row[8]) == "1" if len(row) > 8 else False,
+        })
+    ticker = ticker_res["data"][0]
+    last = safe_float(ticker.get("last"))
+    open24 = safe_float(ticker.get("open24h"))
+    return JSONResponse({
+        "code": "0", "symbol": symbol, "bar": timeframe,
+        "ticker": {
+            "last": last,
+            "change_pct": ((last / open24) - 1.0) * 100.0 if open24 > 0 else 0.0,
+            "volume_24h": safe_float(ticker.get("volCcy24h", ticker.get("vol24h", 0))),
+        },
+        "candles": candles,
+        "source": "OKX_PUBLIC_LIVE",
+        "display_only": True,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
