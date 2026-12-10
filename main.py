@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
@@ -123,6 +124,13 @@ SETTINGS = {
     "rsi_buy2_level": 40.0,
     "rsi_buy3_enabled": True,
     "rsi_buy3_level": 50.0,
+    "hma_buy1_filter_enabled": False,
+    "hma_buy2_filter_enabled": False,
+    "hma_buy3_filter_enabled": True,
+    "hma_filter_type": "HMA",
+    "hma_filter_len": 65,
+    "hma_filter_slope_bars": 1,
+    "hma_filter_require_price_pos": True,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
@@ -272,6 +280,16 @@ def load_persistent_data():
             SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
             SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
             SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+            SETTINGS["hma_buy1_filter_enabled"] = bool(SETTINGS.get("hma_buy1_filter_enabled", False))
+            SETTINGS["hma_buy2_filter_enabled"] = bool(SETTINGS.get("hma_buy2_filter_enabled", False))
+            SETTINGS["hma_buy3_filter_enabled"] = bool(SETTINGS.get("hma_buy3_filter_enabled", True))
+            req_hma_type = str(SETTINGS.get("hma_filter_type", "HMA")).upper().strip()
+            if req_hma_type not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA"}:
+                req_hma_type = "HMA"
+            SETTINGS["hma_filter_type"] = req_hma_type
+            SETTINGS["hma_filter_len"] = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
+            SETTINGS["hma_filter_slope_bars"] = max(1, min(10, int(safe_float(SETTINGS.get("hma_filter_slope_bars"), 1))))
+            SETTINGS["hma_filter_require_price_pos"] = bool(SETTINGS.get("hma_filter_require_price_pos", True))
             SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
         saved_active = payload.get("active_trades")
@@ -552,6 +570,11 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     if first_res.get("code") == "0":
         return first_res
 
+    # POST order requests are never replayed on another host: a timeout can mean
+    # the exchange accepted the first order but its response was lost.
+    if method.upper() != "GET":
+        return first_res
+
     is_transient_503 = str(first_res.get("code")) in {"503", "-1"} or "503" in str(first_res.get("msg", ""))
     if is_transient_503:
         for fb in fallback_bases:
@@ -791,6 +814,137 @@ def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
 
 def compute_heikin_ashi_closes(candles: list) -> list[float]:
     return [item["close"] for item in compute_heikin_ashi_candles_data(candles)]
+
+
+def _compute_sma_float_series(values: list[float], period: int) -> list[float]:
+    n = len(values)
+    if n == 0 or period <= 1:
+        return list(values)
+    out = [values[0]] * n
+    acc = 0.0
+    for i, v in enumerate(values):
+        acc += v
+        if i >= period:
+            acc -= values[i - period]
+        if i >= period - 1:
+            out[i] = acc / period
+        else:
+            out[i] = acc / (i + 1)
+    return out
+
+
+def _compute_ema_float_series(values: list[float], period: int) -> list[float]:
+    n = len(values)
+    if n == 0 or period <= 1:
+        return list(values)
+    k = 2.0 / (period + 1.0)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def _compute_rma_float_series(values: list[float], period: int) -> list[float]:
+    n = len(values)
+    if n == 0 or period <= 1:
+        return list(values)
+    alpha = 1.0 / period
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(alpha * v + (1.0 - alpha) * out[-1])
+    return out
+
+
+def _compute_wma_float_series(values: list[float], period: int) -> list[float]:
+    n = len(values)
+    if n == 0 or period <= 1:
+        return list(values)
+    denom = period * (period + 1) / 2.0
+    out = list(values)
+    for i in range(period - 1, n):
+        window = values[i - period + 1 : i + 1]
+        weighted = sum((idx + 1) * val for idx, val in enumerate(window))
+        out[i] = weighted / denom
+    return out
+
+
+def _compute_tma_float_series(values: list[float], period: int) -> list[float]:
+    if not values or period <= 1:
+        return list(values)
+    len1 = max(1, math.ceil(period / 2))
+    len2 = max(1, math.floor(period / 2) + 1)
+    s1 = _compute_sma_float_series(values, len1)
+    return _compute_sma_float_series(s1, len2)
+
+
+def _compute_hma_float_series(values: list[float], period: int) -> list[float]:
+    n = len(values)
+    if n == 0 or period <= 2:
+        return list(values)
+    half_len = max(1, math.floor(period / 2))
+    sqrt_len = max(1, int(round(math.sqrt(period))))
+    wma_half = _compute_wma_float_series(values, half_len)
+    wma_full = _compute_wma_float_series(values, period)
+    diff = [2.0 * h - f for h, f in zip(wma_half, wma_full)]
+    return _compute_wma_float_series(diff, sqrt_len)
+
+
+def compute_trend_ma_series(values: list[float], ma_type: str = "HMA", period: int = 65) -> list[float]:
+    mode = str(ma_type or "HMA").upper().strip()
+    p = max(2, min(500, int(period)))
+    if mode == "SMA":
+        return _compute_sma_float_series(values, p)
+    if mode == "EMA":
+        return _compute_ema_float_series(values, p)
+    if mode == "WMA":
+        return _compute_wma_float_series(values, p)
+    if mode == "TMA":
+        return _compute_tma_float_series(values, p)
+    if mode == "RMA":
+        return _compute_rma_float_series(values, p)
+    return _compute_hma_float_series(values, p)
+
+
+def _is_zone_hma_filter_enabled(zone_name: str) -> bool:
+    z = str(zone_name or "").upper().strip()
+    if z == "BUY1":
+        return bool(SETTINGS.get("hma_buy1_filter_enabled", False))
+    if z == "BUY2":
+        return bool(SETTINGS.get("hma_buy2_filter_enabled", False))
+    if z == "BUY3":
+        return bool(SETTINGS.get("hma_buy3_filter_enabled", True))
+    return False
+
+
+def is_buy_zone_hma_bullish(closes: list[float], zone_name: str) -> tuple[bool, str]:
+    """Overi, ci trendova ciara (predvolene HMA 65) je zelena (bullish) pre danu BUY zonu."""
+    if not _is_zone_hma_filter_enabled(zone_name):
+        return True, ""
+
+    ma_type = str(SETTINGS.get("hma_filter_type", "HMA")).upper().strip()
+    if ma_type not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA"}:
+        ma_type = "HMA"
+    ma_len = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
+    slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("hma_filter_slope_bars"), 1))))
+    require_price_pos = bool(SETTINGS.get("hma_filter_require_price_pos", True))
+
+    if not closes or len(closes) <= slope_bars + 2:
+        return True, ""
+
+    ma_series = compute_trend_ma_series(closes, ma_type=ma_type, period=ma_len)
+    curr_ma = ma_series[-1]
+    prev_ma = ma_series[-1 - slope_bars]
+    curr_close = closes[-1]
+
+    is_rising = curr_ma > prev_ma
+    is_bull = is_rising and (not require_price_pos or curr_close >= curr_ma)
+
+    if is_bull:
+        return True, ""
+
+    pos_note = " a cena pod ciarou" if (require_price_pos and curr_close < curr_ma) else ""
+    z_lbl = str(zone_name or "BUY").upper().strip()
+    return False, f"{z_lbl} blokovany: {ma_type}({ma_len}) je cervena (bearish{pos_note})"
 
 
 def compute_candle_wick_sl_sync(
@@ -1068,6 +1222,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
 
+                if buy_signal and matched_buy_zone:
+                    hma_ok, hma_reason = is_buy_zone_hma_bullish(closes, matched_buy_zone)
+                    if not hma_ok:
+                        buy_signal = False
+                        block_reason = hma_reason
+
                 if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
                     ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, matched_buy_level, use_ha)
                     filter_15m_info = f" | {msg_15m}"
@@ -1086,7 +1246,15 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
                 sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
                 smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
+            hma_t_lbl = str(SETTINGS.get("hma_filter_type", "HMA")).upper()
+            hma_l_lbl = max(2, min(500, int(safe_float(SETTINGS.get("hma_filter_len"), 65))))
+            z_flags = [
+                f"B1:{'ON' if bool(SETTINGS.get('hma_buy1_filter_enabled', False)) else 'OFF'}",
+                f"B2:{'ON' if bool(SETTINGS.get('hma_buy2_filter_enabled', False)) else 'OFF'}",
+                f"B3:{'ON' if bool(SETTINGS.get('hma_buy3_filter_enabled', True)) else 'OFF'}",
+            ]
+            hma_tag = f" | {hma_t_lbl}({hma_l_lbl}) [{','.join(z_flags)}]"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{hma_tag}{filter_15m_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -1166,7 +1334,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
 
-        LAST_TRADE_TIME[coin_name] = now_ts
         free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
@@ -1196,12 +1363,15 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
+        client_order_id = "apexb" + uuid.uuid4().hex[:24]
         order_body = json.dumps({
             "instId": okx_symbol,
             "tdMode": "cash",
             "side": "buy",
             "ordType": "market",
             "sz": formatted_sz,
+            "tgtCcy": "base_ccy",
+            "clOrdId": client_order_id,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         if order_res.get("code") != "0":
@@ -1244,6 +1414,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         elif sl_enabled:
             initial_stop = current_price * (1.0 - sl_pct / 100.0)
 
+        LAST_TRADE_TIME[coin_name] = time.time()
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
@@ -1340,9 +1511,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             real_avail = await fetch_coin_available_balance(coin)
             if real_avail is not None:
                 if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem zo zoznamu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                    trade["reconciliation_required"] = True
+                    trade["execution_status"] = "DUST_OR_BALANCE_MISMATCH"
+                    log_event(f"Pozicia {symbol} ma na OKX len {real_avail} (minSz {min_sz}); ponechavam ju v evidencii na kontrolu.", persist=True)
                     save_persistent_data()
                     return
                 sell_amount = min(sell_amount, real_avail)
@@ -1351,12 +1522,14 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             if not fmt_sz:
                 fmt_sz = f"{sell_amount:.4f}"
 
+            client_order_id = "apexs" + uuid.uuid4().hex[:24]
             order_body = json.dumps({
                 "instId": symbol,
                 "tdMode": "cash",
                 "side": "sell",
                 "ordType": "market",
                 "sz": fmt_sz,
+                "clOrdId": client_order_id,
             })
             sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
             if sell_res.get("code") != "0":
@@ -1364,10 +1537,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 trade["sell_fail_count"] = fail_cnt
                 trade["sell_retry_after"] = now_ts + 30.0
                 if fail_cnt >= 10:
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
-                    save_persistent_data()
+                    trade["reconciliation_required"] = True
+                    trade["execution_status"] = "SELL_FAILED_NEEDS_RECONCILIATION"
+                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - pozicia zostava v evidencii; vyzaduje kontrolu OKX.", persist=True)
                 else:
                     log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
                 return
@@ -1734,6 +1906,15 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_buy3_enabled"] = bool(p.get("rsi_buy3_enabled", SETTINGS.get("rsi_buy3_enabled", True)))
         SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, float(p.get("rsi_buy3_level", SETTINGS.get("rsi_buy3_level", 50.0)))))
         SETTINGS["rsi_buy_level"] = SETTINGS["rsi_buy2_level"]
+        SETTINGS["hma_buy1_filter_enabled"] = bool(p.get("hma_buy1_filter_enabled", SETTINGS.get("hma_buy1_filter_enabled", False)))
+        SETTINGS["hma_buy2_filter_enabled"] = bool(p.get("hma_buy2_filter_enabled", SETTINGS.get("hma_buy2_filter_enabled", False)))
+        SETTINGS["hma_buy3_filter_enabled"] = bool(p.get("hma_buy3_filter_enabled", SETTINGS.get("hma_buy3_filter_enabled", True)))
+        req_hma_type = str(p.get("hma_filter_type", SETTINGS.get("hma_filter_type", "HMA"))).upper().strip()
+        if req_hma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA"}:
+            SETTINGS["hma_filter_type"] = req_hma_type
+        SETTINGS["hma_filter_len"] = max(2, min(500, int(p.get("hma_filter_len", SETTINGS.get("hma_filter_len", 65)))))
+        SETTINGS["hma_filter_slope_bars"] = max(1, min(10, int(p.get("hma_filter_slope_bars", SETTINGS.get("hma_filter_slope_bars", 1)))))
+        SETTINGS["hma_filter_require_price_pos"] = bool(p.get("hma_filter_require_price_pos", SETTINGS.get("hma_filter_require_price_pos", True)))
         SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS["rsi_sell_level"]))))
         SETTINGS["rsi_only_confirmed"] = bool(p.get("rsi_only_confirmed", SETTINGS["rsi_only_confirmed"]))
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
@@ -1762,10 +1943,16 @@ async def update_engine_settings(request: Request):
         b1_lbl = f"{SETTINGS['rsi_buy1_level']}" if SETTINGS["rsi_buy1_enabled"] else "OFF"
         b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
         b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
+        hma_zones_lbl = (
+            f"B1:{'ON' if SETTINGS['hma_buy1_filter_enabled'] else 'OFF'}/"
+            f"B2:{'ON' if SETTINGS['hma_buy2_filter_enabled'] else 'OFF'}/"
+            f"B3:{'ON' if SETTINGS['hma_buy3_filter_enabled'] else 'OFF'}"
+        )
+        hma_lbl = f"{SETTINGS['hma_filter_type']}({SETTINGS['hma_filter_len']}) [{hma_zones_lbl}]"
         csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [Trend: {hma_lbl}] / Sell<{SETTINGS['rsi_sell_level']} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
@@ -1816,6 +2003,12 @@ async def download_logs_24h():
     b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 30.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
     b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 40.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
     b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 50.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
+    hma_zones_lbl = (
+        f"B1:{'ON' if SETTINGS.get('hma_buy1_filter_enabled', False) else 'OFF'}/"
+        f"B2:{'ON' if SETTINGS.get('hma_buy2_filter_enabled', False) else 'OFF'}/"
+        f"B3:{'ON' if SETTINGS.get('hma_buy3_filter_enabled', True) else 'OFF'}"
+    )
+    hma_lbl = f"{SETTINGS.get('hma_filter_type', 'HMA')}({SETTINGS.get('hma_filter_len', 65)}) [{hma_zones_lbl}]"
 
     header_lines = [
         "======================================================================",
@@ -1823,7 +2016,7 @@ async def download_logs_24h():
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} [Trend: {hma_lbl}] / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -1904,7 +2097,9 @@ async def sell_single_coin(coin: str):
         return JSONResponse({"status": "error", "message": f"Pozicia {coin_upper} nie je otvorena."})
     symbol = ACTIVE_TRADES[coin_upper]["market_pair"]
     await close_trade_position(coin_upper, f"Rucny predaj ({symbol})")
-    return JSONResponse({"status": "success", "sold": symbol})
+    if coin_upper not in ACTIVE_TRADES:
+        return JSONResponse({"status": "success", "sold": symbol})
+    return JSONResponse({"status": "error", "message": f"Predaj {symbol} nebol potvrdeny; pozicia zostava evidovana."})
 
 
 @app.post("/api/sell-now")
@@ -1917,8 +2112,10 @@ async def sell_now():
             continue
         symbol = ACTIVE_TRADES[coin]["market_pair"]
         await close_trade_position(coin, "Rucny okamzity predaj (Emergency)")
-        sold.append(symbol)
-    return JSONResponse({"status": "success", "sold": sold})
+        if coin not in ACTIVE_TRADES:
+            sold.append(symbol)
+    remaining = list(ACTIVE_TRADES.keys())
+    return JSONResponse({"status": "success" if not remaining else "partial", "sold": sold, "remaining": remaining})
 
 
 HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
@@ -1931,46 +2128,47 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-canvas: #F5F4F0;
-            --bg-surface: #FFFFFF;
-            --bg-subtle: #ECEAE4;
-            --border-line: #D8D4CA;
-            --border-strong: #9E998E;
+            color-scheme: dark;
+            --bg-canvas: #0B0D10;
+            --bg-surface: #13171D;
+            --bg-subtle: #1B222B;
+            --border-line: #252D37;
+            --border-strong: #3B4654;
 
-            --text-main: #141413;
-            --text-muted: #5C5952;
-            --text-faint: #8A867C;
+            --text-main: #E8EDF3;
+            --text-muted: #A0AAB7;
+            --text-faint: #6F7B89;
 
-            --accent-orange: #FF6B00;
-            --accent-orange-bg: rgba(255, 107, 0, 0.12);
-            --accent-green: #00C853;
-            --accent-green-bright: #00E65B;
-            --accent-green-bg: rgba(0, 230, 91, 0.16);
-            --accent-red: #FF1F1F;
-            --accent-red-bg: rgba(255, 31, 31, 0.12);
+            --accent-orange: #E7A64B;
+            --accent-orange-bg: rgba(231, 166, 75, 0.12);
+            --accent-green: #35D07F;
+            --accent-green-bright: #35D07F;
+            --accent-green-bg: rgba(53, 208, 127, 0.13);
+            --accent-red: #F06B72;
+            --accent-red-bg: rgba(240, 107, 114, 0.13);
 
             --font-sans: "Inter", -apple-system, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
 
-        [data-theme="dark"] {
-            --bg-canvas: #10100F;
-            --bg-surface: #181816;
-            --bg-subtle: #22221F;
-            --border-line: #30302B;
-            --border-strong: #55544C;
-
-            --text-main: #F3F2EE;
-            --text-muted: #A3A096;
-            --text-faint: #6E6C64;
-
-            --accent-orange: #FF7A1A;
-            --accent-orange-bg: rgba(255, 122, 26, 0.16);
-            --accent-green: #00FF66;
-            --accent-green-bright: #00FF66;
-            --accent-green-bg: rgba(0, 255, 102, 0.14);
-            --accent-red: #FF3333;
-            --accent-red-bg: rgba(255, 51, 51, 0.15);
+        [data-theme="dark"] { color-scheme: dark; }
+        [data-theme="light"] {
+            color-scheme: light;
+            --bg-canvas: #F4F6F8;
+            --bg-surface: #FFFFFF;
+            --bg-subtle: #EEF1F4;
+            --border-line: #DCE2E8;
+            --border-strong: #AEB9C5;
+            --text-main: #17202B;
+            --text-muted: #596675;
+            --text-faint: #84909D;
+            --accent-orange: #B96A16;
+            --accent-orange-bg: rgba(185, 106, 22, 0.10);
+            --accent-green: #138A52;
+            --accent-green-bright: #20A765;
+            --accent-green-bg: rgba(32, 167, 101, 0.12);
+            --accent-red: #C83E49;
+            --accent-red-bg: rgba(200, 62, 73, 0.10);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2467,9 +2665,149 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         @media (max-width: 550px) {
             .kpi-grid { grid-template-columns: 1fr; }
         }
+
+        /* Live OKX market chart - display only, no trading decisions */
+        .market-chart-panel { padding: 16px 18px; }
+        .market-chart-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+        .market-chart-title { display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:.02em; }
+        .market-live-dot { width:8px; height:8px; border-radius:50%; background:var(--accent-green); box-shadow:0 0 10px rgba(53,208,127,.55); display:inline-block; }
+        .market-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+        .market-controls input, .market-controls select { min-height:34px; border:1px solid var(--border-line); border-radius:7px; background:var(--bg-subtle); color:var(--text-main); padding:6px 9px; font:600 .75rem var(--font-mono); }
+        .market-controls input { width:125px; text-transform:uppercase; }
+        .market-quote-row { display:flex; align-items:flex-end; gap:20px; flex-wrap:wrap; margin:4px 0 12px; }
+        .market-last { font:700 clamp(1.35rem,3vw,2rem) var(--font-mono); letter-spacing:-.04em; }
+        .market-meta { color:var(--text-muted); font: .72rem var(--font-mono); display:flex; gap:16px; flex-wrap:wrap; }
+        .market-chart-wrap { position:relative; height:360px; min-height:260px; width:100%; }
+        #market-chart { display:block; width:100%; height:100%; }
+        .market-chart-foot { display:flex; justify-content:space-between; gap:10px; color:var(--text-faint); font:.68rem var(--font-mono); padding-top:8px; }
+        @media (max-width:650px) { .market-chart-panel { padding:12px; } .market-chart-wrap { height:290px; } .market-quote-row { gap:10px; } .market-controls { width:100%; } .market-controls input { flex:1; } }
+
+        /* APEX minimal terminal refinement */
+        body { padding: 22px clamp(12px, 2.2vw, 30px) 48px; background-image: radial-gradient(ellipse at 50% -18%, rgba(62, 91, 122, .16), transparent 58%); }
+        .container { max-width: 1500px; gap: 16px; }
+        .header, .ribbon, .status-line, .kpi-item, .panel { border-radius: 12px; box-shadow: 0 8px 26px rgba(0,0,0,.12); }
+        .header { padding: 18px 22px; border-color: rgba(126,148,174,.18); }
+        .brand-title { letter-spacing: .015em; font-size: 1.02rem; }
+        .brand-badge { border-radius: 999px; padding: 4px 10px; background: rgba(53,208,127,.13); color: var(--accent-green); border: 1px solid rgba(53,208,127,.25); }
+        .btn { border-radius: 8px; padding: 8px 12px; transition: transform .15s ease, border-color .15s ease, background .15s ease; }
+        .btn:hover { transform: translateY(-1px); }
+        .btn-orange { background: #C58B3B; border-color: #C58B3B; }
+        .btn-green { background: #35D07F; border-color: #35D07F; }
+        .ribbon { padding: 12px 16px; }
+        .status-line { border-left-width: 3px; }
+        .kpi-grid { gap: 14px; }
+        .kpi-item { padding: 18px 20px; border-color: rgba(126,148,174,.18); }
+        .kpi-val { font-size: clamp(1.2rem, 2vw, 1.65rem); letter-spacing: -.035em; }
+        .section { gap: 10px; }
+        .section-title { letter-spacing: .025em; }
+        .panel { border-color: rgba(126,148,174,.18); }
+        th { background: var(--bg-subtle); }
+        td, th { padding: 12px 15px; }
+        .tag { border-radius: 999px; padding: 4px 9px; }
+        .logs { line-height: 1.65; }
+        .toast { border-radius: 9px; box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+        ::-webkit-scrollbar { width: 9px; height: 9px; }
+        ::-webkit-scrollbar-thumb { background: #3B4654; border-radius: 20px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        @media (max-width: 760px) {
+            body { padding: 10px 9px 28px; }
+            .header { padding: 14px; }
+            .actions { width: 100%; }
+            .actions .btn { flex: 1 1 auto; justify-content: center; }
+            .brand-sub { gap: 8px 12px; }
+            .table-scroll { overflow-x: auto; }
+            table { min-width: 680px; }
+        }
+
+        /* Complete APEX dashboard layout */
+        body { padding:0; min-height:100vh; background:#080C12; color:#EAF0F7; }
+        .app-shell { min-height:100vh; display:grid; grid-template-columns:216px minmax(0,1fr); }
+        .sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; padding:24px 14px 18px; background:linear-gradient(180deg,#101722 0%,#0B111A 100%); border-right:1px solid #202B39; }
+        .side-brand { text-align:center; padding:2px 8px 26px; border-bottom:1px solid #202B39; }
+        .brand-mark { width:52px; height:52px; margin:0 auto 10px; display:grid; place-items:center; border-radius:16px; color:#F3BD55; font-size:35px; font-weight:800; background:linear-gradient(145deg,#293342,#111923); border:1px solid #39475A; box-shadow:0 8px 25px #0007; }
+        .side-brand-name { font-weight:800; font-size:15px; letter-spacing:.09em; }
+        .side-brand-sub { margin-top:5px; color:#7F91A7; font-size:10px; letter-spacing:.16em; }
+        .side-nav { display:grid; gap:7px; padding:22px 0; }
+        .side-link { display:flex; align-items:center; gap:12px; min-height:44px; padding:0 13px; border-radius:10px; color:#9BAABD; text-decoration:none; font-size:13px; font-weight:600; transition:.18s ease; }
+        .side-link:hover,.side-link.active { color:#35D98B; background:linear-gradient(90deg,#0D4937aa,#12352D44); }
+        .side-link.active { box-shadow:inset 3px 0 #28D887; }
+        .nav-icon { width:20px; text-align:center; font-size:19px; color:inherit; }
+        .sidebar-status { margin-top:auto; padding:14px 13px; display:grid; grid-template-columns:12px 1fr; gap:5px 8px; align-items:center; border:1px solid #243849; border-radius:12px; background:#0C1A20; color:#35D98B; font-size:12px; }
+        .sidebar-status small { grid-column:2; color:#8798A9; font-size:10px; }
+        .sidebar-foot { padding:16px 3px 0; color:#536477; font:9px var(--font-mono); letter-spacing:.12em; text-align:center; }
+        .workspace { min-width:0; padding:22px clamp(16px,2.1vw,32px) 42px; }
+        .container { max-width:1660px; gap:17px; }
+        .header { position:relative; padding:15px 20px; border:1px solid #202B39; border-radius:15px; background:linear-gradient(110deg,#141D29,#101720 70%); box-shadow:0 12px 32px #0003; }
+        .brand-title { font-family:var(--font-sans); font-size:15px; letter-spacing:.02em; }
+        .brand-sub { gap:8px 15px; font-family:var(--font-sans); font-size:10px; }
+        .brand-badge { border-radius:99px; padding:4px 10px; background:#103A2B; color:#38DC91; border:1px solid #1C8055; }
+        .actions { gap:7px; }
+        .btn { border-radius:9px; padding:8px 12px; font-family:var(--font-sans); font-size:10px; }
+        .btn-orange { background:#D39A42; border-color:#D39A42; }
+        .btn-green { background:#18B875; border-color:#18B875; color:#04150D; }
+        .btn-red { background:#C84C59; border-color:#C84C59; }
+        .ribbon { padding:10px 14px; border-radius:12px; background:#101720; border-color:#202B39; }
+        .ribbon-label { font-family:var(--font-sans); }
+        .status-line { padding:11px 15px; border-radius:11px; background:#101A21; border:1px solid #1D3D34; border-left:3px solid #27CF82; font-family:var(--font-sans); }
+        .kpi-grid { gap:13px; }
+        .kpi-item { position:relative; min-height:112px; padding:17px 19px; overflow:hidden; border:1px solid #202B39; border-radius:14px; background:linear-gradient(145deg,#151F2B,#101720); box-shadow:0 10px 25px #0002; }
+        .kpi-item:after { content:""; position:absolute; width:95px; height:95px; right:-32px; bottom:-48px; border-radius:50%; background:#1C9B6B22; filter:blur(7px); }
+        .kpi-label { font-family:var(--font-sans); letter-spacing:.08em; }
+        .kpi-val { font-family:var(--font-sans); font-size:clamp(20px,2vw,27px); letter-spacing:-.04em; }
+        .kpi-sub { font-family:var(--font-sans); font-size:10px; }
+        .section { gap:9px; }
+        .section-head { padding:0 2px; }
+        .section-title { font-family:var(--font-sans); font-size:13px; letter-spacing:.015em; }
+        .section-dot { width:8px; height:8px; border-radius:50%; background:#27D68A; box-shadow:0 0 10px #27D68A66; }
+        .panel { border:1px solid #202B39; border-radius:13px; background:#101720; box-shadow:0 10px 28px #0002; }
+        .settings-row { padding:14px 17px; }
+        .settings-cat { color:#D9A44D; font-family:var(--font-sans); font-size:10px; }
+        .fields { gap:12px 17px; font-size:11px; }
+        .input-num,.select-ctl,.notes-area { border-radius:7px; background:#0B1119; border-color:#2A394B; }
+        .table-scroll { max-height:330px; }
+        table { font-family:var(--font-sans); font-size:11px; }
+        th { padding:12px 14px; background:#151F2B; font-family:var(--font-sans); font-size:9px; letter-spacing:.08em; }
+        td { padding:12px 14px; border-bottom-color:#1D2936; }
+        tr:hover td { background:#172330; }
+        .tag { border-radius:99px; padding:4px 9px; }
+        .tag-green { background:#103C2C; color:#42D995; border:1px solid #1A6949; }
+        .tag-red { background:#421F29; color:#FF7A84; border:1px solid #73313B; }
+        .tag-orange { background:#45351D; color:#E9B85F; border:1px solid #705226; }
+        .tag-muted { background:#202B38; color:#A0AFBF; }
+        .logs { height:190px; padding:14px 17px; font-size:10px; }
+        .toast { border-radius:10px; }
+        #overview { scroll-margin-top:20px; }
+        #strategy,#positions,#scanner,#history,#logs { scroll-margin-top:20px; }
+        @media(max-width:1050px) { .app-shell { grid-template-columns:76px minmax(0,1fr); } .sidebar { padding:18px 8px; } .side-brand-name,.side-brand-sub,.side-link:not(.active) { font-size:0; } .side-brand-name,.side-brand-sub { display:none; } .side-link { justify-content:center; padding:0; font-size:0; } .side-link .nav-icon { font-size:20px; } .sidebar-status { grid-template-columns:1fr; justify-items:center; padding:10px 3px; } .sidebar-status b,.sidebar-status small { display:none; } .sidebar-foot { font-size:0; } }
+        @media(max-width:720px) { .app-shell { display:block; } .sidebar { position:relative; height:auto; padding:10px 12px; border-right:0; border-bottom:1px solid #202B39; } .side-brand { display:none; } .side-nav { display:flex; overflow-x:auto; gap:5px; padding:0; } .side-link { min-width:43px; min-height:40px; } .sidebar-status,.sidebar-foot { display:none; } .workspace { padding:12px 10px 28px; } .header { padding:13px; } .brand-sub { display:none; } .actions { width:100%; } .actions .btn { flex:1 1 auto; justify-content:center; } .kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .kpi-item { min-height:96px; padding:13px; } .kpi-val { font-size:19px; } .table-scroll { overflow-x:auto; } table { min-width:680px; } }
+        @media(max-width:420px) { .kpi-grid { grid-template-columns:1fr; } }
     </style>
 </head>
 <body>
+    <div class="app-shell">
+        <aside class="sidebar" aria-label="Hlavná navigácia">
+            <div class="side-brand">
+                <div class="brand-mark">A</div>
+                <div class="side-brand-name">APEX ENGINE</div>
+                <div class="side-brand-sub">RSI LONG ENGINE</div>
+            </div>
+            <nav class="side-nav">
+                <a class="side-link active" href="#overview"><span class="nav-icon">⌂</span>Prehľad</a>
+                <a class="side-link" href="#market-live-section"><span class="nav-icon">⌁</span>Live trh</a>
+                <a class="side-link" href="#scanner"><span class="nav-icon">▥</span>Skener</a>
+                <a class="side-link" href="#positions"><span class="nav-icon">▤</span>Pozície</a>
+                <a class="side-link" href="#history"><span class="nav-icon">◷</span>História</a>
+                <a class="side-link" href="#strategy"><span class="nav-icon">⚙</span>Nastavenia</a>
+                <a class="side-link" href="#logs"><span class="nav-icon">≋</span>Logy</a>
+            </nav>
+            <div class="sidebar-status">
+                <span class="pulse-dot"></span><b>Demo režim</b>
+                <small>OKX · stav systému</small>
+                <small id="side-stage">{{ CURRENT_STAGE }}</small>
+            </div>
+            <div class="sidebar-foot">APEX · TRADING TERMINAL</div>
+        </aside>
+        <main class="workspace">
     <div class="container">
         <header class="header">
             <div class="brand-wrap">
@@ -2488,7 +2826,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
 
             <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
+                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: TMAVÝ</button>
                 <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
@@ -2535,6 +2873,34 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
             <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
         </div>
+
+        <section class="section" id="market-live-section">
+            <div class="section-head">
+                <div class="section-title"><span class="section-dot"></span>LIVE TRH · OKX</div>
+                <span class="tag tag-green"><span class="market-live-dot"></span> VEREJNÉ LIVE DÁTA</span>
+            </div>
+            <div class="panel market-chart-panel">
+                <div class="market-chart-head">
+                    <div class="market-chart-title">TRHOVÝ GRAF <span id="market-chart-state" class="tag tag-muted">NAČÍTAVAM</span></div>
+                    <div class="market-controls">
+                        <input id="market-symbol" value="SOL-USDC" aria-label="Obchodný pár" maxlength="24" spellcheck="false">
+                        <select id="market-timeframe" aria-label="Časový interval">
+                            <option value="3m">3m</option><option value="5m">5m</option><option value="8m">8m</option>
+                            <option value="10m">10m</option><option value="15m" selected>15m</option><option value="20m">20m</option>
+                            <option value="30m">30m</option><option value="45m">45m</option><option value="1h">1h</option>
+                            <option value="2h">2h</option><option value="4h">4h</option>
+                        </select>
+                        <button class="btn btn-sm" type="button" onclick="loadMarketChart(true)">OBNOVIŤ</button>
+                    </div>
+                </div>
+                <div class="market-quote-row">
+                    <div><div class="kpi-label" id="market-symbol-label">SOL-USDC</div><div class="market-last" id="market-last-price">--</div></div>
+                    <div class="market-meta"><span>24H: <b id="market-change">--</b></span><span>OBJEM: <b id="market-volume">--</b></span><span>POSLEDNÁ AKTUALIZÁCIA: <b id="market-updated">--</b></span></div>
+                </div>
+                <div class="market-chart-wrap"><canvas id="market-chart" aria-label="OHLC sviečkový graf OKX"></canvas></div>
+                <div class="market-chart-foot"><span>OHLC SVIEČKY · OBJEM</span><span>Len zobrazovacie trhové dáta – neovplyvňujú obchodné signály.</span></div>
+            </div>
+        </section>
 
         <section class="kpi-grid">
             <div class="kpi-item">
@@ -2597,6 +2963,37 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="checkbox" id="s-rsi-buy3-enabled" {% if SETTINGS.rsi_buy3_enabled %}checked{% endif %}>
                             <b>3. BUY:</b>
                             <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-buy1-enabled" {% if SETTINGS.hma_buy1_filter_enabled %}checked{% endif %}>
+                            <b>1. BUY Trend</b>
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-buy2-enabled" {% if SETTINGS.hma_buy2_filter_enabled %}checked{% endif %}>
+                            <b>2. BUY Trend</b>
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-buy3-enabled" {% if SETTINGS.hma_buy3_filter_enabled %}checked{% endif %}>
+                            <b>3. BUY Trend</b>
+                        </label>
+                        <label class="field">
+                            Ciara:
+                            <select id="s-hma-type" class="select-ctl">
+                                <option value="HMA" {% if SETTINGS.hma_filter_type == 'HMA' %}selected{% endif %}>HMA</option>
+                                <option value="EMA" {% if SETTINGS.hma_filter_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                <option value="SMA" {% if SETTINGS.hma_filter_type == 'SMA' %}selected{% endif %}>SMA</option>
+                                <option value="WMA" {% if SETTINGS.hma_filter_type == 'WMA' %}selected{% endif %}>WMA</option>
+                                <option value="TMA" {% if SETTINGS.hma_filter_type == 'TMA' %}selected{% endif %}>TMA</option>
+                                <option value="RMA" {% if SETTINGS.hma_filter_type == 'RMA' %}selected{% endif %}>RMA</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            Dlzka ciary:
+                            <input type="number" id="s-hma-len" class="input-num" min="2" max="500" value="{{ SETTINGS.hma_filter_len }}">
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-price-pos" {% if SETTINGS.hma_filter_require_price_pos %}checked{% endif %}>
+                            Cena nad ciarou
                         </label>
                         <label class="field">
                             Horna SELL:
@@ -2788,6 +3185,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </section>
     </div>
 
+    </div>
+        </main>
+    </div>
     <div class="toast-container" id="toast-container"></div>
 
     <script>
@@ -2797,19 +3197,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
 
         function applySavedTheme() {
-            const saved = localStorage.getItem("apex_swiss_theme") || "light";
+            const saved = localStorage.getItem("apex_swiss_theme") || "dark";
             const btn = document.getElementById("theme-btn");
-            if (saved === "dark") {
-                document.documentElement.setAttribute("data-theme", "dark");
-                btn.textContent = "REŽIM: TMAVÝ";
-            } else {
-                document.documentElement.removeAttribute("data-theme");
-                btn.textContent = "REŽIM: SVETLÝ";
-            }
+            document.documentElement.setAttribute("data-theme", saved);
+            btn.textContent = saved === "dark" ? "REŽIM: TMAVÝ" : "REŽIM: SVETLÝ";
         }
 
         function toggleTheme() {
-            const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+            const isDark = document.documentElement.getAttribute("data-theme") !== "light";
             localStorage.setItem("apex_swiss_theme", isDark ? "light" : "dark");
             applySavedTheme();
         }
@@ -2948,6 +3343,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_buy2_level: parseFloat(document.getElementById("s-rsi-buy2").value),
                 rsi_buy3_enabled: document.getElementById("s-rsi-buy3-enabled").checked,
                 rsi_buy3_level: parseFloat(document.getElementById("s-rsi-buy3").value),
+                hma_buy1_filter_enabled: document.getElementById("s-hma-buy1-enabled").checked,
+                hma_buy2_filter_enabled: document.getElementById("s-hma-buy2-enabled").checked,
+                hma_buy3_filter_enabled: document.getElementById("s-hma-buy3-enabled").checked,
+                hma_filter_type: document.getElementById("s-hma-type").value,
+                hma_filter_len: parseInt(document.getElementById("s-hma-len").value, 10),
+                hma_filter_require_price_pos: document.getElementById("s-hma-price-pos").checked,
                 rsi_sell_level: parseFloat(document.getElementById("s-rsi-sell").value),
                 rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
                 rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
@@ -3008,6 +3409,126 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const js = await postApi("/api/manual-buy/" + coin);
             if (js.status === "success") { inp.value = ""; showToast("Nakup odoslany: " + js.symbol); refreshStatus(); }
             else showToast(js.message || "Chyba");
+        }
+
+        // LIVE OKX chart is display-only. It does not feed or alter the strategy engine.
+        let marketChartRows = [];
+        let marketChartBusy = false;
+        let marketChartTimer = null;
+        let marketChartResizeObserver = null;
+
+        function marketChartStatus(text, ok) {
+            const el = document.getElementById("market-chart-state");
+            if (!el) return;
+            el.textContent = text;
+            el.className = "tag " + (ok ? "tag-green" : "tag-muted");
+        }
+
+        function formatMarketNumber(v) {
+            const n = Number(v);
+            if (!Number.isFinite(n)) return "--";
+            return n >= 1000 ? n.toLocaleString("en-US", {maximumFractionDigits:2}) : n.toLocaleString("en-US", {maximumFractionDigits:8});
+        }
+
+        function drawMarketChart() {
+            const canvas = document.getElementById("market-chart");
+            if (!canvas) return;
+            const rect = canvas.getBoundingClientRect();
+            const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+            const width = Math.max(320, Math.floor(rect.width));
+            const height = Math.max(240, Math.floor(rect.height));
+            canvas.width = Math.floor(width * dpr);
+            canvas.height = Math.floor(height * dpr);
+            const ctx = canvas.getContext("2d");
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const css = getComputedStyle(document.documentElement);
+            const muted = css.getPropertyValue("--text-faint").trim() || "#77818d";
+            const grid = css.getPropertyValue("--border-line").trim() || "#26303a";
+            const text = css.getPropertyValue("--text-muted").trim() || "#a0aab7";
+            const bg = css.getPropertyValue("--bg-surface").trim() || "#13171d";
+            ctx.clearRect(0, 0, width, height);
+            ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
+            if (!marketChartRows.length) {
+                ctx.fillStyle = muted; ctx.font = "12px monospace"; ctx.textAlign = "center";
+                ctx.fillText("Čakám na trhové dáta OKX…", width / 2, height / 2); return;
+            }
+            const left = 12, right = 76, top = 14, bottom = 48;
+            const plotW = width - left - right, plotH = height - top - bottom;
+            const volH = Math.max(35, plotH * .19), priceH = plotH - volH - 12;
+            const rows = marketChartRows.slice(-100);
+            const lo = Math.min(...rows.map(x => x.low));
+            const hi = Math.max(...rows.map(x => x.high));
+            const pad = (hi - lo || hi * .01 || 1) * .07;
+            const minP = lo - pad, maxP = hi + pad;
+            const y = v => top + (maxP - v) / (maxP - minP) * priceH;
+            const step = plotW / rows.length;
+            const bodyW = Math.max(2, Math.min(11, step * .62));
+            ctx.font = "10px monospace"; ctx.textAlign = "right"; ctx.strokeStyle = grid; ctx.fillStyle = text; ctx.lineWidth = 1;
+            for (let i=0;i<=4;i++) { const yy=top+i*priceH/4; ctx.beginPath(); ctx.moveTo(left,yy); ctx.lineTo(width-right,yy); ctx.stroke(); const val=maxP-i*(maxP-minP)/4; ctx.fillText(formatMarketNumber(val),width-7,yy+3); }
+            rows.forEach((c,i) => {
+                const x = left + i*step + step/2;
+                const up = c.close >= c.open;
+                const color = up ? "#35d07f" : "#f06b72";
+                ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=1;
+                ctx.beginPath(); ctx.moveTo(x,y(c.high)); ctx.lineTo(x,y(c.low)); ctx.stroke();
+                const yo=y(Math.max(c.open,c.close)), yc=y(Math.min(c.open,c.close));
+                ctx.fillRect(x-bodyW/2,yo,bodyW,Math.max(1,yc-yo));
+                const vmax=Math.max(...rows.map(r=>r.volume||0),1);
+                const vh=(c.volume||0)/vmax*volH;
+                ctx.globalAlpha=.55; ctx.fillRect(x-bodyW/2,top+priceH+12+volH-vh,bodyW,Math.max(1,vh)); ctx.globalAlpha=1;
+            });
+            ctx.fillStyle=muted; ctx.textAlign="left";
+            const first = new Date(rows[0].time*1000), last = new Date(rows[rows.length-1].time*1000);
+            ctx.fillText(first.toLocaleString(),left,height-9);
+            ctx.textAlign="right"; ctx.fillText(last.toLocaleTimeString(),width-right,height-9);
+        }
+
+        async function loadMarketChart(force) {
+            if (marketChartBusy) return;
+            const symbolEl = document.getElementById("market-symbol");
+            const tfEl = document.getElementById("market-timeframe");
+            const symbol = (symbolEl.value || "SOL-USDC").trim().toUpperCase();
+            const bar = tfEl.value || "15m";
+            if (!/^[A-Z0-9]{2,15}-[A-Z0-9]{2,15}$/.test(symbol) || !symbol.endsWith("-USDC")) {
+                marketChartStatus("NEPLATNÝ PÁR", false); return;
+            }
+            marketChartBusy = true;
+            try {
+                const url = "/api/market-chart?instId=" + encodeURIComponent(symbol) + "&bar=" + encodeURIComponent(bar) + "&limit=100";
+                const response = await fetch(url, {cache:"no-store"});
+                const data = await response.json();
+                if (!response.ok || data.code !== "0") throw new Error(data.message || "OKX market data unavailable");
+                marketChartRows = Array.isArray(data.candles) ? data.candles : [];
+                document.getElementById("market-symbol-label").textContent = symbol;
+                document.getElementById("market-last-price").textContent = formatMarketNumber(data.ticker.last);
+                const change = Number(data.ticker.change_pct || 0);
+                const changeEl = document.getElementById("market-change");
+                changeEl.textContent = (change >= 0 ? "+" : "") + change.toFixed(2) + "%";
+                changeEl.className = change >= 0 ? "text-green" : "text-red";
+                document.getElementById("market-volume").textContent = formatMarketNumber(data.ticker.volume_24h);
+                document.getElementById("market-updated").textContent = new Date().toLocaleTimeString();
+                marketChartStatus("LIVE · OKX", true);
+                drawMarketChart();
+            } catch (err) {
+                marketChartStatus("DÁTA NEDOSTUPNÉ", false);
+                if (force) showToast("Trhové dáta: " + (err.message || "chyba spojenia"));
+                console.warn("market chart update failed", err);
+            } finally { marketChartBusy = false; }
+        }
+
+        function startMarketChart() {
+            const tf = document.getElementById("market-timeframe");
+            if (tf) tf.value = String(activeTfUi || "15M").toLowerCase();
+            const symbol = document.getElementById("market-symbol");
+            if (symbol) symbol.addEventListener("keydown", e => { if (e.key === "Enter") loadMarketChart(true); });
+            if (tf) tf.addEventListener("change", () => loadMarketChart(true));
+            const canvas = document.getElementById("market-chart");
+            if (canvas && "ResizeObserver" in window) {
+                marketChartResizeObserver = new ResizeObserver(() => drawMarketChart());
+                marketChartResizeObserver.observe(canvas.parentElement);
+            } else window.addEventListener("resize", drawMarketChart);
+            loadMarketChart(false);
+            marketChartTimer = setInterval(() => loadMarketChart(false), 5000);
         }
 
         async function refreshStatus() {
@@ -3093,10 +3614,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
         }
 
+        // Stable anchors for the redesigned sidebar navigation.
+        (function setupDashboardNavigation() {
+            const sections = Array.from(document.querySelectorAll(".container > .section"));
+            const findSection = (needle) => sections.find(el => (el.querySelector(".section-title")?.textContent || "").toLowerCase().includes(needle));
+            const overview = document.querySelector(".container > .kpi-grid");
+            if (overview) overview.id = "overview";
+            const mapping = [["strategy", "strategia"], ["positions", "aktivne pozicie"], ["scanner", "skener parov"], ["history", "historia obchodov"], ["logs", "systemove logy"]];
+            mapping.forEach(([id, title]) => { const el = findSection(title); if (el) el.id = id; });
+            document.querySelectorAll(".side-link").forEach(link => link.addEventListener("click", () => {
+                document.querySelectorAll(".side-link").forEach(x => x.classList.remove("active"));
+                link.classList.add("active");
+            }));
+        })();
+
         applySavedTheme();
         syncControlHighlights();
         refreshStatus();
         setInterval(refreshStatus, 4000);
+        startMarketChart();
     </script>
 </body>
 </html>
@@ -3116,6 +3652,52 @@ async def dashboard():
         content=rendered,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
+
+
+@app.get("/api/market-chart")
+async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: int = 100):
+    """Public OKX LIVE market data for dashboard only; never used by trade logic."""
+    symbol = str(instId or "").strip().upper()
+    timeframe = str(bar or "15m").strip().lower()
+    allowed_bars = set(ALLOWED_TIMEFRAMES)
+    if not symbol.endswith("-USDC") or not __import__("re").fullmatch(r"[A-Z0-9]{2,15}-USDC", symbol):
+        return JSONResponse({"code": "-1", "message": "Neplatny obchodny par."}, status_code=400)
+    if timeframe not in allowed_bars:
+        return JSONResponse({"code": "-1", "message": "Nepodporovany casovy interval."}, status_code=400)
+    limit = max(30, min(300, int(limit)))
+    candle_res, ticker_res = await asyncio.gather(
+        okx_public_request(f"/api/v5/market/candles?instId={symbol}&bar={timeframe}&limit={limit}"),
+        okx_public_request(f"/api/v5/market/ticker?instId={symbol}"),
+    )
+    if candle_res.get("code") != "0" or not candle_res.get("data"):
+        return JSONResponse({"code": "-1", "message": "OKX nevratil svieckove data.", "detail": candle_res.get("msg", "")}, status_code=502)
+    if ticker_res.get("code") != "0" or not ticker_res.get("data"):
+        return JSONResponse({"code": "-1", "message": "OKX nevratil ticker.", "detail": ticker_res.get("msg", "")}, status_code=502)
+    candles = []
+    for row in reversed(candle_res["data"]):
+        if len(row) < 6:
+            continue
+        candles.append({
+            "time": int(safe_float(row[0]) / 1000),
+            "open": safe_float(row[1]), "high": safe_float(row[2]),
+            "low": safe_float(row[3]), "close": safe_float(row[4]),
+            "volume": safe_float(row[5]),
+            "confirmed": str(row[8]) == "1" if len(row) > 8 else False,
+        })
+    ticker = ticker_res["data"][0]
+    last = safe_float(ticker.get("last"))
+    open24 = safe_float(ticker.get("open24h"))
+    return JSONResponse({
+        "code": "0", "symbol": symbol, "bar": timeframe,
+        "ticker": {
+            "last": last,
+            "change_pct": ((last / open24) - 1.0) * 100.0 if open24 > 0 else 0.0,
+            "volume_24h": safe_float(ticker.get("volCcy24h", ticker.get("vol24h", 0))),
+        },
+        "candles": candles,
+        "source": "OKX_PUBLIC_LIVE",
+        "display_only": True,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
