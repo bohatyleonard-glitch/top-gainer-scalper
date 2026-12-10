@@ -1,6 +1,4 @@
-import asyncio
-import base64
-from contextlib import asynccontextmanager
+Import Asyncio importná základňa64 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -8,6 +6,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -30,12 +29,32 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
-# Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA (x-simulated-trading: 1)
+# Rezim: OKX_SIMULATED=1 -> DEMO (x-simulated-trading), OKX_SIMULATED=0 -> LIVE (realne peniaze!)
+OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
+# Sukromne poziadavky (zostatok, nakup, predaj). Pre ucet v EEA (Slovensko) je spravna adresa eea.okx.com
 _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
-OKX_DEMO_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
+OKX_DEMO_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or ("www.okx.com" in _env_demo_url and OKX_SIMULATED == "1")) else _env_demo_url
 # Verejne trhove data (live sviecky ako v TradingView, tickery, instrumenty) -> OKX Live
 OKX_PUBLIC_URL = os.getenv("OKX_PUBLIC_URL", "https://www.okx.com").strip().rstrip("/")
-OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
+
+# --- BEZPECNOST DASHBOARDU + LIVE POISTKY ---
+DASHBOARD_USER = os.getenv("DASHBOARD_USER", "admin").strip()
+DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "").strip()
+LIVE_TRADING_CONFIRM = os.getenv("LIVE_TRADING_CONFIRM", "").strip().upper()
+MAX_SPREAD_PCT = max(0.01, float(os.getenv("MAX_SPREAD_PCT", "0.25") or "0.25"))
+MIN_VOL_USDC_24H = max(0.0, float(os.getenv("MIN_VOL_USDC_24H", "2000000") or "2000000"))
+ORDER_CONFIRM_TIMEOUT_SEC = 8.0
+
+
+def live_trading_allowed() -> tuple[bool, str]:
+    """V LIVE rezime sa neodosle ziadna objednavka, kym nie su splnene obe poistky."""
+    if OKX_SIMULATED == "1":
+        return True, ""
+    if LIVE_TRADING_CONFIRM != "YES":
+        return False, "LIVE rezim: chyba LIVE_TRADING_CONFIRM=YES (objednavky zablokovane)"
+    if not DASHBOARD_PASSWORD:
+        return False, "LIVE rezim: chyba DASHBOARD_PASSWORD (objednavky zablokovane)"
+    return True, ""
 
 
 def _resolve_state_file_path() -> str:
@@ -374,6 +393,10 @@ def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
 def send_telegram_msg(text: str, reply_markup: dict | None = None):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
+    threading.Thread(target=_send_telegram_sync, args=(text, reply_markup), daemon=True).start()
+
+
+def _send_telegram_sync(text: str, reply_markup: dict | None = None):
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         payload = {
@@ -419,8 +442,8 @@ def _http_get_json_sync(url: str, headers: dict | None = None) -> dict:
 
 
 _CUSTOM_BAR_AGGREGATION = {
-    "3m": ("1m", 3),
     "8m": ("1m", 8),
+    "45m": ("15m", 3),
     "10m": ("5m", 2),
     "20m": ("5m", 4),
 }
@@ -468,6 +491,8 @@ def _aggregate_okx_candles(raw_candles: list, factor: int) -> list:
 
 
 def okx_public_request_sync(path_and_query: str) -> dict:
+    # OKX vyzaduje hodinove intervaly velkym H (1H/2H/4H)
+    path_and_query = re.sub(r"(bar=)(\d+)h(?=&|$)", lambda m: f"{m.group(1)}{m.group(2)}H", path_and_query, flags=re.I)
     parsed_url = urllib.parse.urlparse(path_and_query)
     qs = urllib.parse.parse_qs(parsed_url.query)
     bar_val = (qs.get("bar", [""])[0] or "").lower().strip()
@@ -543,9 +568,16 @@ def _okx_single_base_request_sync(base_url: str, method: str, request_path: str,
             parsed = json.loads(resp.read().decode("utf-8"))
             if parsed.get("code") == "0":
                 return parsed
+            detail = ""
+            try:
+                d0 = (parsed.get("data") or [{}])[0]
+                if isinstance(d0, dict) and d0.get("sMsg"):
+                    detail = f" | {d0.get('sMsg')} (sCode={d0.get('sCode')})"
+            except Exception:
+                detail = ""
             return {
                 "code": str(parsed.get("code", "-1")),
-                "msg": f"[{target_base}] {parsed.get('msg', 'Neznama chyba OKX')} (code={parsed.get('code')})",
+                "msg": f"[{target_base}] {parsed.get('msg', 'Neznama chyba OKX')} (code={parsed.get('code')}){detail}",
                 "data": parsed.get("data", []),
             }
     except urllib.error.HTTPError as e:
@@ -762,7 +794,7 @@ def update_top_liquid_symbols_sync():
             inst = t.get("instId", "")
             if inst.endswith("-USDC") and inst not in EXCLUDED_SYMBOLS:
                 vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
-                if vol_ccy >= 500000.0:
+                if vol_ccy >= MIN_VOL_USDC_24H:
                     candidates.append((vol_ccy, inst))
         candidates.sort(key=lambda x: x[0], reverse=True)
         top = [inst for _, inst in candidates[:20] if inst not in EXCLUDED_SYMBOLS]
@@ -1321,13 +1353,106 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
+TRANSIENT_CODES = {"-1", "429", "503", "50001", "50013", "50026"}
+
+
+def _is_transient_error(code: str, msg: str) -> bool:
+    m = str(msg).lower()
+    return str(code) in TRANSIENT_CODES or any(k in m for k in ("timed out", "timeout", "temporarily", "busy", "too many", " 502", " 503", " 504"))
+
+
+async def okx_get_order(inst_id: str, cl_ord_id: str) -> dict | None:
+    res = await okx_request("GET", f"/api/v5/trade/order?instId={inst_id}&clOrdId={cl_ord_id}")
+    if res.get("code") == "0" and res.get("data"):
+        return res["data"][0]
+    return None
+
+
+async def place_order_confirmed(
+    inst_id: str,
+    side: str,
+    sz: str | None,
+    cl_prefix: str,
+    tgt_ccy: str | None = None,
+    client_order_id: str | None = None,
+) -> dict:
+    """Odosle JEDNU market objednavku, idempotentne (clOrdId) a pocka na realny stav z burzy.
+
+    - pri timeoute/5xx najprv over, ci objednavka na burze uz nie je (ziadne duplicity v histori)
+    - ak existuje clOrdId z predchadzajuceho pokusu, pouzije sa tato objednavka a nezadava sa nova
+    - vrati skutocnu priemernu cenu, vyplnene mnozstvo a realny poplatok
+    """
+    base_ccy = inst_id.split("-")[0].upper()
+    cl_id = client_order_id or (cl_prefix + uuid.uuid4().hex[:24])
+    order = await okx_get_order(inst_id, cl_id) if client_order_id else None
+
+    if order is None:
+        if not sz:
+            return {"ok": False, "transient": False, "msg": "Prazdne mnozstvo objednavky", "cl_ord_id": cl_id}
+        body = {"instId": inst_id, "tdMode": "cash", "side": side, "ordType": "market", "sz": sz, "clOrdId": cl_id}
+        if tgt_ccy:
+            body["tgtCcy"] = tgt_ccy
+        res = await okx_request("POST", "/api/v5/trade/order", json.dumps(body))
+        if res.get("code") != "0":
+            code, msg = str(res.get("code")), str(res.get("msg"))
+            if not _is_transient_error(code, msg):
+                return {"ok": False, "transient": False, "msg": msg, "cl_ord_id": cl_id}
+            await asyncio.sleep(1.5)
+            order = await okx_get_order(inst_id, cl_id)
+            if order is None:
+                return {"ok": False, "transient": True, "msg": msg, "cl_ord_id": cl_id}
+
+    terminal = {"filled", "canceled", "mmp_canceled"}
+    deadline = time.time() + ORDER_CONFIRM_TIMEOUT_SEC
+    while time.time() < deadline:
+        fresh = await okx_get_order(inst_id, cl_id)
+        if fresh:
+            order = fresh
+        if order and str(order.get("state")) in terminal:
+            break
+        await asyncio.sleep(0.5)
+
+    if order is None:
+        return {"ok": False, "transient": True, "msg": "Objednavku sa nepodarilo overit na burze", "cl_ord_id": cl_id}
+
+    if str(order.get("state")) not in terminal:
+        await okx_request("POST", "/api/v5/trade/cancel-order", json.dumps({"instId": inst_id, "clOrdId": cl_id}))
+        await asyncio.sleep(0.6)
+        order = (await okx_get_order(inst_id, cl_id)) or order
+
+    state = str(order.get("state", ""))
+    filled = safe_float(order.get("accFillSz"), 0.0)
+    avg_px = safe_float(order.get("avgPx"), 0.0)
+    fee = abs(safe_float(order.get("fee"), 0.0))
+    fee_ccy = str(order.get("feeCcy", "")).upper()
+    if filled <= 0:
+        return {"ok": False, "transient": True, "msg": f"Objednavka bez fillu (state={state})", "cl_ord_id": cl_id, "state": state}
+
+    net_sz = filled
+    fee_usdc = 0.0
+    fee_in_base = False
+    if fee_ccy == base_ccy:
+        fee_usdc = fee * avg_px
+        if side == "buy":
+            net_sz = max(0.0, filled - fee)
+            fee_in_base = True
+    elif fee_ccy in {"USDC", "USDT"}:
+        fee_usdc = fee
+
+    return {
+        "ok": True, "transient": False, "msg": "", "cl_ord_id": cl_id, "ord_id": str(order.get("ordId", "")),
+        "state": state, "filled_sz": filled, "net_sz": net_sz, "avg_px": avg_px,
+        "fee_usdc": fee_usdc, "fee_in_base": fee_in_base,
+    }
+
+
+
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
         if okx_symbol in EXCLUDED_SYMBOLS:
             return
         coin_name = okx_symbol.split("-")[0]
-        now_ts = time.time()
         max_allowed = int(SETTINGS.get("max_parallel", 4))
 
         if coin_name in ACTIVE_TRADES or len(ACTIVE_TRADES) >= max_allowed:
@@ -1335,9 +1460,18 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
 
-        free_capital = await fetch_account_capital("USDC")
+        allowed, why = live_trading_allowed()
+        if not allowed:
+            log_block_throttled(okx_symbol, why, cooldown_sec=300.0)
+            return
+
+        # skutocny dostupny USDC (nie cache) a rovnomerne rozdelenie medzi VOLNE sloty
+        free_capital = await fetch_coin_available_balance("USDC")
+        if free_capital is None:
+            free_capital = await fetch_account_capital("USDC", force_refresh=True)
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-        allocated_capital_base = free_capital / max(1, max_allowed)
+        slots_left = max(1, max_allowed - len(ACTIVE_TRADES))
+        allocated_capital_base = free_capital / slots_left
 
         if SETTINGS.get("compounding_enabled", False):
             safe_budget = allocated_capital_base * 0.98
@@ -1345,7 +1479,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             safe_budget = min(allocated_capital_base * 0.98, budget_cap)
 
         if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
+            log_event(f"Nedostatok prostriedkov na ucte: {free_capital:.2f} USDC")
             return
 
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
@@ -1353,38 +1487,43 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Nepodarilo sa ziskat live cenu pre {okx_symbol}")
             return
 
-        current_price = safe_float(ticker_res["data"][0]["last"])
-        if current_price <= 0:
+        t0 = ticker_res["data"][0]
+        bid_px = safe_float(t0.get("bidPx"), 0.0)
+        ask_px = safe_float(t0.get("askPx"), 0.0)
+        ref_price = ask_px if ask_px > 0 else safe_float(t0.get("last"), 0.0)
+        if ref_price <= 0:
             return
+        if bid_px > 0 and ask_px > 0:
+            spread_pct = (ask_px - bid_px) / ask_px * 100.0
+            if spread_pct > MAX_SPREAD_PCT:
+                DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + 120.0
+                log_block_throttled(okx_symbol, f"Spread {spread_pct:.2f}% > limit {MAX_SPREAD_PCT:.2f}% (nelikvidny book)", cooldown_sec=300.0)
+                return
 
-        raw_amount = safe_budget / current_price
+        raw_amount = safe_budget / ref_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
         if not formatted_sz:
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
-        client_order_id = "apexb" + uuid.uuid4().hex[:24]
-        order_body = json.dumps({
-            "instId": okx_symbol,
-            "tdMode": "cash",
-            "side": "buy",
-            "ordType": "market",
-            "sz": formatted_sz,
-            "tgtCcy": "base_ccy",
-            "clOrdId": client_order_id,
-        })
-        order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0":
-            err_msg = order_res.get("msg", "Neznama chyba OKX")
-            rejected_at_ts = time.time()
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+        res = await place_order_confirmed(okx_symbol, "buy", formatted_sz, "apexb", tgt_ccy="base_ccy")
+        if not res.get("ok"):
+            cooldown = 90.0 if res.get("transient") else DEMO_REJECTED_COOLDOWN_SEC
+            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + cooldown
+            log_event(f"Par {okx_symbol} odmietnuty ({res.get('msg')}) - pauza {int(cooldown // 60) or 1} min.")
             return
 
-        coin_amount = float(formatted_sz)
-        actual_spent_usdc = coin_amount * current_price
+        # skutocne udaje z burzy (nie odhad z tickera)
+        current_price = res["avg_px"] if res["avg_px"] > 0 else ref_price
+        filled_gross = res["filled_sz"]
+        coin_amount = res["net_sz"]
+        actual_spent_usdc = filled_gross * current_price
+        real_entry_fee = res["fee_usdc"]
         entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
+        if real_entry_fee > 0:
+            entry_fee_est = round(real_entry_fee, 4)
+            total_fee_est = round(real_entry_fee * 2.0, 4)
         init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
@@ -1420,6 +1559,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
+        _BALANCE_CACHE.clear()
 
         zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
@@ -1438,6 +1578,10 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "market_pair": okx_symbol,
             "invested_usdc": actual_spent_usdc,
             "entry_fee_usdc": entry_fee_est,
+            "entry_fee_real": real_entry_fee,
+            "entry_fee_embedded": bool(res.get("fee_in_base")),
+            "entry_order_id": res.get("ord_id", ""),
+            "entry_cl_ord_id": res.get("cl_ord_id", ""),
             "est_total_fee_usdc": total_fee_est,
             "gross_pnl_pct": 0.0,
             "gross_pnl_usdc": 0.0,
@@ -1457,17 +1601,18 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         elif initial_stop > 0:
             sl_info = f" | SL: {initial_stop:.4f}"
 
+        rezim = "DEMO" if OKX_SIMULATED == "1" else "LIVE"
         log_event(
-            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_info}",
+            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}] [{rezim}]: {okx_symbol} @ {current_price:.4f} USDC | "
+            f"Investicia: {actual_spent_usdc:.2f} USDC{sl_info}",
             persist=True,
         )
         send_telegram_msg(
             "\n".join([
-                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
+                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}] [{rezim}]</b>",
                 f"<b>Par:</b> {okx_symbol}",
                 f"<b>Vstup:</b> {current_price:.4f}",
-                f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
+                f"<b>Investicia:</b> {actual_spent_usdc:.2f} USDC",
             ])
         )
 
@@ -1496,8 +1641,13 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
         if now_ts < safe_float(trade.get("sell_retry_after"), 0.0):
             return
 
+        allowed, why = live_trading_allowed()
+        if not allowed:
+            log_block_throttled(trade["market_pair"], why, cooldown_sec=300.0)
+            return
+
         symbol = trade["market_pair"]
-        sell_ok = False
+        closed = False
         try:
             ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
             curr_p = (
@@ -1509,52 +1659,83 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             lot_sz = trade.get("lot_sz", 0.01)
             min_sz = trade.get("min_sz", 0.01)
             sell_amount = safe_float(trade["amount"], 0.0)
+            pending_id = trade.get("pending_sell_cl_ord_id")
 
-            real_avail = await fetch_coin_available_balance(coin)
-            if real_avail is not None:
-                if real_avail < min_sz:
+            fmt_sz = None
+            if not pending_id:
+                real_avail = await fetch_coin_available_balance(coin)
+                if real_avail is not None:
+                    if real_avail < min_sz:
+                        trade["reconciliation_required"] = True
+                        trade["execution_status"] = "DUST_OR_BALANCE_MISMATCH"
+                        trade["sell_retry_after"] = now_ts + 120.0
+                        log_event(f"Pozicia {symbol} ma na OKX len {real_avail} (minSz {min_sz}); ponechavam ju v evidencii na kontrolu.", persist=True)
+                        save_persistent_data()
+                        return
+                    sell_amount = min(sell_amount, real_avail)
+                fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
+                if not fmt_sz:
                     trade["reconciliation_required"] = True
-                    trade["execution_status"] = "DUST_OR_BALANCE_MISMATCH"
-                    log_event(f"Pozicia {symbol} ma na OKX len {real_avail} (minSz {min_sz}); ponechavam ju v evidencii na kontrolu.", persist=True)
+                    trade["execution_status"] = "SELL_SIZE_BELOW_MIN"
+                    trade["sell_retry_after"] = now_ts + 120.0
+                    log_event(f"Predaj {symbol}: mnozstvo {sell_amount} nespda lot/min pravidla burzy; vyzaduje kontrolu.", persist=True)
                     save_persistent_data()
                     return
-                sell_amount = min(sell_amount, real_avail)
+                # ID objednavky sa ulozi PRED odoslanim: pri vypadku/timeoute sa NEZADA druha predajna objednavka
+                pending_id = "apexs" + uuid.uuid4().hex[:24]
+                trade["pending_sell_cl_ord_id"] = pending_id
+                save_persistent_data()
 
-            fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
-            if not fmt_sz:
-                fmt_sz = f"{sell_amount:.4f}"
-
-            client_order_id = "apexs" + uuid.uuid4().hex[:24]
-            order_body = json.dumps({
-                "instId": symbol,
-                "tdMode": "cash",
-                "side": "sell",
-                "ordType": "market",
-                "sz": fmt_sz,
-                "clOrdId": client_order_id,
-            })
-            sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0":
+            res = await place_order_confirmed(symbol, "sell", fmt_sz, "apexs", client_order_id=pending_id)
+            if not res.get("ok"):
                 fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
                 trade["sell_fail_count"] = fail_cnt
-                trade["sell_retry_after"] = now_ts + 30.0
+                trade["sell_retry_after"] = now_ts + (30.0 if fail_cnt < 10 else 180.0)
+                if not res.get("transient"):
+                    trade.pop("pending_sell_cl_ord_id", None)
                 if fail_cnt >= 10:
                     trade["reconciliation_required"] = True
                     trade["execution_status"] = "SELL_FAILED_NEEDS_RECONCILIATION"
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - pozicia zostava v evidencii; vyzaduje kontrolu OKX.", persist=True)
+                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({res.get('msg')}) - pozicia zostava v evidencii; vyzaduje kontrolu OKX.", persist=True)
                 else:
-                    log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
+                    log_event(f"Predaj {symbol} vratil chybu ({res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
+                save_persistent_data()
                 return
 
-            sell_ok = True
+            exit_px = res["avg_px"] if res["avg_px"] > 0 else curr_p
+            sold = res["filled_sz"]
+            total_amount = safe_float(trade["amount"], 0.0)
+            remaining = total_amount - sold
+            trade["realized_proceeds_usdc"] = safe_float(trade.get("realized_proceeds_usdc"), 0.0) + sold * exit_px
+            trade["realized_fee_usdc"] = safe_float(trade.get("realized_fee_usdc"), 0.0) + res["fee_usdc"]
+            trade.pop("pending_sell_cl_ord_id", None)
+
+            if remaining >= max(min_sz, lot_sz) and sold < total_amount * 0.995:
+                # ciastocne vyplnenie: pozicia ostava, zvysok sa dopredava dalsim cyklom
+                trade["amount"] = remaining
+                trade["sell_retry_after"] = now_ts + 5.0
+                log_event(f"Predaj {symbol} ciastocne vyplneny ({sold} z {total_amount}); zvysok {remaining} ostava v pozicii.", persist=True)
+                save_persistent_data()
+                return
+
+            closed = True
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
-            gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
+
             invested = safe_float(trade.get("invested_usdc"), trade["amount"] * trade["entry_price"])
-            gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
-            exit_val_usdc = max(0.0, invested + gross_pnl_usdc)
-            _, _, total_fee_usdc = calc_simulated_fee_metrics(invested, exit_val_usdc)
-            pnl_usdc = gross_pnl_usdc - total_fee_usdc
+            proceeds = trade["realized_proceeds_usdc"]
+            exit_fee_real = trade["realized_fee_usdc"]
+            entry_fee_real = safe_float(trade.get("entry_fee_real"), 0.0)
+            if exit_fee_real > 0 and entry_fee_real > 0:
+                total_fee_usdc = entry_fee_real + exit_fee_real
+                embedded = bool(trade.get("entry_fee_embedded", False))
+                pnl_usdc = proceeds - invested - exit_fee_real - (0.0 if embedded else entry_fee_real)
+                gross_pnl_usdc = pnl_usdc + total_fee_usdc
+            else:
+                gross_pnl_usdc = proceeds - invested
+                _, _, total_fee_usdc = calc_simulated_fee_metrics(invested, proceeds)
+                pnl_usdc = gross_pnl_usdc - total_fee_usdc
+            gross_pnl_pct = (gross_pnl_usdc / invested * 100.0) if invested > 0 else 0.0
             pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
             result_square = "🟩" if pnl_usdc >= 0 else "🟥"
 
@@ -1573,6 +1754,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             LAST_TRADE_TIME[coin] = time.time()
             AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
             RSI_WAS_BELOW_BUY_LEVEL[coin] = False
+            _BALANCE_CACHE.clear()
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
                 "\n".join([
@@ -1584,7 +1766,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
         except Exception as e:
             log_event(f"Chyba pri zatvarani {symbol}: {e}")
         finally:
-            if sell_ok and coin in ACTIVE_TRADES:
+            if closed and coin in ACTIVE_TRADES:
                 del ACTIVE_TRADES[coin]
                 save_persistent_data()
 
@@ -1792,6 +1974,8 @@ async def lifespan(app: FastAPI):
     await update_top_liquid_symbols()
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
     log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live data / Demo ucet) spusteny | Stav: {STATE_FILE}", persist=True)
+    _ok, _why = live_trading_allowed()
+    log_event(f"REZIM: {'DEMO (simulovany obchod)' if OKX_SIMULATED == '1' else 'LIVE (REALNE PENIAZE)'} | objednavky {'povolene' if _ok else 'ZABLOKOVANE: ' + _why}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
@@ -1808,6 +1992,27 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.middleware("http")
+async def dashboard_basic_auth(request: Request, call_next):
+    """HTTP Basic auth pre cely dashboard aj /api/* (Telegram webhook ma vlastny secret)."""
+    if not DASHBOARD_PASSWORD or request.url.path == "/api/telegram-webhook":
+        return await call_next(request)
+    authorized = False
+    hdr = request.headers.get("authorization", "")
+    if hdr.lower().startswith("basic "):
+        try:
+            user, _, pwd = base64.b64decode(hdr[6:]).decode("utf-8").partition(":")
+            authorized = (
+                hmac.compare_digest(user.encode("utf-8"), DASHBOARD_USER.encode("utf-8"))
+                and hmac.compare_digest(pwd.encode("utf-8"), DASHBOARD_PASSWORD.encode("utf-8"))
+            )
+        except Exception:
+            authorized = False
+    if not authorized:
+        return PlainTextResponse("Unauthorized", status_code=401, headers={"WWW-Authenticate": 'Basic realm="APEX"'})
+    return await call_next(request)
+
+
 # ==============================================================================
 # API ENDPOINTY PRE OVLADANIE Z DASHBOARDU A TELEGRAMU
 # ==============================================================================
@@ -1816,7 +2021,8 @@ app = FastAPI(lifespan=lifespan)
 async def telegram_webhook(request: Request):
     try:
         secret_hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if WEBHOOK_SECRET and secret_hdr != WEBHOOK_SECRET:
+        live_mode = OKX_SIMULATED != "1"
+        if (WEBHOOK_SECRET or live_mode) and (not WEBHOOK_SECRET or secret_hdr != WEBHOOK_SECRET):
             return JSONResponse({"status": "unauthorized"}, status_code=401)
         data = await request.json()
         incoming_chat_id = ""
@@ -1824,7 +2030,7 @@ async def telegram_webhook(request: Request):
             incoming_chat_id = str(data["callback_query"].get("message", {}).get("chat", {}).get("id", "")).strip()
         elif "message" in data:
             incoming_chat_id = str(data["message"].get("chat", {}).get("id", "")).strip()
-        if TELEGRAM_CHAT_ID and incoming_chat_id and incoming_chat_id != TELEGRAM_CHAT_ID:
+        if (TELEGRAM_CHAT_ID or live_mode) and incoming_chat_id != TELEGRAM_CHAT_ID:
             return JSONResponse({"status": "forbidden"}, status_code=403)
         if "callback_query" in data:
             cb_data = data["callback_query"].get("data", "")
