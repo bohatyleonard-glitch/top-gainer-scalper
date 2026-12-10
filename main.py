@@ -1,4 +1,6 @@
-Import Asyncio importná základňa64 from contextlib import asynccontextmanager
+import asyncio
+import base64
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
