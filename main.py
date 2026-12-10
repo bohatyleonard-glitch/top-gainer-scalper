@@ -130,6 +130,13 @@ SETTINGS = {
     "rsi_smooth_enabled": False,
     "rsi_smooth_type": "EMA",
     "rsi_smooth_len": 3,
+    "trend_ma_enabled": False,
+    "trend_ma_type": "HMA",
+    "trend_ma_len": 65,
+    "trend_ma_src": "close",
+    "trend_ma_slope_bars": 1,
+    "trend_ma_require_price_pos": True,
+    "trend_ma_use_neutral": False,
     "operator_notes": "",
     "sl_enabled": True,
     "sl_pct": 1.2,
@@ -265,6 +272,15 @@ def load_persistent_data():
             if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+            SETTINGS["trend_ma_enabled"] = bool(SETTINGS.get("trend_ma_enabled", False))
+            if str(SETTINGS.get("trend_ma_type", "HMA")).upper() not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
+                SETTINGS["trend_ma_type"] = "HMA"
+            SETTINGS["trend_ma_len"] = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
+            if str(SETTINGS.get("trend_ma_src", "close")).lower() not in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
+                SETTINGS["trend_ma_src"] = "close"
+            SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
+            SETTINGS["trend_ma_require_price_pos"] = bool(SETTINGS.get("trend_ma_require_price_pos", True))
+            SETTINGS["trend_ma_use_neutral"] = bool(SETTINGS.get("trend_ma_use_neutral", False))
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
             SETTINGS["rsi_buy1_enabled"] = bool(SETTINGS.get("rsi_buy1_enabled", True))
             SETTINGS["rsi_buy2_enabled"] = bool(SETTINGS.get("rsi_buy2_enabled", True))
@@ -753,7 +769,7 @@ async def update_top_liquid_symbols():
 
 
 # ==============================================================================
-# HEIKIN-ASHI KONVERZIA & VYPOCET RSI (PRESNE WILDER / RMA AKO TV ta.rsi)
+# HEIKIN-ASHI KONVERZIA & VYPOCET RSI + TREND MA PRO INDIKATOR
 # ==============================================================================
 
 def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
@@ -766,6 +782,7 @@ def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
         h = safe_float(c[2], 0.0)
         l = safe_float(c[3], 0.0)
         cl = safe_float(c[4], 0.0)
+        vol = safe_float(c[5], 0.0) if len(c) > 5 else 0.0
 
         ha_close = (o + h + l + cl) / 4.0
         if prev_ha_open is None or prev_ha_close is None:
@@ -782,6 +799,7 @@ def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
             "high": ha_high,
             "low": ha_low,
             "close": ha_close,
+            "volume": vol,
         })
         prev_ha_open = ha_open
         prev_ha_close = ha_close
@@ -791,6 +809,263 @@ def compute_heikin_ashi_candles_data(candles: list) -> list[dict]:
 
 def compute_heikin_ashi_closes(candles: list) -> list[float]:
     return [item["close"] for item in compute_heikin_ashi_candles_data(candles)]
+
+
+def _extract_ohlcv_series(candles: list, use_ha: bool = False) -> tuple[list[float], list[float], list[float], list[float], list[float]]:
+    if use_ha:
+        rows = compute_heikin_ashi_candles_data(candles)
+        opens = [r["open"] for r in rows]
+        highs = [r["high"] for r in rows]
+        lows = [r["low"] for r in rows]
+        closes = [r["close"] for r in rows]
+        vols = [safe_float(r.get("volume"), 0.0) for r in rows]
+        return opens, highs, lows, closes, vols
+
+    opens = [safe_float(c[1], 0.0) for c in candles]
+    highs = [safe_float(c[2], 0.0) for c in candles]
+    lows = [safe_float(c[3], 0.0) for c in candles]
+    closes = [safe_float(c[4], 0.0) for c in candles]
+    vols = [safe_float(c[5], 0.0) if len(c) > 5 else 0.0 for c in candles]
+    return opens, highs, lows, closes, vols
+
+
+def _select_price_source(
+    opens: list[float],
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    src_mode: str = "close",
+) -> list[float]:
+    mode = str(src_mode or "close").lower().strip()
+    if mode == "open":
+        return list(opens)
+    if mode == "high":
+        return list(highs)
+    if mode == "low":
+        return list(lows)
+    if mode == "hl2":
+        return [(h + l) / 2.0 for h, l in zip(highs, lows)]
+    if mode == "hlc3":
+        return [(h + l + c) / 3.0 for h, l, c in zip(highs, lows, closes)]
+    if mode == "ohlc4":
+        return [(o + h + l + c) / 4.0 for o, h, l, c in zip(opens, highs, lows, closes)]
+    return list(closes)
+
+
+def _ma_sma(series: list[float | None], length: int) -> list[float | None]:
+    n = len(series)
+    length = max(1, int(length))
+    out: list[float | None] = [None] * n
+    if n < length:
+        return out
+    for i in range(length - 1, n):
+        window = series[i - length + 1 : i + 1]
+        if any(v is None for v in window):
+            continue
+        out[i] = sum(float(v) for v in window) / length
+    return out
+
+
+def _ma_ema(series: list[float | None], length: int) -> list[float | None]:
+    n = len(series)
+    length = max(1, int(length))
+    out: list[float | None] = [None] * n
+    valid = [(i, float(v)) for i, v in enumerate(series) if v is not None]
+    if len(valid) < length:
+        return out
+    alpha = 2.0 / (length + 1.0)
+    init_idx, _ = valid[length - 1]
+    acc = sum(val for _, val in valid[:length]) / length
+    out[init_idx] = acc
+    for idx, val in valid[length:]:
+        acc = alpha * val + (1.0 - alpha) * acc
+        out[idx] = acc
+    return out
+
+
+def _ma_rma(series: list[float | None], length: int) -> list[float | None]:
+    n = len(series)
+    length = max(1, int(length))
+    out: list[float | None] = [None] * n
+    valid = [(i, float(v)) for i, v in enumerate(series) if v is not None]
+    if len(valid) < length:
+        return out
+    alpha = 1.0 / length
+    init_idx, _ = valid[length - 1]
+    acc = sum(val for _, val in valid[:length]) / length
+    out[init_idx] = acc
+    for idx, val in valid[length:]:
+        acc = alpha * val + (1.0 - alpha) * acc
+        out[idx] = acc
+    return out
+
+
+def _ma_wma(series: list[float | None], length: int) -> list[float | None]:
+    n = len(series)
+    length = max(1, int(length))
+    out: list[float | None] = [None] * n
+    if n < length:
+        return out
+    denom = length * (length + 1) / 2.0
+    for i in range(length - 1, n):
+        window = series[i - length + 1 : i + 1]
+        if any(v is None for v in window):
+            continue
+        weighted_sum = sum((idx + 1) * float(val) for idx, val in enumerate(window))
+        out[i] = weighted_sum / denom
+    return out
+
+
+def _ma_hma(series: list[float | None], length: int) -> list[float | None]:
+    length = max(2, int(length))
+    half_len = max(1, math.floor(length / 2))
+    sqrt_len = max(1, round(math.sqrt(length)))
+    wma_half = _ma_wma(series, half_len)
+    wma_full = _ma_wma(series, length)
+    diff_series: list[float | None] = [
+        (2.0 * h - f) if (h is not None and f is not None) else None
+        for h, f in zip(wma_half, wma_full)
+    ]
+    return _ma_wma(diff_series, sqrt_len)
+
+
+def _ma_tma(series: list[float | None], length: int) -> list[float | None]:
+    length = max(1, int(length))
+    len1 = max(1, math.ceil(length / 2))
+    len2 = max(1, math.floor(length / 2) + 1)
+    return _ma_sma(_ma_sma(series, len1), len2)
+
+
+def _ma_dema(series: list[float | None], length: int) -> list[float | None]:
+    e1 = _ma_ema(series, length)
+    e2 = _ma_ema(e1, length)
+    return [
+        (2.0 * a - b) if (a is not None and b is not None) else None
+        for a, b in zip(e1, e2)
+    ]
+
+
+def _ma_tema(series: list[float | None], length: int) -> list[float | None]:
+    e1 = _ma_ema(series, length)
+    e2 = _ma_ema(e1, length)
+    e3 = _ma_ema(e2, length)
+    return [
+        (3.0 * (a - b) + c) if (a is not None and b is not None and c is not None) else None
+        for a, b, c in zip(e1, e2, e3)
+    ]
+
+
+def _ma_vwma(series: list[float | None], volumes: list[float], length: int) -> list[float | None]:
+    n = len(series)
+    length = max(1, int(length))
+    out: list[float | None] = [None] * n
+    if n < length or len(volumes) < n:
+        return out
+    for i in range(length - 1, n):
+        window_s = series[i - length + 1 : i + 1]
+        window_v = volumes[i - length + 1 : i + 1]
+        if any(v is None for v in window_s):
+            continue
+        vol_sum = sum(max(0.0, float(v)) for v in window_v)
+        if vol_sum <= 0:
+            out[i] = sum(float(v) for v in window_s) / length
+        else:
+            pv_sum = sum(float(s_val) * max(0.0, float(v_val)) for s_val, v_val in zip(window_s, window_v))
+            out[i] = pv_sum / vol_sum
+    return out
+
+
+def compute_trend_ma_pro_series(
+    candles: list,
+    ma_type: str = "HMA",
+    ma_len: int = 65,
+    ma_src: str = "close",
+    slope_bars: int = 1,
+    require_price_pos: bool = True,
+    use_neutral_zone: bool = False,
+    use_ha: bool = False,
+) -> dict:
+    """Presny prepis Pine Script indikatora 'Trend MA Pro (Bullish / Bearish)'."""
+    opens, highs, lows, closes, vols = _extract_ohlcv_series(candles, use_ha=use_ha)
+    n = len(closes)
+    if n == 0:
+        return {
+            "ready": False,
+            "ma_val": None,
+            "trend_state": 0,
+            "prev_trend_state": 0,
+            "bull_flip": False,
+            "bear_flip": False,
+            "color_label": "NEUTRAL",
+        }
+
+    src_vals: list[float | None] = list(_select_price_source(opens, highs, lows, closes, src_mode=ma_src))
+    m_type = str(ma_type or "HMA").upper().strip()
+    m_len = max(2, min(500, int(ma_len)))
+    s_bars = max(1, min(10, int(slope_bars)))
+
+    if m_type == "SMA":
+        ma_series = _ma_sma(src_vals, m_len)
+    elif m_type == "EMA":
+        ma_series = _ma_ema(src_vals, m_len)
+    elif m_type == "HMA":
+        ma_series = _ma_hma(src_vals, m_len)
+    elif m_type == "WMA":
+        ma_series = _ma_wma(src_vals, m_len)
+    elif m_type == "TMA":
+        ma_series = _ma_tma(src_vals, m_len)
+    elif m_type == "RMA":
+        ma_series = _ma_rma(src_vals, m_len)
+    elif m_type == "DEMA":
+        ma_series = _ma_dema(src_vals, m_len)
+    elif m_type == "TEMA":
+        ma_series = _ma_tema(src_vals, m_len)
+    elif m_type == "VWMA":
+        ma_series = _ma_vwma(src_vals, vols, m_len)
+    else:
+        ma_series = _ma_ema(src_vals, m_len)
+
+    trend_states: list[int] = [0] * n
+    curr_state = 0
+    for i in range(n):
+        ma_now = ma_series[i]
+        ma_prev = ma_series[i - s_bars] if i >= s_bars else None
+        if ma_now is not None and ma_prev is not None:
+            is_rising = ma_now > ma_prev
+            is_falling = ma_now < ma_prev
+            c_price = closes[i]
+            is_bull = is_rising and (not require_price_pos or c_price >= ma_now)
+            is_bear = is_falling and (not require_price_pos or c_price <= ma_now)
+            if is_bull:
+                curr_state = 1
+            elif is_bear:
+                curr_state = -1
+            elif use_neutral_zone:
+                curr_state = 0
+        trend_states[i] = curr_state
+
+    last_ma = ma_series[-1]
+    last_state = trend_states[-1]
+    prev_state = trend_states[-2] if n >= 2 else 0
+    bull_flip = (last_state == 1) and (prev_state != 1)
+    bear_flip = (last_state == -1) and (prev_state != -1)
+
+    if last_state == 1:
+        color_lbl = "ZELENA"
+    elif last_state == -1:
+        color_lbl = "CERVENA"
+    else:
+        color_lbl = "NEUTRAL"
+
+    return {
+        "ready": last_ma is not None and last_state != 0,
+        "ma_val": last_ma,
+        "trend_state": last_state,
+        "prev_trend_state": prev_state,
+        "bull_flip": bull_flip,
+        "bear_flip": bear_flip,
+        "color_label": color_lbl,
+    }
 
 
 def compute_candle_wick_sl_sync(
@@ -960,7 +1235,7 @@ def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_
 
 
 # ==============================================================================
-# STRATEGIA (PINE SCRIPT RSI LONG ONLY + 3 BUY ZONY + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
+# STRATEGIA (PINE SCRIPT RSI LONG ONLY + TREND MA PRO FILTER / STANDALONE + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
 
 def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_active: bool = False) -> dict:
@@ -977,8 +1252,16 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
     candle_mode_tag = "HA" if use_ha else "NORM"
 
+    trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
+    trend_ma_type = str(SETTINGS.get("trend_ma_type", "HMA")).upper().strip()
+    trend_ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
+    trend_ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
+    trend_ma_slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
+    trend_ma_req_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
+    trend_ma_use_neutral = bool(SETTINGS.get("trend_ma_use_neutral", False))
+
     try:
-        min_needed = max(35, rsi_len + 20)
+        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + 15) if trend_ma_enabled else 35)
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf_norm}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -997,7 +1280,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         if only_conf:
             eval_candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
-            if len(eval_candles) < rsi_len + 3:
+            if len(eval_candles) < max(rsi_len + 3, 10):
                 eval_candles = candles[:-1]
         else:
             eval_candles = candles
@@ -1008,6 +1291,24 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         rsi_curr = rsi_series[-1] if len(rsi_series) >= 1 else None
         rsi_prev = rsi_series[-2] if len(rsi_series) >= 2 else None
         signal_candle_ts = str(eval_candles[-1][0]) if eval_candles else ""
+
+        trend_info = None
+        trend_tag = ""
+        if trend_ma_enabled:
+            trend_info = compute_trend_ma_pro_series(
+                eval_candles,
+                ma_type=trend_ma_type,
+                ma_len=trend_ma_len,
+                ma_src=trend_ma_src,
+                slope_bars=trend_ma_slope_bars,
+                require_price_pos=trend_ma_req_pos,
+                use_neutral_zone=trend_ma_use_neutral,
+                use_ha=use_ha,
+            )
+            t_col = trend_info.get("color_label", "NEUTRAL")
+            t_val = trend_info.get("ma_val")
+            t_val_s = f" ({t_val:.4f})" if isinstance(t_val, (int, float)) else ""
+            trend_tag = f" | {trend_ma_type}({trend_ma_len}): {t_col}{t_val_s}"
 
         buy_signal = False
         matched_buy_zone = ""
@@ -1022,8 +1323,55 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         filter_15m_info = ""
         zones_summary = "/".join(f"{lvl:.0f}" for _, lvl in active_buy_zones) if active_buy_zones else "OFF"
-        if rsi_curr is None or rsi_prev is None:
-            signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
+        conf_tag = "ZAVRETA" if only_conf else "LIVE"
+        smooth_tag = ""
+        if bool(SETTINGS.get("rsi_smooth_enabled", False)):
+            st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
+            sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+            smooth_tag = f" [{st_lbl}({sl_lbl})]"
+
+        # ======================================================================
+        # REZIM 1: RSI VYPNUTE + ZAPNUTY IBA TREND MA INDIKATOR (STANDALONE)
+        # ======================================================================
+        if not rsi_enabled and trend_ma_enabled and trend_info is not None:
+            t_state = int(trend_info.get("trend_state", 0))
+            bull_flip = bool(trend_info.get("bull_flip", False))
+            bear_flip = bool(trend_info.get("bear_flip", False))
+
+            # Ochrana cyklu: ak bol token predany (napr. cez TTP/SL), novy nakup je mozny az po prechode cez cervenu ciaru
+            if t_state == -1:
+                RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
+
+            if bull_flip:
+                if coin_key in ACTIVE_TRADES:
+                    block_reason = "Token uz je nakupeny"
+                elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
+                    block_reason = f"Cakam na novy {trend_ma_type}({trend_ma_len}) ZELENY signal po predaji"
+                elif AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False) and not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
+                    block_reason = f"Po predaji cakam na prechod {trend_ma_type}({trend_ma_len}) cez CERVENU a novu ZELENU"
+                elif sec_since_last_trade < cooldown_sec:
+                    rem = max(0, int(cooldown_sec - sec_since_last_trade))
+                    block_reason = f"Pauza po obchode ({rem}s)"
+                else:
+                    AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
+                    RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
+                    buy_signal = True
+                    matched_buy_zone = f"{trend_ma_type}({trend_ma_len}) ZELENA"
+
+            if bear_flip:
+                if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
+                    sell_signal = True
+                    sell_reason = f"{trend_ma_type}({trend_ma_len}) SELL [{candle_mode_tag}] (zmena na CERVENU)"
+
+            signal_note = f"[{candle_mode_tag}] {trend_ma_type}({trend_ma_len}): {trend_info.get('color_label', 'NEUTRAL')} [{conf_tag}]"
+            if isinstance(trend_info.get("ma_val"), (int, float)):
+                signal_note = f"[{candle_mode_tag}] {trend_ma_type}({trend_ma_len}): {trend_info['ma_val']:.4f} ({trend_info.get('color_label', 'NEUTRAL')}) [{conf_tag}]"
+
+        # ======================================================================
+        # REZIM 2 & 3: ZAPNUTE RSI (SAMOSTATNE ALEBO S TREND MA ZELENYM FILTROM)
+        # ======================================================================
+        elif rsi_curr is None or rsi_prev is None:
+            signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]{trend_tag}"
         else:
             crossed_zones = [
                 (z_name, z_lvl)
@@ -1041,11 +1389,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
 
             if not rsi_enabled:
-                block_reason = "RSI indikator vypnuty"
+                block_reason = "RSI a Trend MA su vypnute"
             elif not active_buy_zones:
                 block_reason = "Vsetky 3 BUY hladiny su vypnute"
             elif crossover_buy:
-                if coin_key in ACTIVE_TRADES:
+                if trend_ma_enabled and trend_info is not None and int(trend_info.get("trend_state", 0)) != 1:
+                    t_col = trend_info.get("color_label", "CERVENA")
+                    block_reason = f"{trend_ma_type}({trend_ma_len}) je {t_col} (nakup len na ZELENEJ)"
+                elif coin_key in ACTIVE_TRADES:
                     block_reason = "Token uz je nakupeny"
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Cakam na novy RSI BUY signal po predaji"
@@ -1080,13 +1431,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     sell_signal = True
                     sell_reason = f"RSI SELL [{candle_mode_tag}] (pretnutie {sell_level:.1f} zhora nadol)"
 
-            conf_tag = "ZAVRETA" if only_conf else "LIVE"
-            smooth_tag = ""
-            if bool(SETTINGS.get("rsi_smooth_enabled", False)):
-                st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
-                sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
-                smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}{trend_tag}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -1095,7 +1440,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             ttp_on = bool(t_obj.get("ttp_active", False))
             stop_p = safe_float(t_obj.get("active_stop_price"), 0.0)
             if sell_signal:
-                exec_sig = f"RSI SELL [{candle_mode_tag}]"
+                exec_sig = sell_reason.split("[")[0].strip() + f" [{candle_mode_tag}]" if not rsi_enabled else f"RSI SELL [{candle_mode_tag}]"
                 status_color = "red"
                 sig_code = "SELL"
             elif ttp_on:
@@ -1107,8 +1452,11 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 status_color = "orange"
                 sig_code = "HOLD"
         elif buy_signal and not exit_only_for_active:
-            zone_tag = f"{matched_buy_zone}@{matched_buy_level:.0f}" if matched_buy_zone else "BUY"
-            exec_sig = f"RSI {zone_tag} [{candle_mode_tag}]"
+            if not rsi_enabled and trend_ma_enabled:
+                exec_sig = f"{trend_ma_type}({trend_ma_len}) BUY [{candle_mode_tag}]"
+            else:
+                zone_tag = f"{matched_buy_zone}@{matched_buy_level:.0f}" if matched_buy_zone else "BUY"
+                exec_sig = f"RSI {zone_tag} [{candle_mode_tag}]"
             status_color = "green"
             sig_code = "BUY"
         elif block_reason:
@@ -1130,9 +1478,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             "signal": sig_code,
         }
 
+        if not rsi_enabled and trend_ma_enabled:
+            buy_zone_label = matched_buy_zone
+        else:
+            buy_zone_label = f"{matched_buy_zone} ({matched_buy_level:.0f})" if matched_buy_zone else ""
+
         return {
             "buy": False if exit_only_for_active else buy_signal,
-            "buy_zone": f"{matched_buy_zone} ({matched_buy_level:.0f})" if matched_buy_zone else "",
+            "buy_zone": buy_zone_label,
             "sell": sell_signal,
             "sell_reason": sell_reason,
             "block_reason": block_reason,
@@ -1414,7 +1767,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
 
 
 # ==============================================================================
-# SLUCKY NA POZADIE (MONITOR SL + 1% LOCK + TTP + RSI SELL & AUTONOMNY SKENER)
+# SLUCKY NA POZADIE (MONITOR SL + 1% LOCK + TTP + RSI / TREND MA SELL & AUTONOMNY SKENER)
 # ==============================================================================
 
 async def positions_exit_monitor_loop():
@@ -1424,7 +1777,8 @@ async def positions_exit_monitor_loop():
         if not ACTIVE_TRADES:
             if IS_BOT_ACTIVE:
                 mode_lbl = "HA" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORM"
-                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME}/{mode_lbl} · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na RSI BUY signal..."
+                sig_lbl = "RSI" if SETTINGS.get("rsi_enabled", True) else (f"{SETTINGS.get('trend_ma_type', 'HMA')}({SETTINGS.get('trend_ma_len', 65)})" if SETTINGS.get("trend_ma_enabled", False) else "BUY")
+                CURRENT_STAGE = f"STAV: Bot aktivny ({CURRENT_TIMEFRAME}/{mode_lbl} · Max {SETTINGS.get('max_parallel', 4)}x). Cakam na {sig_lbl} signal..."
             else:
                 CURRENT_STAGE = "STAV: Bot pozastaveny."
             await asyncio.sleep(3)
@@ -1441,7 +1795,10 @@ async def positions_exit_monitor_loop():
             ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
             ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
+            rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
             rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
+            trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
+            check_indicator_sell = (rsi_enabled and rsi_sell_exit_enabled) or (not rsi_enabled and trend_ma_enabled)
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -1539,10 +1896,10 @@ async def positions_exit_monitor_loop():
                         await close_trade_position(coin, rsn)
                         continue
 
-                if rsi_sell_exit_enabled:
+                if check_indicator_sell:
                     sig = await evaluate_strategy(symbol, bar_tf=tf_str, exit_only_for_active=True)
                     if sig.get("sell", False):
-                        sell_rsn = sig.get("sell_reason") or "RSI SELL signal"
+                        sell_rsn = sig.get("sell_reason") or "Indikator SELL signal"
                         log_event(f"SIGNAL PREDAJA [{symbol}]: {sell_rsn} -> odosielam predaj.")
                         await close_trade_position(coin, sell_rsn, sell_candle_ts=sig.get("signal_candle_ts", ""))
                         continue
@@ -1744,6 +2101,19 @@ async def update_engine_settings(request: Request):
         if req_smooth_type in {"EMA", "RMA", "SMA"}:
             SETTINGS["rsi_smooth_type"] = req_smooth_type
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
+
+        SETTINGS["trend_ma_enabled"] = bool(p.get("trend_ma_enabled", SETTINGS.get("trend_ma_enabled", False)))
+        req_tma_type = str(p.get("trend_ma_type", SETTINGS.get("trend_ma_type", "HMA"))).upper().strip()
+        if req_tma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
+            SETTINGS["trend_ma_type"] = req_tma_type
+        SETTINGS["trend_ma_len"] = max(2, min(500, int(p.get("trend_ma_len", SETTINGS.get("trend_ma_len", 65)))))
+        req_tma_src = str(p.get("trend_ma_src", SETTINGS.get("trend_ma_src", "close"))).lower().strip()
+        if req_tma_src in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
+            SETTINGS["trend_ma_src"] = req_tma_src
+        SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(p.get("trend_ma_slope_bars", SETTINGS.get("trend_ma_slope_bars", 1)))))
+        SETTINGS["trend_ma_require_price_pos"] = bool(p.get("trend_ma_require_price_pos", SETTINGS.get("trend_ma_require_price_pos", True)))
+        SETTINGS["trend_ma_use_neutral"] = bool(p.get("trend_ma_use_neutral", SETTINGS.get("trend_ma_use_neutral", False)))
+
         if "operator_notes" in p:
             SETTINGS["operator_notes"] = str(p.get("operator_notes") or "")[:4000]
 
@@ -1763,10 +2133,11 @@ async def update_engine_settings(request: Request):
         b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
         b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
         csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
+        tma_lbl = f"{SETTINGS['trend_ma_type']}({SETTINGS['trend_ma_len']}) ({'ON' if SETTINGS['trend_ma_enabled'] else 'OFF'})"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
-            f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI ({'ON' if SETTINGS['rsi_enabled'] else 'OFF'}) ({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | Trend MA: {tma_lbl} | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
         )
@@ -1816,6 +2187,7 @@ async def download_logs_24h():
     b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 30.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
     b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 40.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
     b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 50.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
+    tma_lbl = f"{SETTINGS.get('trend_ma_type', 'HMA')}({SETTINGS.get('trend_ma_len', 65)}) ({'ON' if SETTINGS.get('trend_ma_enabled', False) else 'OFF'})"
 
     header_lines = [
         "======================================================================",
@@ -1823,7 +2195,7 @@ async def download_logs_24h():
         f"Vygenerovane: {now_dt.strftime('%Y-%m-%d %H:%M:%S')} (Europe/Bratislava)",
         f"Stav motora: {'ACTIVE' if IS_BOT_ACTIVE else 'PAUSED'} | TF: {CURRENT_TIMEFRAME} | Sviecky: {mode_lbl} | Zostatok: {_BALANCE_CACHE.get('USDC', (0, 0.0, ACTIVE_BALANCE_CCY))[1]:.2f} {ACTIVE_BALANCE_CCY}",
         f"Statistiky: Obchodov={stats['total_trades']} ({stats['wins']}W/{stats['losses']}L) | WinRate={stats['win_rate']}% | Net PnL={stats['total_pnl']:+.2f} $",
-        f"Nastavenia: Sviecky={mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+        f"Nastavenia: Sviecky={mode_lbl} | RSI ({'ON' if SETTINGS.get('rsi_enabled', True) else 'OFF'}) ({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} (SellExit={'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | TrendMA={tma_lbl} | SL={SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL={SETTINGS.get('candle_sl_lookback', 2)}sv ({'ON' if SETTINGS.get('candle_sl_enabled', False) else 'OFF'}) | TTP Lock={SETTINGS['ttp_lock_pct']}% / Trail={SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
         f"Pocet zaznamov za 24h: {len(source_entries)}",
         "======================================================================",
         "",
@@ -2634,6 +3006,58 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
+                    <div class="settings-cat">01B / TREND MA INDIKATOR</div>
+                    <div class="fields">
+                        <label class="field">
+                            <input type="checkbox" id="s-trend-ma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
+                            <b>Trend MA Aktivny</b>
+                        </label>
+                        <label class="field">
+                            Typ čiary:
+                            <select id="s-trend-ma-type" class="select-ctl">
+                                <option value="SMA" {% if SETTINGS.trend_ma_type == 'SMA' %}selected{% endif %}>SMA</option>
+                                <option value="EMA" {% if SETTINGS.trend_ma_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                <option value="HMA" {% if SETTINGS.trend_ma_type == 'HMA' %}selected{% endif %}>HMA</option>
+                                <option value="WMA" {% if SETTINGS.trend_ma_type == 'WMA' %}selected{% endif %}>WMA</option>
+                                <option value="TMA" {% if SETTINGS.trend_ma_type == 'TMA' %}selected{% endif %}>TMA</option>
+                                <option value="RMA" {% if SETTINGS.trend_ma_type == 'RMA' %}selected{% endif %}>RMA</option>
+                                <option value="DEMA" {% if SETTINGS.trend_ma_type == 'DEMA' %}selected{% endif %}>DEMA</option>
+                                <option value="TEMA" {% if SETTINGS.trend_ma_type == 'TEMA' %}selected{% endif %}>TEMA</option>
+                                <option value="VWMA" {% if SETTINGS.trend_ma_type == 'VWMA' %}selected{% endif %}>VWMA</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            Dĺžka čiary:
+                            <input type="number" id="s-trend-ma-len" class="input-num" min="2" max="500" value="{{ SETTINGS.trend_ma_len }}">
+                        </label>
+                        <label class="field">
+                            Zdroj ceny:
+                            <select id="s-trend-ma-src" class="select-ctl">
+                                <option value="close" {% if SETTINGS.trend_ma_src == 'close' %}selected{% endif %}>close</option>
+                                <option value="open" {% if SETTINGS.trend_ma_src == 'open' %}selected{% endif %}>open</option>
+                                <option value="high" {% if SETTINGS.trend_ma_src == 'high' %}selected{% endif %}>high</option>
+                                <option value="low" {% if SETTINGS.trend_ma_src == 'low' %}selected{% endif %}>low</option>
+                                <option value="hl2" {% if SETTINGS.trend_ma_src == 'hl2' %}selected{% endif %}>hl2</option>
+                                <option value="hlc3" {% if SETTINGS.trend_ma_src == 'hlc3' %}selected{% endif %}>hlc3</option>
+                                <option value="ohlc4" {% if SETTINGS.trend_ma_src == 'ohlc4' %}selected{% endif %}>ohlc4</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            Sklon (N sviečok):
+                            <input type="number" id="s-trend-ma-slope" class="input-num" min="1" max="10" value="{{ SETTINGS.trend_ma_slope_bars }}">
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-trend-ma-req-pos" {% if SETTINGS.trend_ma_require_price_pos %}checked{% endif %}>
+                            Cena nad/pod čiarou
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-trend-ma-neutral" {% if SETTINGS.trend_ma_use_neutral %}checked{% endif %}>
+                            Neutrálna zóna
+                        </label>
+                    </div>
+                </div>
+
+                <div class="settings-row">
                     <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
                     <div class="fields">
                         <label class="field">
@@ -2955,6 +3379,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_smooth_enabled: document.getElementById("s-rsi-smooth-enabled").checked,
                 rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
                 rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
+                trend_ma_enabled: document.getElementById("s-trend-ma-enabled").checked,
+                trend_ma_type: document.getElementById("s-trend-ma-type").value,
+                trend_ma_len: parseInt(document.getElementById("s-trend-ma-len").value, 10),
+                trend_ma_src: document.getElementById("s-trend-ma-src").value,
+                trend_ma_slope_bars: parseInt(document.getElementById("s-trend-ma-slope").value, 10),
+                trend_ma_require_price_pos: document.getElementById("s-trend-ma-req-pos").checked,
+                trend_ma_use_neutral: document.getElementById("s-trend-ma-neutral").checked,
                 operator_notes: document.getElementById("s-operator-notes").value,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
