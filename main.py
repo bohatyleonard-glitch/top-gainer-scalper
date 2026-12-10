@@ -570,8 +570,6 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     if first_res.get("code") == "0":
         return first_res
 
-    # POST order requests are never replayed on another host: a timeout can mean
-    # the exchange accepted the first order but its response was lost.
     if method.upper() != "GET":
         return first_res
 
@@ -917,7 +915,6 @@ def _is_zone_hma_filter_enabled(zone_name: str) -> bool:
 
 
 def is_buy_zone_hma_bullish(closes: list[float], zone_name: str) -> tuple[bool, str]:
-    """Overi, ci trendova ciara (predvolene HMA 65) je zelena (bullish) pre danu BUY zonu."""
     if not _is_zone_hma_filter_enabled(zone_name):
         return True, ""
 
@@ -955,7 +952,6 @@ def compute_candle_wick_sl_sync(
     use_ha: bool = False,
     only_conf: bool = True,
 ) -> float | None:
-    """Vypocita uroven SL zo spodneho knotu (low) poslednych N sviecok podla aktivneho rezimu (HA/NORM)."""
     n_back = max(1, min(3, int(lookback)))
     if entry_price <= 0:
         return None
@@ -1326,7 +1322,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if okx_symbol in EXCLUDED_SYMBOLS:
             return
         coin_name = okx_symbol.split("-")[0]
-        now_ts = time.time()
         max_allowed = int(SETTINGS.get("max_parallel", 4))
 
         if coin_name in ACTIVE_TRADES or len(ACTIVE_TRADES) >= max_allowed:
@@ -2124,125 +2119,269 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <title>ALGO_TRADING // APEX ENGINE</title>
+    <title>APEX // RSI LONG ENGINE</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
             color-scheme: dark;
-            --bg-canvas: #0B0D10;
-            --bg-surface: #13171D;
-            --bg-subtle: #1B222B;
-            --border-line: #252D37;
-            --border-strong: #3B4654;
+            --bg-canvas: #090B0E;
+            --bg-sidebar: #0D1015;
+            --bg-surface: #11151C;
+            --bg-subtle: #171C26;
+            --border-line: #1F2633;
+            --border-strong: #2F3A4D;
 
-            --text-main: #E8EDF3;
-            --text-muted: #A0AAB7;
-            --text-faint: #6F7B89;
+            --text-main: #F1F5F9;
+            --text-muted: #94A3B8;
+            --text-faint: #64748B;
 
-            --accent-orange: #E7A64B;
-            --accent-orange-bg: rgba(231, 166, 75, 0.12);
-            --accent-green: #35D07F;
-            --accent-green-bright: #35D07F;
-            --accent-green-bg: rgba(53, 208, 127, 0.13);
-            --accent-red: #F06B72;
-            --accent-red-bg: rgba(240, 107, 114, 0.13);
+            --accent-amber: #F59E0B;
+            --accent-amber-soft: rgba(245, 158, 11, 0.12);
+            --accent-green: #10B981;
+            --accent-green-soft: rgba(16, 185, 129, 0.12);
+            --accent-red: #EF4444;
+            --accent-red-soft: rgba(239, 68, 68, 0.12);
 
-            --font-sans: "Inter", -apple-system, sans-serif;
+            --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
+            --radius-sm: 6px;
+            --radius-md: 10px;
+            --radius-lg: 12px;
         }
 
-        [data-theme="dark"] { color-scheme: dark; }
         [data-theme="light"] {
             color-scheme: light;
-            --bg-canvas: #F4F6F8;
+            --bg-canvas: #F8FAFC;
+            --bg-sidebar: #FFFFFF;
             --bg-surface: #FFFFFF;
-            --bg-subtle: #EEF1F4;
-            --border-line: #DCE2E8;
-            --border-strong: #AEB9C5;
-            --text-main: #17202B;
-            --text-muted: #596675;
-            --text-faint: #84909D;
-            --accent-orange: #B96A16;
-            --accent-orange-bg: rgba(185, 106, 22, 0.10);
-            --accent-green: #138A52;
-            --accent-green-bright: #20A765;
-            --accent-green-bg: rgba(32, 167, 101, 0.12);
-            --accent-red: #C83E49;
-            --accent-red-bg: rgba(200, 62, 73, 0.10);
+            --bg-subtle: #F1F5F9;
+            --border-line: #E2E8F0;
+            --border-strong: #CBD5E1;
+
+            --text-main: #0F172A;
+            --text-muted: #475569;
+            --text-faint: #94A3B8;
+
+            --accent-amber: #D97706;
+            --accent-amber-soft: rgba(217, 119, 6, 0.10);
+            --accent-green: #059669;
+            --accent-green-soft: rgba(5, 150, 105, 0.10);
+            --accent-red: #DC2626;
+            --accent-red-soft: rgba(220, 38, 38, 0.10);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
+        html { scroll-behavior: smooth; }
 
         body {
             background-color: var(--bg-canvas);
             color: var(--text-main);
             font-family: var(--font-sans);
-            line-height: 1.45;
-            padding: 20px 18px 56px;
-            transition: background-color 0.18s ease, color 0.18s ease;
+            font-size: 13px;
+            line-height: 1.5;
+            min-height: 100vh;
             -webkit-font-smoothing: antialiased;
+            transition: background-color 0.15s ease, color 0.15s ease;
+        }
+
+        .app-shell {
+            display: grid;
+            grid-template-columns: 220px minmax(0, 1fr);
+            min-height: 100vh;
+        }
+
+        /* --- MINIMAL SIDEBAR --- */
+        .sidebar {
+            position: sticky;
+            top: 0;
+            height: 100vh;
+            background: var(--bg-sidebar);
+            border-right: 1px solid var(--border-line);
+            display: flex;
+            flex-direction: column;
+            padding: 22px 14px 18px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+            padding: 0 8px 20px;
+            border-bottom: 1px solid var(--border-line);
+        }
+
+        .brand-logo {
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+            background: var(--text-main);
+            color: var(--bg-canvas);
+            display: grid;
+            place-items: center;
+            font-family: var(--font-mono);
+            font-weight: 700;
+            font-size: 16px;
+            flex-shrink: 0;
+        }
+
+        .brand-info h1 {
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+        }
+
+        .brand-info span {
+            display: block;
+            font-family: var(--font-mono);
+            font-size: 10px;
+            color: var(--text-faint);
+            letter-spacing: 0.06em;
+        }
+
+        .nav-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 18px 0;
+        }
+
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 12px;
+            border-radius: var(--radius-sm);
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 500;
+            transition: all 0.12s ease;
+        }
+
+        .nav-item:hover {
+            background: var(--bg-subtle);
+            color: var(--text-main);
+        }
+
+        .nav-item.active {
+            background: var(--bg-subtle);
+            color: var(--text-main);
+            font-weight: 600;
+        }
+
+        .nav-item svg {
+            width: 15px;
+            height: 15px;
+            opacity: 0.75;
+            flex-shrink: 0;
+        }
+
+        .sidebar-footer {
+            margin-top: auto;
+            padding: 12px;
+            border-radius: var(--radius-md);
+            background: var(--bg-subtle);
+            border: 1px solid var(--border-line);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .sys-badge {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--accent-green);
+        }
+
+        .dot-live {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--accent-green);
+            box-shadow: 0 0 8px var(--accent-green);
+        }
+
+        .sidebar-footer small {
+            font-family: var(--font-mono);
+            font-size: 10px;
+            color: var(--text-muted);
+        }
+
+        /* --- WORKSPACE --- */
+        .workspace {
+            padding: 22px clamp(16px, 2.5vw, 32px) 48px;
+            min-width: 0;
         }
 
         .container {
-            max-width: 1280px;
-            width: 100%;
+            max-width: 1440px;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
             gap: 18px;
         }
 
-        .header {
+        /* --- TOP HEADER --- */
+        .topbar {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-radius: var(--radius-lg);
+            padding: 16px 20px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 16px 20px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 6px;
             flex-wrap: wrap;
             gap: 14px;
         }
 
-        .brand-wrap {
+        .topbar-left {
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 6px;
         }
 
-        .brand-title {
-            font-family: var(--font-mono);
-            font-size: 1.08rem;
-            font-weight: 700;
-            letter-spacing: 0.04em;
-            color: var(--text-main);
+        .topbar-title-row {
             display: flex;
             align-items: center;
             gap: 10px;
         }
 
-        .brand-badge {
-            background: var(--accent-orange);
-            color: #FFFFFF;
-            font-size: 0.65rem;
-            font-weight: 700;
-            padding: 2px 7px;
-            border-radius: 3px;
-            letter-spacing: 0.06em;
-        }
-
-        .brand-sub {
+        .topbar-title {
             font-family: var(--font-mono);
-            font-size: 0.7rem;
-            color: var(--text-muted);
-            display: flex;
-            gap: 14px;
-            flex-wrap: wrap;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
         }
 
-        .brand-sub span b {
+        .pill {
+            font-family: var(--font-mono);
+            font-size: 10px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: var(--accent-amber-soft);
+            color: var(--accent-amber);
+            border: 1px solid rgba(245, 158, 11, 0.25);
+        }
+
+        .meta-strip {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+
+        .meta-strip b {
             color: var(--text-main);
-            font-weight: 700;
+            font-weight: 600;
         }
 
         .actions {
@@ -2252,113 +2391,106 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex-wrap: wrap;
         }
 
+        /* --- BUTTONS & INPUTS --- */
         .btn {
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
             color: var(--text-main);
             font-family: var(--font-mono);
-            font-size: 0.7rem;
+            font-size: 11px;
             font-weight: 600;
-            padding: 6px 12px;
-            border-radius: 4px;
+            padding: 7px 12px;
+            border-radius: var(--radius-sm);
             cursor: pointer;
-            transition: all 0.14s ease;
-            letter-spacing: 0.02em;
             text-decoration: none;
             display: inline-flex;
             align-items: center;
-            gap: 5px;
+            gap: 6px;
+            transition: border-color 0.12s ease, background-color 0.12s ease, opacity 0.12s ease;
         }
 
-        .btn:hover {
+        .btn:hover:not(:disabled) {
             border-color: var(--border-strong);
             background: var(--bg-subtle);
         }
 
-        .btn-orange {
-            background: var(--accent-orange);
-            border-color: var(--accent-orange);
-            color: #FFFFFF;
+        .btn:disabled {
+            opacity: 0.35;
+            cursor: not-allowed;
         }
 
-        .btn-orange:hover {
-            filter: brightness(1.06);
-            background: var(--accent-orange);
-            color: #FFFFFF;
+        .btn-sm {
+            padding: 5px 9px;
+            font-size: 10.5px;
+        }
+
+        .btn-amber {
+            background: var(--accent-amber);
+            border-color: var(--accent-amber);
+            color: #090B0E;
+        }
+        .btn-amber:hover:not(:disabled) {
+            background: var(--accent-amber);
+            opacity: 0.9;
         }
 
         .btn-green {
-            background: var(--accent-green-bright);
-            border-color: var(--accent-green-bright);
-            color: #091A0E;
-            font-weight: 700;
+            background: var(--accent-green);
+            border-color: var(--accent-green);
+            color: #051A12;
         }
-
-        .btn-green:hover {
-            filter: brightness(1.04);
-            background: var(--accent-green-bright);
-            color: #091A0E;
+        .btn-green:hover:not(:disabled) {
+            background: var(--accent-green);
+            opacity: 0.9;
         }
 
         .btn-red {
             background: var(--accent-red);
             border-color: var(--accent-red);
             color: #FFFFFF;
-            font-weight: 700;
         }
-
         .btn-red:hover:not(:disabled) {
-            filter: brightness(1.06);
             background: var(--accent-red);
-            color: #FFFFFF;
+            opacity: 0.9;
         }
 
-        .btn-red:disabled {
-            opacity: 0.32;
-            cursor: not-allowed;
-        }
-
-        .btn-sm {
-            padding: 4px 9px;
-            font-size: 0.66rem;
-        }
-
-        .buy-inline {
+        .buy-group {
             display: inline-flex;
             border: 1px solid var(--border-line);
-            border-radius: 4px;
+            border-radius: var(--radius-sm);
             overflow: hidden;
             background: var(--bg-canvas);
         }
 
-        .buy-inline input {
+        .buy-group input {
             background: transparent;
             border: none;
             color: var(--text-main);
             font-family: var(--font-mono);
-            font-size: 0.7rem;
+            font-size: 11px;
             font-weight: 600;
-            padding: 5px 8px;
-            width: 62px;
+            padding: 6px 9px;
+            width: 64px;
             outline: none;
             text-transform: uppercase;
         }
 
-        .buy-inline button {
+        .buy-group button {
             border: none;
             border-radius: 0;
         }
 
+        /* --- QUICK RIBBON --- */
         .ribbon {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-radius: var(--radius-md);
+            padding: 10px 16px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 12px;
-            padding: 10px 16px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 6px;
         }
 
         .ribbon-group {
@@ -2370,63 +2502,55 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .ribbon-label {
             font-family: var(--font-mono);
-            font-size: 0.65rem;
-            font-weight: 700;
+            font-size: 10px;
+            font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.06em;
-            color: var(--text-muted);
+            color: var(--text-faint);
             margin-right: 4px;
         }
 
-        .status-line {
+        /* --- LIVE STATUS BAR --- */
+        .status-bar {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-left: 3px solid var(--accent-green);
+            border-radius: var(--radius-md);
+            padding: 10px 16px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 10px;
             font-family: var(--font-mono);
-            font-size: 0.72rem;
-            padding: 9px 16px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-left: 4px solid var(--accent-orange);
-            border-radius: 6px;
+            font-size: 11.5px;
         }
 
         .status-left {
             display: flex;
             align-items: center;
             gap: 9px;
-            font-weight: 600;
+            font-weight: 500;
         }
 
-        .pulse-dot {
-            display: inline-block;
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background: var(--accent-green-bright);
-            box-shadow: 0 0 8px var(--accent-green-bright);
-            flex-shrink: 0;
-        }
-
+        /* --- KPI CARDS --- */
         .kpi-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 12px;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 14px;
         }
 
-        .kpi-item {
-            padding: 15px 18px;
+        .kpi-card {
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: var(--radius-lg);
+            padding: 16px 20px;
         }
 
         .kpi-label {
             font-family: var(--font-mono);
-            font-size: 0.64rem;
-            font-weight: 700;
+            font-size: 10px;
+            font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.06em;
             color: var(--text-muted);
@@ -2434,23 +2558,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .kpi-val {
             font-family: var(--font-mono);
-            font-size: 1.42rem;
+            font-size: 22px;
             font-weight: 700;
-            margin-top: 5px;
-            color: var(--text-main);
+            letter-spacing: -0.02em;
+            margin-top: 6px;
         }
 
         .kpi-sub {
             font-family: var(--font-mono);
-            font-size: 0.66rem;
+            font-size: 11px;
             color: var(--text-faint);
-            margin-top: 3px;
+            margin-top: 4px;
         }
 
+        /* --- SECTIONS & PANELS --- */
         .section {
             display: flex;
             flex-direction: column;
-            gap: 8px;
+            gap: 10px;
+            scroll-margin-top: 18px;
         }
 
         .section-head {
@@ -2463,7 +2589,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .section-title {
             font-family: var(--font-mono);
-            font-size: 0.82rem;
+            font-size: 12px;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.05em;
@@ -2473,28 +2599,29 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             gap: 8px;
         }
 
-        .section-dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 2px;
-            background: var(--accent-orange);
-            display: inline-block;
+        .section-title::before {
+            content: "";
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--accent-amber);
         }
 
         .panel {
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: var(--radius-lg);
             overflow: hidden;
         }
 
+        /* --- SETTINGS FORM --- */
         .settings-row {
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 12px;
-            padding: 12px 16px;
+            gap: 14px;
+            padding: 14px 18px;
             border-bottom: 1px solid var(--border-line);
         }
 
@@ -2504,24 +2631,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .settings-cat {
             font-family: var(--font-mono);
-            font-size: 0.68rem;
+            font-size: 11px;
             font-weight: 700;
-            color: var(--accent-orange);
-            min-width: 165px;
+            color: var(--accent-amber);
+            min-width: 175px;
+            padding-top: 4px;
         }
 
         .fields {
             display: flex;
             align-items: center;
-            gap: 16px;
+            gap: 14px 18px;
             flex-wrap: wrap;
             flex: 1;
-            font-size: 0.74rem;
+            font-size: 12px;
             color: var(--text-main);
         }
 
         .field {
-            display: flex;
+            display: inline-flex;
             align-items: center;
             gap: 6px;
         }
@@ -2531,71 +2659,72 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             border: 1px solid var(--border-line);
             color: var(--text-main);
             font-family: var(--font-mono);
-            font-size: 0.72rem;
+            font-size: 11.5px;
             font-weight: 600;
-            padding: 4px 7px;
-            border-radius: 4px;
+            padding: 5px 8px;
+            border-radius: var(--radius-sm);
         }
 
         .input-num {
-            width: 68px;
+            width: 66px;
             text-align: right;
         }
 
         .input-num:focus, .select-ctl:focus, .notes-area:focus {
             outline: none;
-            border-color: var(--accent-orange);
+            border-color: var(--accent-amber);
         }
 
         .notes-area {
             width: 100%;
-            min-height: 76px;
+            min-height: 74px;
             resize: vertical;
             background: var(--bg-canvas);
             border: 1px solid var(--border-line);
             color: var(--text-main);
             font-family: var(--font-mono);
-            font-size: 0.72rem;
-            line-height: 1.45;
-            padding: 8px 10px;
-            border-radius: 4px;
+            font-size: 11.5px;
+            padding: 9px 12px;
+            border-radius: var(--radius-sm);
         }
 
         input[type="checkbox"] {
-            accent-color: var(--accent-orange);
+            accent-color: var(--accent-amber);
             width: 14px;
             height: 14px;
             cursor: pointer;
         }
 
+        /* --- TABLES --- */
         .table-scroll {
-            max-height: 290px;
-            overflow-y: auto;
+            max-height: 320px;
+            overflow: auto;
         }
 
         table {
             width: 100%;
             border-collapse: collapse;
             font-family: var(--font-mono);
-            font-size: 0.72rem;
+            font-size: 11.5px;
         }
 
         th {
             text-align: left;
-            font-size: 0.62rem;
-            font-weight: 700;
+            font-size: 10px;
+            font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.06em;
             color: var(--text-muted);
-            padding: 10px 14px;
+            padding: 11px 16px;
             border-bottom: 1px solid var(--border-line);
             background: var(--bg-subtle);
             position: sticky;
             top: 0;
+            z-index: 1;
         }
 
         td {
-            padding: 10px 14px;
+            padding: 11px 16px;
             border-bottom: 1px solid var(--border-line);
             color: var(--text-main);
         }
@@ -2604,44 +2733,51 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             border-bottom: none;
         }
 
-        tr:hover td {
+        tbody tr:hover td {
             background: var(--bg-subtle);
         }
 
         .tag {
             display: inline-block;
             padding: 2px 8px;
-            border-radius: 3px;
-            font-size: 0.66rem;
-            font-weight: 700;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 600;
         }
 
-        .tag-green { background: var(--accent-green-bright); color: #091A0E; }
-        .tag-red { background: var(--accent-red); color: #FFFFFF; }
-        .tag-orange { background: var(--accent-orange); color: #FFFFFF; }
+        .tag-green { background: var(--accent-green-soft); color: var(--accent-green); border: 1px solid rgba(16, 185, 129, 0.25); }
+        .tag-red { background: var(--accent-red-soft); color: var(--accent-red); border: 1px solid rgba(239, 68, 68, 0.25); }
+        .tag-orange { background: var(--accent-amber-soft); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.25); }
         .tag-muted { background: var(--bg-subtle); color: var(--text-muted); }
 
-        .text-green { color: var(--accent-green); font-weight: 700; }
-        .text-red { color: var(--accent-red); font-weight: 700; }
-        .text-orange { color: var(--accent-orange); font-weight: 700; }
+        .text-green { color: var(--accent-green); font-weight: 600; }
+        .text-red { color: var(--accent-red); font-weight: 600; }
+        .text-orange { color: var(--accent-amber); font-weight: 600; }
         .text-muted { color: var(--text-muted); }
 
+        /* --- LOGS --- */
         .logs {
-            padding: 12px 16px;
+            padding: 14px 18px;
             font-family: var(--font-mono);
-            font-size: 0.7rem;
-            color: var(--text-main);
+            font-size: 11px;
+            line-height: 1.65;
+            color: var(--text-muted);
             display: flex;
             flex-direction: column;
-            gap: 5px;
+            gap: 4px;
             height: 210px;
             overflow-y: auto;
         }
 
+        .logs div:first-child {
+            color: var(--text-main);
+        }
+
+        /* --- TOAST --- */
         .toast-container {
             position: fixed;
-            right: 18px;
-            bottom: 18px;
+            right: 20px;
+            bottom: 20px;
             display: flex;
             flex-direction: column;
             gap: 8px;
@@ -2650,544 +2786,443 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .toast {
             background: var(--text-main);
-            color: var(--bg-surface);
+            color: var(--bg-canvas);
             font-family: var(--font-mono);
-            font-size: 0.7rem;
+            font-size: 11px;
             font-weight: 600;
-            padding: 9px 14px;
-            border-radius: 4px;
-            border-left: 4px solid var(--accent-orange);
+            padding: 10px 14px;
+            border-radius: var(--radius-sm);
+            border-left: 3px solid var(--accent-amber);
         }
 
-        @media (max-width: 900px) {
-            .kpi-grid { grid-template-columns: repeat(2, 1fr); }
-        }
-        @media (max-width: 550px) {
-            .kpi-grid { grid-template-columns: 1fr; }
-        }
-
-        /* Live OKX market chart - display only, no trading decisions */
-        .market-chart-panel { padding: 16px 18px; }
-        .market-chart-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
-        .market-chart-title { display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:.02em; }
-        .market-live-dot { width:8px; height:8px; border-radius:50%; background:var(--accent-green); box-shadow:0 0 10px rgba(53,208,127,.55); display:inline-block; }
-        .market-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-        .market-controls input, .market-controls select { min-height:34px; border:1px solid var(--border-line); border-radius:7px; background:var(--bg-subtle); color:var(--text-main); padding:6px 9px; font:600 .75rem var(--font-mono); }
-        .market-controls input { width:125px; text-transform:uppercase; }
-        .market-quote-row { display:flex; align-items:flex-end; gap:20px; flex-wrap:wrap; margin:4px 0 12px; }
-        .market-last { font:700 clamp(1.35rem,3vw,2rem) var(--font-mono); letter-spacing:-.04em; }
-        .market-meta { color:var(--text-muted); font: .72rem var(--font-mono); display:flex; gap:16px; flex-wrap:wrap; }
-        .market-chart-wrap { position:relative; height:360px; min-height:260px; width:100%; }
-        #market-chart { display:block; width:100%; height:100%; }
-        .market-chart-foot { display:flex; justify-content:space-between; gap:10px; color:var(--text-faint); font:.68rem var(--font-mono); padding-top:8px; }
-        @media (max-width:650px) { .market-chart-panel { padding:12px; } .market-chart-wrap { height:290px; } .market-quote-row { gap:10px; } .market-controls { width:100%; } .market-controls input { flex:1; } }
-
-        /* APEX minimal terminal refinement */
-        body { padding: 22px clamp(12px, 2.2vw, 30px) 48px; background-image: radial-gradient(ellipse at 50% -18%, rgba(62, 91, 122, .16), transparent 58%); }
-        .container { max-width: 1500px; gap: 16px; }
-        .header, .ribbon, .status-line, .kpi-item, .panel { border-radius: 12px; box-shadow: 0 8px 26px rgba(0,0,0,.12); }
-        .header { padding: 18px 22px; border-color: rgba(126,148,174,.18); }
-        .brand-title { letter-spacing: .015em; font-size: 1.02rem; }
-        .brand-badge { border-radius: 999px; padding: 4px 10px; background: rgba(53,208,127,.13); color: var(--accent-green); border: 1px solid rgba(53,208,127,.25); }
-        .btn { border-radius: 8px; padding: 8px 12px; transition: transform .15s ease, border-color .15s ease, background .15s ease; }
-        .btn:hover { transform: translateY(-1px); }
-        .btn-orange { background: #C58B3B; border-color: #C58B3B; }
-        .btn-green { background: #35D07F; border-color: #35D07F; }
-        .ribbon { padding: 12px 16px; }
-        .status-line { border-left-width: 3px; }
-        .kpi-grid { gap: 14px; }
-        .kpi-item { padding: 18px 20px; border-color: rgba(126,148,174,.18); }
-        .kpi-val { font-size: clamp(1.2rem, 2vw, 1.65rem); letter-spacing: -.035em; }
-        .section { gap: 10px; }
-        .section-title { letter-spacing: .025em; }
-        .panel { border-color: rgba(126,148,174,.18); }
-        th { background: var(--bg-subtle); }
-        td, th { padding: 12px 15px; }
-        .tag { border-radius: 999px; padding: 4px 9px; }
-        .logs { line-height: 1.65; }
-        .toast { border-radius: 9px; box-shadow: 0 8px 24px rgba(0,0,0,.24); }
-        ::-webkit-scrollbar { width: 9px; height: 9px; }
-        ::-webkit-scrollbar-thumb { background: #3B4654; border-radius: 20px; }
+        ::-webkit-scrollbar { width: 7px; height: 7px; }
+        ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 10px; }
         ::-webkit-scrollbar-track { background: transparent; }
-        @media (max-width: 760px) {
-            body { padding: 10px 9px 28px; }
-            .header { padding: 14px; }
+
+        /* --- RESPONSIVE --- */
+        @media (max-width: 1024px) {
+            .app-shell { grid-template-columns: 1fr; }
+            .sidebar {
+                position: static;
+                height: auto;
+                flex-direction: row;
+                align-items: center;
+                justify-content: space-between;
+                padding: 12px 16px;
+                border-right: none;
+                border-bottom: 1px solid var(--border-line);
+                overflow-x: auto;
+            }
+            .brand { border-bottom: none; padding: 0; }
+            .nav-list { flex-direction: row; padding: 0; gap: 4px; }
+            .sidebar-footer { display: none; }
+            .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+
+        @media (max-width: 640px) {
+            .workspace { padding: 14px 12px 36px; }
+            .kpi-grid { grid-template-columns: 1fr; }
             .actions { width: 100%; }
             .actions .btn { flex: 1 1 auto; justify-content: center; }
-            .brand-sub { gap: 8px 12px; }
-            .table-scroll { overflow-x: auto; }
             table { min-width: 680px; }
         }
-
-        /* Complete APEX dashboard layout */
-        body { padding:0; min-height:100vh; background:#080C12; color:#EAF0F7; }
-        .app-shell { min-height:100vh; display:grid; grid-template-columns:216px minmax(0,1fr); }
-        .sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; padding:24px 14px 18px; background:linear-gradient(180deg,#101722 0%,#0B111A 100%); border-right:1px solid #202B39; }
-        .side-brand { text-align:center; padding:2px 8px 26px; border-bottom:1px solid #202B39; }
-        .brand-mark { width:52px; height:52px; margin:0 auto 10px; display:grid; place-items:center; border-radius:16px; color:#F3BD55; font-size:35px; font-weight:800; background:linear-gradient(145deg,#293342,#111923); border:1px solid #39475A; box-shadow:0 8px 25px #0007; }
-        .side-brand-name { font-weight:800; font-size:15px; letter-spacing:.09em; }
-        .side-brand-sub { margin-top:5px; color:#7F91A7; font-size:10px; letter-spacing:.16em; }
-        .side-nav { display:grid; gap:7px; padding:22px 0; }
-        .side-link { display:flex; align-items:center; gap:12px; min-height:44px; padding:0 13px; border-radius:10px; color:#9BAABD; text-decoration:none; font-size:13px; font-weight:600; transition:.18s ease; }
-        .side-link:hover,.side-link.active { color:#35D98B; background:linear-gradient(90deg,#0D4937aa,#12352D44); }
-        .side-link.active { box-shadow:inset 3px 0 #28D887; }
-        .nav-icon { width:20px; text-align:center; font-size:19px; color:inherit; }
-        .sidebar-status { margin-top:auto; padding:14px 13px; display:grid; grid-template-columns:12px 1fr; gap:5px 8px; align-items:center; border:1px solid #243849; border-radius:12px; background:#0C1A20; color:#35D98B; font-size:12px; }
-        .sidebar-status small { grid-column:2; color:#8798A9; font-size:10px; }
-        .sidebar-foot { padding:16px 3px 0; color:#536477; font:9px var(--font-mono); letter-spacing:.12em; text-align:center; }
-        .workspace { min-width:0; padding:22px clamp(16px,2.1vw,32px) 42px; }
-        .container { max-width:1660px; gap:17px; }
-        .header { position:relative; padding:15px 20px; border:1px solid #202B39; border-radius:15px; background:linear-gradient(110deg,#141D29,#101720 70%); box-shadow:0 12px 32px #0003; }
-        .brand-title { font-family:var(--font-sans); font-size:15px; letter-spacing:.02em; }
-        .brand-sub { gap:8px 15px; font-family:var(--font-sans); font-size:10px; }
-        .brand-badge { border-radius:99px; padding:4px 10px; background:#103A2B; color:#38DC91; border:1px solid #1C8055; }
-        .actions { gap:7px; }
-        .btn { border-radius:9px; padding:8px 12px; font-family:var(--font-sans); font-size:10px; }
-        .btn-orange { background:#D39A42; border-color:#D39A42; }
-        .btn-green { background:#18B875; border-color:#18B875; color:#04150D; }
-        .btn-red { background:#C84C59; border-color:#C84C59; }
-        .ribbon { padding:10px 14px; border-radius:12px; background:#101720; border-color:#202B39; }
-        .ribbon-label { font-family:var(--font-sans); }
-        .status-line { padding:11px 15px; border-radius:11px; background:#101A21; border:1px solid #1D3D34; border-left:3px solid #27CF82; font-family:var(--font-sans); }
-        .kpi-grid { gap:13px; }
-        .kpi-item { position:relative; min-height:112px; padding:17px 19px; overflow:hidden; border:1px solid #202B39; border-radius:14px; background:linear-gradient(145deg,#151F2B,#101720); box-shadow:0 10px 25px #0002; }
-        .kpi-item:after { content:""; position:absolute; width:95px; height:95px; right:-32px; bottom:-48px; border-radius:50%; background:#1C9B6B22; filter:blur(7px); }
-        .kpi-label { font-family:var(--font-sans); letter-spacing:.08em; }
-        .kpi-val { font-family:var(--font-sans); font-size:clamp(20px,2vw,27px); letter-spacing:-.04em; }
-        .kpi-sub { font-family:var(--font-sans); font-size:10px; }
-        .section { gap:9px; }
-        .section-head { padding:0 2px; }
-        .section-title { font-family:var(--font-sans); font-size:13px; letter-spacing:.015em; }
-        .section-dot { width:8px; height:8px; border-radius:50%; background:#27D68A; box-shadow:0 0 10px #27D68A66; }
-        .panel { border:1px solid #202B39; border-radius:13px; background:#101720; box-shadow:0 10px 28px #0002; }
-        .settings-row { padding:14px 17px; }
-        .settings-cat { color:#D9A44D; font-family:var(--font-sans); font-size:10px; }
-        .fields { gap:12px 17px; font-size:11px; }
-        .input-num,.select-ctl,.notes-area { border-radius:7px; background:#0B1119; border-color:#2A394B; }
-        .table-scroll { max-height:330px; }
-        table { font-family:var(--font-sans); font-size:11px; }
-        th { padding:12px 14px; background:#151F2B; font-family:var(--font-sans); font-size:9px; letter-spacing:.08em; }
-        td { padding:12px 14px; border-bottom-color:#1D2936; }
-        tr:hover td { background:#172330; }
-        .tag { border-radius:99px; padding:4px 9px; }
-        .tag-green { background:#103C2C; color:#42D995; border:1px solid #1A6949; }
-        .tag-red { background:#421F29; color:#FF7A84; border:1px solid #73313B; }
-        .tag-orange { background:#45351D; color:#E9B85F; border:1px solid #705226; }
-        .tag-muted { background:#202B38; color:#A0AFBF; }
-        .logs { height:190px; padding:14px 17px; font-size:10px; }
-        .toast { border-radius:10px; }
-        #overview { scroll-margin-top:20px; }
-        #strategy,#positions,#scanner,#history,#logs { scroll-margin-top:20px; }
-        @media(max-width:1050px) { .app-shell { grid-template-columns:76px minmax(0,1fr); } .sidebar { padding:18px 8px; } .side-brand-name,.side-brand-sub,.side-link:not(.active) { font-size:0; } .side-brand-name,.side-brand-sub { display:none; } .side-link { justify-content:center; padding:0; font-size:0; } .side-link .nav-icon { font-size:20px; } .sidebar-status { grid-template-columns:1fr; justify-items:center; padding:10px 3px; } .sidebar-status b,.sidebar-status small { display:none; } .sidebar-foot { font-size:0; } }
-        @media(max-width:720px) { .app-shell { display:block; } .sidebar { position:relative; height:auto; padding:10px 12px; border-right:0; border-bottom:1px solid #202B39; } .side-brand { display:none; } .side-nav { display:flex; overflow-x:auto; gap:5px; padding:0; } .side-link { min-width:43px; min-height:40px; } .sidebar-status,.sidebar-foot { display:none; } .workspace { padding:12px 10px 28px; } .header { padding:13px; } .brand-sub { display:none; } .actions { width:100%; } .actions .btn { flex:1 1 auto; justify-content:center; } .kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .kpi-item { min-height:96px; padding:13px; } .kpi-val { font-size:19px; } .table-scroll { overflow-x:auto; } table { min-width:680px; } }
-        @media(max-width:420px) { .kpi-grid { grid-template-columns:1fr; } }
     </style>
 </head>
 <body>
     <div class="app-shell">
-        <aside class="sidebar" aria-label="Hlavná navigácia">
-            <div class="side-brand">
-                <div class="brand-mark">A</div>
-                <div class="side-brand-name">APEX ENGINE</div>
-                <div class="side-brand-sub">RSI LONG ENGINE</div>
+        <aside class="sidebar" aria-label="Navigácia">
+            <div class="brand">
+                <div class="brand-logo">A</div>
+                <div class="brand-info">
+                    <h1>APEX ENGINE</h1>
+                    <span>RSI LONG · OKX</span>
+                </div>
             </div>
-            <nav class="side-nav">
-                <a class="side-link active" href="#overview"><span class="nav-icon">⌂</span>Prehľad</a>
-                <a class="side-link" href="#market-live-section"><span class="nav-icon">⌁</span>Live trh</a>
-                <a class="side-link" href="#scanner"><span class="nav-icon">▥</span>Skener</a>
-                <a class="side-link" href="#positions"><span class="nav-icon">▤</span>Pozície</a>
-                <a class="side-link" href="#history"><span class="nav-icon">◷</span>História</a>
-                <a class="side-link" href="#strategy"><span class="nav-icon">⚙</span>Nastavenia</a>
-                <a class="side-link" href="#logs"><span class="nav-icon">≋</span>Logy</a>
+
+            <nav class="nav-list">
+                <a class="nav-item active" href="#overview">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                    Prehľad
+                </a>
+                <a class="nav-item" href="#positions">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+                    Aktívne pozície
+                </a>
+                <a class="nav-item" href="#scanner">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    Skener párov
+                </a>
+                <a class="nav-item" href="#strategy">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    Stratégia &amp; Ochrana
+                </a>
+                <a class="nav-item" href="#history">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    História obchodov
+                </a>
+                <a class="nav-item" href="#logs">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    Systémové logy
+                </a>
             </nav>
-            <div class="sidebar-status">
-                <span class="pulse-dot"></span><b>Demo režim</b>
-                <small>OKX · stav systému</small>
-                <small id="side-stage">{{ CURRENT_STAGE }}</small>
+
+            <div class="sidebar-footer">
+                <div class="sys-badge"><span class="dot-live"></span> LIVE DATA / DEMO</div>
+                <small>OKX EEA Execution</small>
             </div>
-            <div class="sidebar-foot">APEX · TRADING TERMINAL</div>
         </aside>
+
         <main class="workspace">
-    <div class="container">
-        <header class="header">
-            <div class="brand-wrap">
-                <div class="brand-title">
-                    <span>ALGO_TRADING // APEX ENGINE</span>
-                    <span class="brand-badge" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
-                </div>
-                <div class="brand-sub">
-                    <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
-                    <span>DATA: <b>OKX LIVE</b></span>
-                    <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
-                    <span>SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
-                    <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
-                    <span>MAX ROZPOCET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
-                </div>
-            </div>
-
-            <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: TMAVÝ</button>
-                <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
-                <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
-                <div class="buy-inline">
-                    <input type="text" id="custom-coin" placeholder="SOL">
-                    <button class="btn btn-green" onclick="manualBuyCustom()">BUY</button>
-                </div>
-                <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-orange{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
-                <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-green{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
-                <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
-            </div>
-        </header>
-
-        <div class="ribbon">
-            <div class="ribbon-group">
-                <span class="ribbon-label">TF</span>
-                <button class="tf-btn btn btn-sm" data-tf="3M" onclick="setTf('3m')">3M</button>
-                <button class="tf-btn btn btn-sm" data-tf="5M" onclick="setTf('5m')">5M</button>
-                <button class="tf-btn btn btn-sm" data-tf="8M" onclick="setTf('8m')">8M</button>
-                <button class="tf-btn btn btn-sm" data-tf="15M" onclick="setTf('15m')">15M</button>
-                <button class="tf-btn btn btn-sm" data-tf="30M" onclick="setTf('30m')">30M</button>
-                <button class="tf-btn btn btn-sm" data-tf="1H" onclick="setTf('1h')">1H</button>
-                <button class="tf-btn btn btn-sm" data-tf="4H" onclick="setTf('4h')">4H</button>
-            </div>
-            <div class="ribbon-group">
-                <span class="ribbon-label">Paralelne</span>
-                <button class="parallel-btn btn btn-sm" data-val="1" onclick="setParallel(1)">1x</button>
-                <button class="parallel-btn btn btn-sm" data-val="2" onclick="setParallel(2)">2x</button>
-                <button class="parallel-btn btn btn-sm" data-val="3" onclick="setParallel(3)">3x</button>
-                <button class="parallel-btn btn btn-sm" data-val="4" onclick="setParallel(4)">4x</button>
-            </div>
-            <div class="ribbon-group">
-                <span class="ribbon-label">Rozpocet</span>
-                <button class="budget-btn btn btn-sm" data-val="500" onclick="setBudget(500)">500</button>
-                <button class="budget-btn btn btn-sm" data-val="1000" onclick="setBudget(1000)">1K</button>
-                <button class="budget-btn btn btn-sm" data-val="2000" onclick="setBudget(2000)">2K</button>
-                <button class="budget-btn btn btn-sm" data-val="5000" onclick="setBudget(5000)">5K</button>
-            </div>
-        </div>
-
-        <div class="status-line">
-            <div class="status-left">
-                <span class="pulse-dot"></span>
-                <span id="current-stage" class="text-orange">{{ CURRENT_STAGE }}</span>
-            </div>
-            <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
-        </div>
-
-        <section class="section" id="market-live-section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>LIVE TRH · OKX</div>
-                <span class="tag tag-green"><span class="market-live-dot"></span> VEREJNÉ LIVE DÁTA</span>
-            </div>
-            <div class="panel market-chart-panel">
-                <div class="market-chart-head">
-                    <div class="market-chart-title">TRHOVÝ GRAF <span id="market-chart-state" class="tag tag-muted">NAČÍTAVAM</span></div>
-                    <div class="market-controls">
-                        <input id="market-symbol" value="SOL-USDC" aria-label="Obchodný pár" maxlength="24" spellcheck="false">
-                        <select id="market-timeframe" aria-label="Časový interval">
-                            <option value="3m">3m</option><option value="5m">5m</option><option value="8m">8m</option>
-                            <option value="10m">10m</option><option value="15m" selected>15m</option><option value="20m">20m</option>
-                            <option value="30m">30m</option><option value="45m">45m</option><option value="1h">1h</option>
-                            <option value="2h">2h</option><option value="4h">4h</option>
-                        </select>
-                        <button class="btn btn-sm" type="button" onclick="loadMarketChart(true)">OBNOVIŤ</button>
+            <div class="container">
+                <header class="topbar" id="overview">
+                    <div class="topbar-left">
+                        <div class="topbar-title-row">
+                            <span class="topbar-title">ALGO_TRADING // APEX ENGINE</span>
+                            <span class="pill" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
+                        </div>
+                        <div class="meta-strip">
+                            <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
+                            <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
+                            <span>SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
+                            <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
+                            <span>MAX ROZPOČET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
+                        </div>
                     </div>
-                </div>
-                <div class="market-quote-row">
-                    <div><div class="kpi-label" id="market-symbol-label">SOL-USDC</div><div class="market-last" id="market-last-price">--</div></div>
-                    <div class="market-meta"><span>24H: <b id="market-change">--</b></span><span>OBJEM: <b id="market-volume">--</b></span><span>POSLEDNÁ AKTUALIZÁCIA: <b id="market-updated">--</b></span></div>
-                </div>
-                <div class="market-chart-wrap"><canvas id="market-chart" aria-label="OHLC sviečkový graf OKX"></canvas></div>
-                <div class="market-chart-foot"><span>OHLC SVIEČKY · OBJEM</span><span>Len zobrazovacie trhové dáta – neovplyvňujú obchodné signály.</span></div>
-            </div>
-        </section>
 
-        <section class="kpi-grid">
-            <div class="kpi-item">
-                <div class="kpi-label">Win Rate</div>
-                <div class="kpi-val" id="stat-winrate">0.0%</div>
-                <div class="kpi-sub">Uspesnost obchodov</div>
-            </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Total Trades</div>
-                <div class="kpi-val" id="stat-trades">0</div>
-                <div class="kpi-sub">Uzavrete pozicie</div>
-            </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Win / Loss</div>
-                <div class="kpi-val" id="stat-winloss">0W / 0L</div>
-                <div class="kpi-sub">Zisk vs. strata</div>
-            </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Net PnL</div>
-                <div class="kpi-val" id="stat-pnl">+0.00 $</div>
-                <div class="kpi-sub" id="stat-pnl-sub">Hruby: +0.00 $ | Poplatky: -0.00 $</div>
-            </div>
-        </section>
+                    <div class="actions">
+                        <button class="btn" id="theme-btn" onclick="toggleTheme()">TMAVÝ</button>
+                        <a class="btn" href="/api/download-logs-24h" download>LOGY 24H</a>
+                        <button class="btn" onclick="resetPageFull()">RESET</button>
+                        <div class="buy-group">
+                            <input type="text" id="custom-coin" placeholder="SOL">
+                            <button class="btn btn-green" onclick="manualBuyCustom()">BUY</button>
+                        </div>
+                        <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-amber{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
+                        <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-green{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
+                        <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
+                    </div>
+                </header>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Strategia &amp; Ochrana</div>
-                <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOZIT VSETKY NASTAVENIA</button>
-            </div>
-            <div class="panel">
-                <div class="settings-row">
-                    <div class="settings-cat">01 / RSI INDIKATOR (TV)</div>
-                    <div class="fields">
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
-                            <b>RSI Aktivny</b>
-                        </label>
-                        <label class="field">
-                            Sviečky:
-                            <select id="s-candle-type" class="select-ctl">
-                                <option value="normal" {% if SETTINGS.candle_type != 'heikin_ashi' %}selected{% endif %}>Normálne sviečky</option>
-                                <option value="heikin_ashi" {% if SETTINGS.candle_type == 'heikin_ashi' %}selected{% endif %}>Heikin-Ashi (HA)</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dlzka:
-                            <input type="number" id="s-rsi-len" class="input-num" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy1-enabled" {% if SETTINGS.rsi_buy1_enabled %}checked{% endif %}>
-                            <b>1. BUY:</b>
-                            <input type="number" id="s-rsi-buy1" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy1_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy2-enabled" {% if SETTINGS.rsi_buy2_enabled %}checked{% endif %}>
-                            <b>2. BUY:</b>
-                            <input type="number" id="s-rsi-buy2" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy2_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy3-enabled" {% if SETTINGS.rsi_buy3_enabled %}checked{% endif %}>
-                            <b>3. BUY:</b>
-                            <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-buy1-enabled" {% if SETTINGS.hma_buy1_filter_enabled %}checked{% endif %}>
-                            <b>1. BUY Trend</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-buy2-enabled" {% if SETTINGS.hma_buy2_filter_enabled %}checked{% endif %}>
-                            <b>2. BUY Trend</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-buy3-enabled" {% if SETTINGS.hma_buy3_filter_enabled %}checked{% endif %}>
-                            <b>3. BUY Trend</b>
-                        </label>
-                        <label class="field">
-                            Ciara:
-                            <select id="s-hma-type" class="select-ctl">
-                                <option value="HMA" {% if SETTINGS.hma_filter_type == 'HMA' %}selected{% endif %}>HMA</option>
-                                <option value="EMA" {% if SETTINGS.hma_filter_type == 'EMA' %}selected{% endif %}>EMA</option>
-                                <option value="SMA" {% if SETTINGS.hma_filter_type == 'SMA' %}selected{% endif %}>SMA</option>
-                                <option value="WMA" {% if SETTINGS.hma_filter_type == 'WMA' %}selected{% endif %}>WMA</option>
-                                <option value="TMA" {% if SETTINGS.hma_filter_type == 'TMA' %}selected{% endif %}>TMA</option>
-                                <option value="RMA" {% if SETTINGS.hma_filter_type == 'RMA' %}selected{% endif %}>RMA</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dlzka ciary:
-                            <input type="number" id="s-hma-len" class="input-num" min="2" max="500" value="{{ SETTINGS.hma_filter_len }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-price-pos" {% if SETTINGS.hma_filter_require_price_pos %}checked{% endif %}>
-                            Cena nad ciarou
-                        </label>
-                        <label class="field">
-                            Horna SELL:
-                            <input type="number" id="s-rsi-sell" class="input-num" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_sell_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-conf" {% if SETTINGS.rsi_only_confirmed %}checked{% endif %}>
-                            Po uzavreti sviecky
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
-                            <b>Predaj na RSI SELL (zhora nadol)</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
-                            <b>Po predaji cakat na cisty novy BUY</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
-                            <b>Vyhladit RSI</b>
-                        </label>
-                        <label class="field">
-                            Typ vyhladenia:
-                            <select id="s-rsi-smooth-type" class="select-ctl">
-                                <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
-                                <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
-                                <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dlzka vyhladenia:
-                            <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
-                        </label>
+                <div class="ribbon">
+                    <div class="ribbon-group">
+                        <span class="ribbon-label">TF</span>
+                        <button class="tf-btn btn btn-sm" data-tf="3M" onclick="setTf('3m')">3M</button>
+                        <button class="tf-btn btn btn-sm" data-tf="5M" onclick="setTf('5m')">5M</button>
+                        <button class="tf-btn btn btn-sm" data-tf="8M" onclick="setTf('8m')">8M</button>
+                        <button class="tf-btn btn btn-sm" data-tf="15M" onclick="setTf('15m')">15M</button>
+                        <button class="tf-btn btn btn-sm" data-tf="30M" onclick="setTf('30m')">30M</button>
+                        <button class="tf-btn btn btn-sm" data-tf="1H" onclick="setTf('1h')">1H</button>
+                        <button class="tf-btn btn btn-sm" data-tf="4H" onclick="setTf('4h')">4H</button>
+                    </div>
+                    <div class="ribbon-group">
+                        <span class="ribbon-label">Paralelne</span>
+                        <button class="parallel-btn btn btn-sm" data-val="1" onclick="setParallel(1)">1x</button>
+                        <button class="parallel-btn btn btn-sm" data-val="2" onclick="setParallel(2)">2x</button>
+                        <button class="parallel-btn btn btn-sm" data-val="3" onclick="setParallel(3)">3x</button>
+                        <button class="parallel-btn btn btn-sm" data-val="4" onclick="setParallel(4)">4x</button>
+                    </div>
+                    <div class="ribbon-group">
+                        <span class="ribbon-label">Rozpočet</span>
+                        <button class="budget-btn btn btn-sm" data-val="500" onclick="setBudget(500)">500</button>
+                        <button class="budget-btn btn btn-sm" data-val="1000" onclick="setBudget(1000)">1K</button>
+                        <button class="budget-btn btn btn-sm" data-val="2000" onclick="setBudget(2000)">2K</button>
+                        <button class="budget-btn btn btn-sm" data-val="5000" onclick="setBudget(5000)">5K</button>
                     </div>
                 </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
-                    <div class="fields">
-                        <label class="field">
-                            <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
-                            <b>SL Aktivny</b>
-                        </label>
-                        <label class="field">
-                            Stop-Loss (%):
-                            <input type="number" id="s-sl-pct" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.sl_pct }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-candle-sl-enabled" {% if SETTINGS.candle_sl_enabled %}checked{% endif %}>
-                            <b>Knot sviečky SL</b>
-                        </label>
-                        <label class="field">
-                            Sviečky dozadu:
-                            <select id="s-candle-sl-lookback" class="select-ctl">
-                                <option value="1" {% if SETTINGS.candle_sl_lookback == 1 %}selected{% endif %}>1</option>
-                                <option value="2" {% if SETTINGS.candle_sl_lookback == 2 %}selected{% endif %}>2</option>
-                                <option value="3" {% if SETTINGS.candle_sl_lookback == 3 %}selected{% endif %}>3</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
-                            <b>TTP &amp; Lock Aktivny</b>
-                        </label>
-                        <label class="field">
-                            Uzamknutie (%):
-                            <input type="number" id="s-ttp-lock" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.ttp_lock_pct }}">
-                        </label>
-                        <label class="field">
-                            TTP odstup (%):
-                            <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
-                        </label>
+                <div class="status-bar">
+                    <div class="status-left">
+                        <span class="dot-live"></span>
+                        <span id="current-stage" class="text-orange">{{ CURRENT_STAGE }}</span>
                     </div>
+                    <span id="last-update-tag" class="text-muted">Aktualizácia: --:--:--</span>
                 </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat">03 / MOTOR &amp; POPLATKY</div>
-                    <div class="fields">
-                        <label class="field">
-                            Pauza po predaji (s):
-                            <input type="number" id="s-cooldown" class="input-num" value="{{ SETTINGS.reentry_cooldown_sec }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-sim-fees" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                            Simulovat poplatky
-                        </label>
-                        <label class="field">
-                            Poplatok 1 strana (%):
-                            <input type="number" id="s-fee-pct" class="input-num" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
-                        </label>
+                <section class="kpi-grid">
+                    <div class="kpi-card">
+                        <div class="kpi-label">Win Rate</div>
+                        <div class="kpi-val" id="stat-winrate">0.0%</div>
+                        <div class="kpi-sub">Úspešnosť obchodov</div>
                     </div>
-                </div>
-
-                <div class="settings-row">
-                    <div class="settings-cat" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
-                        <span>04 / POZNÁMKOVÝ BLOK</span>
-                        <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Total Trades</div>
+                        <div class="kpi-val" id="stat-trades">0</div>
+                        <div class="kpi-sub">Uzavreté pozície</div>
                     </div>
-                    <div class="fields" style="width:100%;">
-                        <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapis vlastne poznamky alebo nastavenia (ulozia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Win / Loss</div>
+                        <div class="kpi-val" id="stat-winloss">0W / 0L</div>
+                        <div class="kpi-sub">Zisk vs. strata</div>
                     </div>
-                </div>
-            </div>
-        </section>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Net PnL</div>
+                        <div class="kpi-val" id="stat-pnl">+0.00 $</div>
+                        <div class="kpi-sub" id="stat-pnl-sub">Hrubý: +0.00 $ | Poplatky: -0.00 $</div>
+                    </div>
+                </section>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Aktivne pozicie</div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Par</th>
-                            <th>Cas vstupu</th>
-                            <th>Vstup</th>
-                            <th>Aktualna</th>
-                            <th>Max Cena</th>
-                            <th>Aktivny SL / TTP</th>
-                            <th>Investicia</th>
-                            <th>Cisty PnL</th>
-                            <th>Akcia</th>
-                        </tr>
-                    </thead>
-                    <tbody id="active-trades-body">
-                        <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+                <section class="section" id="positions">
+                    <div class="section-head">
+                        <div class="section-title">Aktívne pozície</div>
+                    </div>
+                    <div class="panel table-scroll">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Pár</th>
+                                    <th>Čas vstupu</th>
+                                    <th>Vstup</th>
+                                    <th>Aktuálna</th>
+                                    <th>Max Cena</th>
+                                    <th>Aktívny SL / TTP</th>
+                                    <th>Investícia</th>
+                                    <th>Čistý PnL</th>
+                                    <th>Akcia</th>
+                                </tr>
+                            </thead>
+                            <tbody id="active-trades-body">
+                                <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:18px;">Žiadne otvorené pozície.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Skener parov (OKX Live RSI)</div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Par</th>
-                            <th>Aktualna cena</th>
-                            <th>Stav / Indikator</th>
-                            <th>Signal</th>
-                        </tr>
-                    </thead>
-                    <tbody id="scanner-body">
-                        <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam trhove data...</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+                <section class="section" id="scanner">
+                    <div class="section-head">
+                        <div class="section-title">Skener párov (OKX Live RSI)</div>
+                    </div>
+                    <div class="panel table-scroll">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Pár</th>
+                                    <th>Aktuálna cena</th>
+                                    <th>Stav / Indikátor</th>
+                                    <th>Signál</th>
+                                </tr>
+                            </thead>
+                            <tbody id="scanner-body">
+                                <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:18px;">Načítavam trhové dáta...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Historia obchodov &amp; Udrzba</div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-sm" onclick="clearStuckTrades()">VYCISTIT ZASEKNUTE</button>
-                    <button class="btn btn-sm" onclick="clearHistory()">VYCISTIT HISTORIJU</button>
-                </div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Cas</th>
-                            <th>Par</th>
-                            <th>Dovod</th>
-                            <th>Cisty PnL</th>
-                            <th>Poplatky</th>
-                        </tr>
-                    </thead>
-                    <tbody id="history-body">
-                        <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+                <section class="section" id="strategy">
+                    <div class="section-head">
+                        <div class="section-title">Stratégia &amp; Ochrana</div>
+                        <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ VŠETKY NASTAVENIA</button>
+                    </div>
+                    <div class="panel">
+                        <div class="settings-row">
+                            <div class="settings-cat">01 / RSI INDIKÁTOR (TV)</div>
+                            <div class="fields">
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
+                                    <b>RSI Aktívny</b>
+                                </label>
+                                <label class="field">
+                                    Sviečky:
+                                    <select id="s-candle-type" class="select-ctl">
+                                        <option value="normal" {% if SETTINGS.candle_type != 'heikin_ashi' %}selected{% endif %}>Normálne sviečky</option>
+                                        <option value="heikin_ashi" {% if SETTINGS.candle_type == 'heikin_ashi' %}selected{% endif %}>Heikin-Ashi (HA)</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    Dĺžka:
+                                    <input type="number" id="s-rsi-len" class="input-num" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-buy1-enabled" {% if SETTINGS.rsi_buy1_enabled %}checked{% endif %}>
+                                    <b>1. BUY:</b>
+                                    <input type="number" id="s-rsi-buy1" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy1_level }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-buy2-enabled" {% if SETTINGS.rsi_buy2_enabled %}checked{% endif %}>
+                                    <b>2. BUY:</b>
+                                    <input type="number" id="s-rsi-buy2" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy2_level }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-buy3-enabled" {% if SETTINGS.rsi_buy3_enabled %}checked{% endif %}>
+                                    <b>3. BUY:</b>
+                                    <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-hma-buy1-enabled" {% if SETTINGS.hma_buy1_filter_enabled %}checked{% endif %}>
+                                    <b>1. BUY Trend</b>
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-hma-buy2-enabled" {% if SETTINGS.hma_buy2_filter_enabled %}checked{% endif %}>
+                                    <b>2. BUY Trend</b>
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-hma-buy3-enabled" {% if SETTINGS.hma_buy3_filter_enabled %}checked{% endif %}>
+                                    <b>3. BUY Trend</b>
+                                </label>
+                                <label class="field">
+                                    Čiara:
+                                    <select id="s-hma-type" class="select-ctl">
+                                        <option value="HMA" {% if SETTINGS.hma_filter_type == 'HMA' %}selected{% endif %}>HMA</option>
+                                        <option value="EMA" {% if SETTINGS.hma_filter_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                        <option value="SMA" {% if SETTINGS.hma_filter_type == 'SMA' %}selected{% endif %}>SMA</option>
+                                        <option value="WMA" {% if SETTINGS.hma_filter_type == 'WMA' %}selected{% endif %}>WMA</option>
+                                        <option value="TMA" {% if SETTINGS.hma_filter_type == 'TMA' %}selected{% endif %}>TMA</option>
+                                        <option value="RMA" {% if SETTINGS.hma_filter_type == 'RMA' %}selected{% endif %}>RMA</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    Dĺžka čiary:
+                                    <input type="number" id="s-hma-len" class="input-num" min="2" max="500" value="{{ SETTINGS.hma_filter_len }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-hma-price-pos" {% if SETTINGS.hma_filter_require_price_pos %}checked{% endif %}>
+                                    Cena nad čiarou
+                                </label>
+                                <label class="field">
+                                    Horná SELL:
+                                    <input type="number" id="s-rsi-sell" class="input-num" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_sell_level }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-conf" {% if SETTINGS.rsi_only_confirmed %}checked{% endif %}>
+                                    Po uzavretí sviečky
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
+                                    <b>Predaj na RSI SELL (zhora nadol)</b>
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
+                                    <b>Po predaji čakať na čistý nový BUY</b>
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
+                                    <b>Vyhladiť RSI</b>
+                                </label>
+                                <label class="field">
+                                    Typ vyhladenia:
+                                    <select id="s-rsi-smooth-type" class="select-ctl">
+                                        <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                        <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
+                                        <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    Dĺžka vyhladenia:
+                                    <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
+                                </label>
+                            </div>
+                        </div>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Systemove logy (<span id="logs-24h-count">0</span> zaznamov za 24h)</div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <a class="btn btn-orange btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
-                    <button class="btn btn-sm" onclick="clearLogs()">VYCISTIT OKNO</button>
-                </div>
-            </div>
-            <div class="panel logs" id="logs-container">
-                <div>Cakam na logy...</div>
-            </div>
-        </section>
-    </div>
+                        <div class="settings-row">
+                            <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
+                            <div class="fields">
+                                <label class="field">
+                                    <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
+                                    <b>SL Aktívny</b>
+                                </label>
+                                <label class="field">
+                                    Stop-Loss (%):
+                                    <input type="number" id="s-sl-pct" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.sl_pct }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-candle-sl-enabled" {% if SETTINGS.candle_sl_enabled %}checked{% endif %}>
+                                    <b>Knôt sviečky SL</b>
+                                </label>
+                                <label class="field">
+                                    Sviečky dozadu:
+                                    <select id="s-candle-sl-lookback" class="select-ctl">
+                                        <option value="1" {% if SETTINGS.candle_sl_lookback == 1 %}selected{% endif %}>1</option>
+                                        <option value="2" {% if SETTINGS.candle_sl_lookback == 2 %}selected{% endif %}>2</option>
+                                        <option value="3" {% if SETTINGS.candle_sl_lookback == 3 %}selected{% endif %}>3</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
+                                    <b>TTP &amp; Lock Aktívny</b>
+                                </label>
+                                <label class="field">
+                                    Uzamknutie (%):
+                                    <input type="number" id="s-ttp-lock" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.ttp_lock_pct }}">
+                                </label>
+                                <label class="field">
+                                    TTP odstup (%):
+                                    <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
+                                </label>
+                            </div>
+                        </div>
 
-    </div>
+                        <div class="settings-row">
+                            <div class="settings-cat">03 / MOTOR &amp; POPLATKY</div>
+                            <div class="fields">
+                                <label class="field">
+                                    Pauza po predaji (s):
+                                    <input type="number" id="s-cooldown" class="input-num" value="{{ SETTINGS.reentry_cooldown_sec }}">
+                                </label>
+                                <label class="field">
+                                    <input type="checkbox" id="s-sim-fees" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                                    Simulovať poplatky
+                                </label>
+                                <label class="field">
+                                    Poplatok 1 strana (%):
+                                    <input type="number" id="s-fee-pct" class="input-num" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="settings-row">
+                            <div class="settings-cat" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
+                                <span>04 / POZNÁMKOVÝ BLOK</span>
+                                <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
+                            </div>
+                            <div class="fields" style="width:100%;">
+                                <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapíš vlastné poznámky alebo nastavenia (uložia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="section" id="history">
+                    <div class="section-head">
+                        <div class="section-title">História obchodov &amp; Údržba</div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <button class="btn btn-sm" onclick="clearStuckTrades()">VYČISTIŤ ZASEKNUTÉ</button>
+                            <button class="btn btn-sm" onclick="clearHistory()">VYČISTIŤ HISTÓRIU</button>
+                        </div>
+                    </div>
+                    <div class="panel table-scroll">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Čas</th>
+                                    <th>Pár</th>
+                                    <th>Dôvod</th>
+                                    <th>Čistý PnL</th>
+                                    <th>Poplatky</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-body">
+                                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">Žiadne uzavreté obchody.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <section class="section" id="logs">
+                    <div class="section-head">
+                        <div class="section-title">Systémové logy (<span id="logs-24h-count">0</span> záznamov za 24h)</div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <a class="btn btn-amber btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
+                            <button class="btn btn-sm" onclick="clearLogs()">VYČISTIŤ OKNO</button>
+                        </div>
+                    </div>
+                    <div class="panel logs" id="logs-container">
+                        <div>Čakám na logy...</div>
+                    </div>
+                </section>
+            </div>
         </main>
     </div>
+
     <div class="toast-container" id="toast-container"></div>
 
     <script>
@@ -3197,15 +3232,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
 
         function applySavedTheme() {
-            const saved = localStorage.getItem("apex_swiss_theme") || "dark";
+            const saved = localStorage.getItem("apex_minimal_theme") || "dark";
             const btn = document.getElementById("theme-btn");
             document.documentElement.setAttribute("data-theme", saved);
-            btn.textContent = saved === "dark" ? "REŽIM: TMAVÝ" : "REŽIM: SVETLÝ";
+            btn.textContent = saved === "dark" ? "SVETLÝ REŽIM" : "TMAVÝ REŽIM";
         }
 
         function toggleTheme() {
             const isDark = document.documentElement.getAttribute("data-theme") !== "light";
-            localStorage.setItem("apex_swiss_theme", isDark ? "light" : "dark");
+            localStorage.setItem("apex_minimal_theme", isDark ? "light" : "dark");
             applySavedTheme();
         }
 
@@ -3231,15 +3266,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         function syncControlHighlights() {
             document.querySelectorAll(".tf-btn").forEach((btn) => {
                 const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
-                btn.classList.toggle("btn-orange", bTf === String(activeTfUi || "").toUpperCase());
+                btn.classList.toggle("btn-amber", bTf === String(activeTfUi || "").toUpperCase());
             });
             document.querySelectorAll(".parallel-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-orange", bVal === parseInt(activeParallelUi || 0, 10));
+                btn.classList.toggle("btn-amber", bVal === parseInt(activeParallelUi || 0, 10));
             });
             document.querySelectorAll(".budget-btn").forEach((btn) => {
                 const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-orange", bVal === parseInt(activeBudgetUi || 0, 10));
+                btn.classList.toggle("btn-amber", bVal === parseInt(activeBudgetUi || 0, 10));
             });
             document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
             document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
@@ -3262,7 +3297,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         async function resetPageFull() {
-            showToast("Obnovujem vsetky data zo servera...");
+            showToast("Obnovujem všetky dáta zo servera...");
             try {
                 await postApi("/api/reset-page");
             } catch (e) {}
@@ -3286,7 +3321,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 const btn = document.getElementById("compounding-btn");
                 btn.textContent = "COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF");
-                btn.className = "btn " + (js.compounding_enabled ? "btn-orange" : "");
+                btn.className = "btn " + (js.compounding_enabled ? "btn-amber" : "");
                 showToast("COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF"));
                 refreshStatus();
             }
@@ -3323,7 +3358,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeBudgetUi = parseInt(js.max_budget_cap || a, 10);
                 syncControlHighlights();
-                showToast("Rozpocet: " + activeBudgetUi);
+                showToast("Rozpočet: " + activeBudgetUi);
                 refreshStatus();
             }
         }
@@ -3374,10 +3409,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeCandleTypeUi = (js.settings && js.settings.candle_type) || selectedCandle;
                 syncControlHighlights();
-                showToast("Vsetky nastavenia ulozene (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
+                showToast("Všetky nastavenia uložené (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
                 refreshStatus();
             } else {
-                showToast(js.message || "Chyba pri ukladani");
+                showToast(js.message || "Chyba pri ukladaní");
             }
         }
 
@@ -3390,16 +3425,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Poznamky ulozene.");
+                showToast("Poznámky uložené.");
             } else {
-                showToast(js.message || "Chyba pri ukladani poznamok");
+                showToast(js.message || "Chyba pri ukladaní poznámok");
             }
         }
 
-        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predane: " + (js.sold || []).join(", ")); refreshStatus(); } }
-        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predane: " + js.sold); refreshStatus(); } }
-        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vycistene: " + (js.cleared || 0)); refreshStatus(); } }
-        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("Historia vycistena."); refreshStatus(); } }
+        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predané: " + (js.sold || []).join(", ")); refreshStatus(); } }
+        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predané: " + js.sold); refreshStatus(); } }
+        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vyčistené: " + (js.cleared || 0)); refreshStatus(); } }
+        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("História vyčistená."); refreshStatus(); } }
         async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
 
         async function manualBuyCustom() {
@@ -3407,128 +3442,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const coin = (inp.value || "").trim().toUpperCase();
             if (!coin) return;
             const js = await postApi("/api/manual-buy/" + coin);
-            if (js.status === "success") { inp.value = ""; showToast("Nakup odoslany: " + js.symbol); refreshStatus(); }
+            if (js.status === "success") { inp.value = ""; showToast("Nákup odoslaný: " + js.symbol); refreshStatus(); }
             else showToast(js.message || "Chyba");
-        }
-
-        // LIVE OKX chart is display-only. It does not feed or alter the strategy engine.
-        let marketChartRows = [];
-        let marketChartBusy = false;
-        let marketChartTimer = null;
-        let marketChartResizeObserver = null;
-
-        function marketChartStatus(text, ok) {
-            const el = document.getElementById("market-chart-state");
-            if (!el) return;
-            el.textContent = text;
-            el.className = "tag " + (ok ? "tag-green" : "tag-muted");
-        }
-
-        function formatMarketNumber(v) {
-            const n = Number(v);
-            if (!Number.isFinite(n)) return "--";
-            return n >= 1000 ? n.toLocaleString("en-US", {maximumFractionDigits:2}) : n.toLocaleString("en-US", {maximumFractionDigits:8});
-        }
-
-        function drawMarketChart() {
-            const canvas = document.getElementById("market-chart");
-            if (!canvas) return;
-            const rect = canvas.getBoundingClientRect();
-            const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-            const width = Math.max(320, Math.floor(rect.width));
-            const height = Math.max(240, Math.floor(rect.height));
-            canvas.width = Math.floor(width * dpr);
-            canvas.height = Math.floor(height * dpr);
-            const ctx = canvas.getContext("2d");
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            const css = getComputedStyle(document.documentElement);
-            const muted = css.getPropertyValue("--text-faint").trim() || "#77818d";
-            const grid = css.getPropertyValue("--border-line").trim() || "#26303a";
-            const text = css.getPropertyValue("--text-muted").trim() || "#a0aab7";
-            const bg = css.getPropertyValue("--bg-surface").trim() || "#13171d";
-            ctx.clearRect(0, 0, width, height);
-            ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
-            if (!marketChartRows.length) {
-                ctx.fillStyle = muted; ctx.font = "12px monospace"; ctx.textAlign = "center";
-                ctx.fillText("Čakám na trhové dáta OKX…", width / 2, height / 2); return;
-            }
-            const left = 12, right = 76, top = 14, bottom = 48;
-            const plotW = width - left - right, plotH = height - top - bottom;
-            const volH = Math.max(35, plotH * .19), priceH = plotH - volH - 12;
-            const rows = marketChartRows.slice(-100);
-            const lo = Math.min(...rows.map(x => x.low));
-            const hi = Math.max(...rows.map(x => x.high));
-            const pad = (hi - lo || hi * .01 || 1) * .07;
-            const minP = lo - pad, maxP = hi + pad;
-            const y = v => top + (maxP - v) / (maxP - minP) * priceH;
-            const step = plotW / rows.length;
-            const bodyW = Math.max(2, Math.min(11, step * .62));
-            ctx.font = "10px monospace"; ctx.textAlign = "right"; ctx.strokeStyle = grid; ctx.fillStyle = text; ctx.lineWidth = 1;
-            for (let i=0;i<=4;i++) { const yy=top+i*priceH/4; ctx.beginPath(); ctx.moveTo(left,yy); ctx.lineTo(width-right,yy); ctx.stroke(); const val=maxP-i*(maxP-minP)/4; ctx.fillText(formatMarketNumber(val),width-7,yy+3); }
-            rows.forEach((c,i) => {
-                const x = left + i*step + step/2;
-                const up = c.close >= c.open;
-                const color = up ? "#35d07f" : "#f06b72";
-                ctx.strokeStyle=color; ctx.fillStyle=color; ctx.lineWidth=1;
-                ctx.beginPath(); ctx.moveTo(x,y(c.high)); ctx.lineTo(x,y(c.low)); ctx.stroke();
-                const yo=y(Math.max(c.open,c.close)), yc=y(Math.min(c.open,c.close));
-                ctx.fillRect(x-bodyW/2,yo,bodyW,Math.max(1,yc-yo));
-                const vmax=Math.max(...rows.map(r=>r.volume||0),1);
-                const vh=(c.volume||0)/vmax*volH;
-                ctx.globalAlpha=.55; ctx.fillRect(x-bodyW/2,top+priceH+12+volH-vh,bodyW,Math.max(1,vh)); ctx.globalAlpha=1;
-            });
-            ctx.fillStyle=muted; ctx.textAlign="left";
-            const first = new Date(rows[0].time*1000), last = new Date(rows[rows.length-1].time*1000);
-            ctx.fillText(first.toLocaleString(),left,height-9);
-            ctx.textAlign="right"; ctx.fillText(last.toLocaleTimeString(),width-right,height-9);
-        }
-
-        async function loadMarketChart(force) {
-            if (marketChartBusy) return;
-            const symbolEl = document.getElementById("market-symbol");
-            const tfEl = document.getElementById("market-timeframe");
-            const symbol = (symbolEl.value || "SOL-USDC").trim().toUpperCase();
-            const bar = tfEl.value || "15m";
-            if (!/^[A-Z0-9]{2,15}-[A-Z0-9]{2,15}$/.test(symbol) || !symbol.endsWith("-USDC")) {
-                marketChartStatus("NEPLATNÝ PÁR", false); return;
-            }
-            marketChartBusy = true;
-            try {
-                const url = "/api/market-chart?instId=" + encodeURIComponent(symbol) + "&bar=" + encodeURIComponent(bar) + "&limit=100";
-                const response = await fetch(url, {cache:"no-store"});
-                const data = await response.json();
-                if (!response.ok || data.code !== "0") throw new Error(data.message || "OKX market data unavailable");
-                marketChartRows = Array.isArray(data.candles) ? data.candles : [];
-                document.getElementById("market-symbol-label").textContent = symbol;
-                document.getElementById("market-last-price").textContent = formatMarketNumber(data.ticker.last);
-                const change = Number(data.ticker.change_pct || 0);
-                const changeEl = document.getElementById("market-change");
-                changeEl.textContent = (change >= 0 ? "+" : "") + change.toFixed(2) + "%";
-                changeEl.className = change >= 0 ? "text-green" : "text-red";
-                document.getElementById("market-volume").textContent = formatMarketNumber(data.ticker.volume_24h);
-                document.getElementById("market-updated").textContent = new Date().toLocaleTimeString();
-                marketChartStatus("LIVE · OKX", true);
-                drawMarketChart();
-            } catch (err) {
-                marketChartStatus("DÁTA NEDOSTUPNÉ", false);
-                if (force) showToast("Trhové dáta: " + (err.message || "chyba spojenia"));
-                console.warn("market chart update failed", err);
-            } finally { marketChartBusy = false; }
-        }
-
-        function startMarketChart() {
-            const tf = document.getElementById("market-timeframe");
-            if (tf) tf.value = String(activeTfUi || "15M").toLowerCase();
-            const symbol = document.getElementById("market-symbol");
-            if (symbol) symbol.addEventListener("keydown", e => { if (e.key === "Enter") loadMarketChart(true); });
-            if (tf) tf.addEventListener("change", () => loadMarketChart(true));
-            const canvas = document.getElementById("market-chart");
-            if (canvas && "ResizeObserver" in window) {
-                marketChartResizeObserver = new ResizeObserver(() => drawMarketChart());
-                marketChartResizeObserver.observe(canvas.parentElement);
-            } else window.addEventListener("resize", drawMarketChart);
-            loadMarketChart(false);
-            marketChartTimer = setInterval(() => loadMarketChart(false), 5000);
         }
 
         async function refreshStatus() {
@@ -3549,7 +3464,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("current-stage").textContent = d.current_stage || "";
-                document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
+                document.getElementById("last-update-tag").textContent = "Aktualizácia: " + (d.server_time || "--:--:--");
                 document.getElementById("logs-24h-count").textContent = String(d.logs_24h_count || 0);
 
                 const st = d.stats || {};
@@ -3560,14 +3475,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const pnlEl = document.getElementById("stat-pnl");
                 pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
                 pnlEl.className = "kpi-val " + (netPnl >= 0 ? "text-green" : "text-red");
-                document.getElementById("stat-pnl-sub").textContent = "Hruby: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
+                document.getElementById("stat-pnl-sub").textContent = "Hrubý: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
 
                 const act = d.active_trades || {};
                 const keys = Object.keys(act);
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
+                    actBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:18px;">Žiadne otvorené pozície.</td></tr>';
                 } else {
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
@@ -3603,7 +3518,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
                     }).join("");
                 } else {
-                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>';
+                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">Žiadne uzavreté obchody.</td></tr>';
                 }
 
                 const logs = d.logs || [];
@@ -3614,25 +3529,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
         }
 
-        // Stable anchors for the redesigned sidebar navigation.
-        (function setupDashboardNavigation() {
-            const sections = Array.from(document.querySelectorAll(".container > .section"));
-            const findSection = (needle) => sections.find(el => (el.querySelector(".section-title")?.textContent || "").toLowerCase().includes(needle));
-            const overview = document.querySelector(".container > .kpi-grid");
-            if (overview) overview.id = "overview";
-            const mapping = [["strategy", "strategia"], ["positions", "aktivne pozicie"], ["scanner", "skener parov"], ["history", "historia obchodov"], ["logs", "systemove logy"]];
-            mapping.forEach(([id, title]) => { const el = findSection(title); if (el) el.id = id; });
-            document.querySelectorAll(".side-link").forEach(link => link.addEventListener("click", () => {
-                document.querySelectorAll(".side-link").forEach(x => x.classList.remove("active"));
+        document.querySelectorAll(".nav-item").forEach((link) => {
+            link.addEventListener("click", () => {
+                document.querySelectorAll(".nav-item").forEach((x) => x.classList.remove("active"));
                 link.classList.add("active");
-            }));
-        })();
+            });
+        });
 
         applySavedTheme();
         syncControlHighlights();
         refreshStatus();
         setInterval(refreshStatus, 4000);
-        startMarketChart();
     </script>
 </body>
 </html>
@@ -3652,52 +3559,6 @@ async def dashboard():
         content=rendered,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
-
-
-@app.get("/api/market-chart")
-async def get_market_chart(instId: str = "SOL-USDC", bar: str = "15m", limit: int = 100):
-    """Public OKX LIVE market data for dashboard only; never used by trade logic."""
-    symbol = str(instId or "").strip().upper()
-    timeframe = str(bar or "15m").strip().lower()
-    allowed_bars = set(ALLOWED_TIMEFRAMES)
-    if not symbol.endswith("-USDC") or not __import__("re").fullmatch(r"[A-Z0-9]{2,15}-USDC", symbol):
-        return JSONResponse({"code": "-1", "message": "Neplatny obchodny par."}, status_code=400)
-    if timeframe not in allowed_bars:
-        return JSONResponse({"code": "-1", "message": "Nepodporovany casovy interval."}, status_code=400)
-    limit = max(30, min(300, int(limit)))
-    candle_res, ticker_res = await asyncio.gather(
-        okx_public_request(f"/api/v5/market/candles?instId={symbol}&bar={timeframe}&limit={limit}"),
-        okx_public_request(f"/api/v5/market/ticker?instId={symbol}"),
-    )
-    if candle_res.get("code") != "0" or not candle_res.get("data"):
-        return JSONResponse({"code": "-1", "message": "OKX nevratil svieckove data.", "detail": candle_res.get("msg", "")}, status_code=502)
-    if ticker_res.get("code") != "0" or not ticker_res.get("data"):
-        return JSONResponse({"code": "-1", "message": "OKX nevratil ticker.", "detail": ticker_res.get("msg", "")}, status_code=502)
-    candles = []
-    for row in reversed(candle_res["data"]):
-        if len(row) < 6:
-            continue
-        candles.append({
-            "time": int(safe_float(row[0]) / 1000),
-            "open": safe_float(row[1]), "high": safe_float(row[2]),
-            "low": safe_float(row[3]), "close": safe_float(row[4]),
-            "volume": safe_float(row[5]),
-            "confirmed": str(row[8]) == "1" if len(row) > 8 else False,
-        })
-    ticker = ticker_res["data"][0]
-    last = safe_float(ticker.get("last"))
-    open24 = safe_float(ticker.get("open24h"))
-    return JSONResponse({
-        "code": "0", "symbol": symbol, "bar": timeframe,
-        "ticker": {
-            "last": last,
-            "change_pct": ((last / open24) - 1.0) * 100.0 if open24 > 0 else 0.0,
-            "volume_24h": safe_float(ticker.get("volCcy24h", ticker.get("vol24h", 0))),
-        },
-        "candles": candles,
-        "source": "OKX_PUBLIC_LIVE",
-        "display_only": True,
-    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
