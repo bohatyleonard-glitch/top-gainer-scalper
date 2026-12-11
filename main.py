@@ -1313,21 +1313,22 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 use_ha=use_ha,
             )
 
-        # RSI poistka je vzdy skutocna HMA, nezavisla od Trend MA strategie a jej typu.
+        # RSI HMA poistka je vzdy samostatna skutocna HMA.
+        # Nepouziva vysledok samostatnej Trend MA strategie, aby jej nastavenie
+        # ani typ ciary nemenili spravanie RSI poistky.
+        # Neutralny stav je pre poistku skutocne NEUTRAL (nie drzany predchadzajuci trend),
+        # a preto pri zapnutej poistke nepovoli novy RSI LONG nakup.
         if rsi_enabled and hma_rsi_filter_enabled:
-            if trend_ma_enabled and trend_ma_type == "HMA":
-                hma_filter_info = trend_info
-            else:
-                hma_filter_info = compute_trend_ma_pro_series(
-                    eval_candles,
-                    ma_type="HMA",
-                    ma_len=trend_ma_len,
-                    ma_src=trend_ma_src,
-                    slope_bars=trend_ma_slope_bars,
-                    require_price_pos=trend_ma_req_pos,
-                    use_neutral_zone=trend_ma_use_neutral,
-                    use_ha=use_ha,
-                )
+            hma_filter_info = compute_trend_ma_pro_series(
+                eval_candles,
+                ma_type="HMA",
+                ma_len=trend_ma_len,
+                ma_src=trend_ma_src,
+                slope_bars=trend_ma_slope_bars,
+                require_price_pos=trend_ma_req_pos,
+                use_neutral_zone=True,
+                use_ha=use_ha,
+            )
 
         display_trend_info = trend_info or hma_filter_info
         if display_trend_info is not None:
