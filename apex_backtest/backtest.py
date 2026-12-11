@@ -251,6 +251,10 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
                 if i > 0 and obj["rsi"][i] is not None and obj["rsi"][i] <= 50.0:
                     saw_rsi_reset[sym] = True
                 continue
+            # Source APEX marks the fresh-buy reset when current OR previous RSI is <= the highest BUY level.
+            if i > 0 and ((obj["rsi"][i] is not None and obj["rsi"][i] <= 50.0) or
+                          (obj["rsi"][i - 1] is not None and obj["rsi"][i - 1] <= 50.0)):
+                saw_rsi_reset[sym] = True
             if sym in last_exit:
                 if ts - last_exit[sym] < cooldown_ms:
                     continue
@@ -275,6 +279,38 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
             cash -= budget + entry_fee
             awaiting_fresh[sym] = False
             saw_rsi_reset[sym] = False
+
+            # The position is live from this candle's open, so its remaining OHLC range
+            # must be checked too (otherwise same-candle initial stops would be missed).
+            entry_row = obj["rows"][i]
+            old_entry_stop = pos.stop
+            pos.highest = max(pos.highest, entry_row["high"])
+            if pos.highest >= pos.entry_price * 1.01:
+                pos.ttp_active = True
+                pos.stop = max(pos.stop, pos.entry_price * 1.01, pos.highest * (1.0 - 0.0035))
+            if be_variant and pos.highest >= pos.entry_price * 1.006:
+                pos.be_active = True
+                pos.stop = max(pos.stop, pos.entry_price * 1.0045)
+            if entry_row["low"] <= pos.stop:
+                # If both the original SL and a newly raised stop are within this
+                # candle, choose the lower/original stop as the conservative fill.
+                fill = old_entry_stop if entry_row["low"] <= old_entry_stop else pos.stop
+                ambiguous = pos.stop > old_entry_stop and entry_row["low"] <= pos.stop
+                if ambiguous:
+                    pos.ambiguous = True
+                    ambiguous_bars += 1
+                reason = "TTP" if pos.ttp_active and fill >= pos.entry_price * 1.01 else (
+                    "BE +0.45%" if pos.be_active and fill >= pos.entry_price * 1.0045 else "SL -1.20%")
+                trade = _close_position(pos, ts, fill, reason, fee_rate, slip, be_variant)
+                trades.append(trade)
+                cash += pos.quantity * trade.exit_price - (pos.quantity * trade.exit_price * fee_rate)
+                last_exit[sym] = ts
+                awaiting_fresh[sym] = True
+                saw_rsi_reset[sym] = False
+                del positions[sym]
+            elif obj["sell"][i]:
+                # A confirmed sell at this candle close exits at the next candle open.
+                pos.__dict__["pending_sell"] = True
 
     # Close remaining positions at the last available close for transparent mark-to-market.
     for sym, pos in list(positions.items()):
