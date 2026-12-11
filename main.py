@@ -146,6 +146,8 @@ SETTINGS = {
     "ttp_enabled": True,
     "ttp_lock_pct": 1.0,
     "ttp_trail_pct": 0.35,
+    "be_enabled": False,
+    "be_activation_pct": 0.50,
 }
 
 
@@ -292,6 +294,8 @@ def load_persistent_data():
             SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
             SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
+            SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", False))
+            SETTINGS["be_activation_pct"] = max(0.05, min(10.0, safe_float(SETTINGS.get("be_activation_pct"), 0.50)))
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -1636,7 +1640,10 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "current_price": current_price,
             "highest_price": current_price,
             "ttp_active": False,
+            "be_active": False,
+            "be_stop_price": 0.0,
             "candle_sl_active": candle_sl_active,
+            "candle_sl_stop_price": initial_stop if candle_sl_active else 0.0,
             "candle_sl_lookback": candle_sl_lookback,
             "active_stop_price": initial_stop,
             "amount": coin_amount,
@@ -1823,6 +1830,10 @@ async def positions_exit_monitor_loop():
             ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
             ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
+            be_enabled = bool(SETTINGS.get("be_enabled", False))
+            be_activation_pct = max(0.05, min(10.0, safe_float(SETTINGS.get("be_activation_pct"), 0.50)))
+            # BE always accounts for both entry and exit taker fees, independently of PnL display simulation.
+            be_fee_rate = min(0.05, max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10)) / 100.0)
             rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
             rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
             trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
@@ -1883,39 +1894,80 @@ async def positions_exit_monitor_loop():
                         trade["ttp_active"] = False
                         state_changed = True
 
-                active_stop_price = 0.0
+                # Zakladna ochrana: povodny SL / Knot SL / TTP zostava zachovana.
+                base_stop_price = 0.0
+                ttp_stop_price = 0.0
                 is_candle_sl = False
                 if ttp_enabled and ttp_active:
                     floor_price = entry_p * (1.0 + ttp_lock_pct / 100.0)
                     trail_price = highest_p * (1.0 - ttp_trail_pct / 100.0)
-                    active_stop_price = max(floor_price, trail_price)
+                    ttp_stop_price = max(floor_price, trail_price)
+                    base_stop_price = ttp_stop_price
                 elif candle_sl_enabled:
-                    saved_stop = safe_float(trade.get("active_stop_price"), 0.0)
+                    saved_stop = safe_float(
+                        trade.get("candle_sl_stop_price"),
+                        safe_float(trade.get("active_stop_price"), 0.0),
+                    )
                     if bool(trade.get("candle_sl_active", False)) and 0 < saved_stop < entry_p:
-                        active_stop_price = saved_stop
+                        trade["candle_sl_stop_price"] = saved_stop
+                        base_stop_price = saved_stop
                         is_candle_sl = True
                     elif sl_enabled:
-                        active_stop_price = entry_p * (1.0 - sl_pct / 100.0)
+                        base_stop_price = entry_p * (1.0 - sl_pct / 100.0)
                 elif sl_enabled:
-                    active_stop_price = entry_p * (1.0 - sl_pct / 100.0)
+                    base_stop_price = entry_p * (1.0 - sl_pct / 100.0)
 
+                # Break Even: prepinač povoľuje nové aktivácie; už aktivovaná ochrana zostáva pre danú pozíciu zachovaná.
+                be_active = bool(trade.get("be_active", False))
+                be_stop_price = 0.0
+                if be_enabled and not be_active:
+                    # Cena potrebna na dosiahnutie cieloveho cisteho zisku po vstupnom aj vystupnom poplatku.
+                    be_trigger_price = (
+                        entry_p * (1.0 + be_fee_rate) * (1.0 + be_activation_pct / 100.0)
+                        / max(1e-9, (1.0 - be_fee_rate))
+                    )
+                    if highest_p >= be_trigger_price:
+                        be_active = True
+                        trade["be_active"] = True
+                        # Ulozime vypocitanu BE cenu pri aktivacii, aby ju neskorsia zmena poplatku neposuvala.
+                        be_stop_price = entry_p * (1.0 + be_fee_rate) / max(1e-9, (1.0 - be_fee_rate))
+                        trade["be_stop_price"] = be_stop_price
+                        state_changed = True
+                        log_event(
+                            f"BREAK EVEN AKTIVOVANY [{symbol}]: cisty zisk dosiahol +{be_activation_pct:.2f}% -> ochrana vstupnej ceny po poplatkoch.",
+                            persist=False,
+                        )
+                if be_active:
+                    be_stop_price = safe_float(trade.get("be_stop_price"), 0.0)
+                    if be_stop_price <= 0:
+                        be_stop_price = entry_p * (1.0 + be_fee_rate) / max(1e-9, (1.0 - be_fee_rate))
+                        trade["be_stop_price"] = be_stop_price
+
+                active_stop_price = max(base_stop_price, be_stop_price)
                 prev_stop = safe_float(trade.get("active_stop_price"), 0.0)
+                prev_stop_type = str(trade.get("active_stop_type", ""))
                 trade["active_stop_price"] = active_stop_price
-                if abs(active_stop_price - prev_stop) > 1e-9 or state_changed:
+                trade["active_stop_type"] = (
+                    "TTP" if ttp_stop_price > 0 and ttp_stop_price >= be_stop_price and ttp_stop_price >= base_stop_price
+                    else "BE" if be_stop_price > 0 and be_stop_price >= base_stop_price
+                    else "CANDLE_SL" if is_candle_sl and base_stop_price > 0
+                    else "SL" if base_stop_price > 0
+                    else "OFF"
+                )
+                if abs(active_stop_price - prev_stop) > 1e-9 or trade["active_stop_type"] != prev_stop_type or state_changed:
                     save_persistent_data()
 
-                if ttp_enabled and ttp_active and active_stop_price > 0 and current_price <= active_stop_price:
-                    locked_gain_pct = ((active_stop_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-                    rsn = f"TTP Exit (+{locked_gain_pct:.2f}% lock / trail {ttp_trail_pct:.2f}%)"
-                    log_event(f"SIGNAL PREDAJA [{symbol}]: {rsn} -> odosielam predaj.")
-                    await close_trade_position(coin, rsn)
-                    continue
-
-                if not (ttp_enabled and ttp_active) and active_stop_price > 0 and current_price <= active_stop_price:
-                    if is_candle_sl:
+                if active_stop_price > 0 and current_price <= active_stop_price:
+                    stop_type = str(trade.get("active_stop_type", "SL"))
+                    if stop_type == "TTP":
+                        locked_gain_pct = ((active_stop_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+                        rsn = f"TTP Exit (+{locked_gain_pct:.2f}% lock / trail {ttp_trail_pct:.2f}%)"
+                    elif stop_type == "BE":
+                        rsn = f"Break Even (ochrana vstupu po poplatkoch @ {active_stop_price:.8f})"
+                    elif stop_type == "CANDLE_SL":
                         lb_used = int(safe_float(trade.get("candle_sl_lookback"), candle_sl_lookback))
                         rsn = f"Knot SL ({lb_used}sv {mode_lbl} @ {active_stop_price:.4f})"
-                    elif sl_enabled:
+                    elif stop_type == "SL":
                         rsn = f"Stop-Loss (-{sl_pct:.2f}%)"
                     else:
                         rsn = ""
@@ -1932,7 +1984,8 @@ async def positions_exit_monitor_loop():
                         await close_trade_position(coin, sell_rsn, sell_candle_ts=sig.get("signal_candle_ts", ""))
                         continue
 
-                ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | SL: {active_stop_price:.4f}" if active_stop_price > 0 else "")
+                stop_type_lbl = str(trade.get("active_stop_type", "OFF"))
+                ttp_tag = f" | {stop_type_lbl}: {active_stop_price:.4f}" if active_stop_price > 0 else ""
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%{ttp_tag})"
                 await asyncio.sleep(0.2)
         except Exception as e:
@@ -2153,6 +2206,8 @@ async def update_engine_settings(request: Request):
         SETTINGS["ttp_enabled"] = bool(p.get("ttp_enabled", SETTINGS["ttp_enabled"]))
         SETTINGS["ttp_lock_pct"] = max(0.05, min(50.0, float(p.get("ttp_lock_pct", SETTINGS["ttp_lock_pct"]))))
         SETTINGS["ttp_trail_pct"] = max(0.05, min(25.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
+        SETTINGS["be_enabled"] = bool(p.get("be_enabled", SETTINGS.get("be_enabled", False)))
+        SETTINGS["be_activation_pct"] = max(0.05, min(10.0, float(p.get("be_activation_pct", SETTINGS.get("be_activation_pct", 0.50)))))
 
         if prev_mode != SETTINGS["candle_type"]:
             MARKET_SCANNER_CACHE.clear()
@@ -2167,7 +2222,8 @@ async def update_engine_settings(request: Request):
         log_event(
             f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI ({'ON' if SETTINGS['rsi_enabled'] else 'OFF'}) ({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | Trend MA: {tma_lbl} | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
-            f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
+            f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'}) | "
+            f"BE: +{SETTINGS['be_activation_pct']:.2f}% ({'ON' if SETTINGS['be_enabled'] else 'OFF'})",
             persist=True,
         )
         return JSONResponse({"status": "success", "settings": SETTINGS})
@@ -2693,12 +2749,42 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .settings-row {
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 12px;
-            padding: 12px 16px;
+            gap: 14px;
+            padding: 16px 18px;
             border-bottom: 1px solid var(--border-line);
+            background: var(--bg-surface);
+        }
+
+        .settings-row:nth-child(even) {
+            background: color-mix(in srgb, var(--bg-surface) 94%, var(--bg-canvas));
+        }
+
+        .settings-cat {
+            padding-top: 5px;
+            line-height: 1.5;
+        }
+
+        .fields {
+            gap: 12px 18px;
+            min-width: 0;
+        }
+
+        .field {
+            min-height: 30px;
+            padding: 4px 7px;
+            border-radius: 5px;
+            background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
+        }
+
+        .settings-help {
+            width: 100%;
+            color: var(--text-muted);
+            font-size: 0.72rem;
+            line-height: 1.5;
+            margin-top: 2px;
         }
 
         .settings-row:last-child {
@@ -2962,12 +3048,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         <section class="section">
             <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Strategia &amp; Ochrana</div>
-                <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOZIT VSETKY NASTAVENIA</button>
+                <div class="section-title"><span class="section-dot"></span>Nastavenia stratégie a ochrany</div>
+                <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ NASTAVENIA</button>
             </div>
+            <div class="settings-help" style="padding:0 2px 12px 2px;">Nastavenia sú rozdelené podľa funkcie. RSI/HMA riadia vstupy, SL/BE/TTP chránia otvorené LONG pozície. Zmeny sa uložia až po stlačení tlačidla.</div>
             <div class="panel">
                 <div class="settings-row">
-                    <div class="settings-cat">01 / RSI INDIKATOR (TV)</div>
+                    <div class="settings-cat">01 · VSTUPY<br>RSI STRATÉGIA</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
@@ -3035,7 +3122,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">01B / TREND MA INDIKATOR</div>
+                    <div class="settings-cat">02 · VSTUPNÝ FILTER<br>HMA / TREND MA</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-trend-ma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
@@ -3091,7 +3178,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
+                    <div class="settings-cat">03 · OCHRANA POZÍCIE<br>SL / BE / TTP</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
@@ -3114,6 +3201,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             </select>
                         </label>
                         <label class="field">
+                            <input type="checkbox" id="s-be-enabled" {% if SETTINGS.be_enabled %}checked{% endif %}>
+                            <b>Break Even (BE)</b>
+                        </label>
+                        <label class="field">
+                            Aktivácia BE – čistý zisk (%):
+                            <input type="number" id="s-be-activation" class="input-num" step="0.05" min="0.05" max="10" value="{{ SETTINGS.be_activation_pct }}">
+                        </label>
+                        <label class="field">
                             <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
                             <b>TTP &amp; Lock Aktivny</b>
                         </label>
@@ -3125,11 +3220,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             TTP odstup (%):
                             <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
                         </label>
+                        <div class="settings-help">BE sa aktivuje po dosiahnutí zvoleného čistého zisku. Ochranná cena pokrýva vstupný aj výstupný poplatok. Ak je TTP vyššie, zostáva rozhodujúce TTP.</div>
                     </div>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">03 / MOTOR &amp; POPLATKY</div>
+                    <div class="settings-cat">04 · MOTOR<br>COOLDOWN / POPLATKY</div>
                     <div class="fields">
                         <label class="field">
                             Pauza po predaji (s):
@@ -3148,7 +3244,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 <div class="settings-row">
                     <div class="settings-cat" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
-                        <span>04 / POZNÁMKOVÝ BLOK</span>
+                        <span>05 · POZNÁMKY</span>
                         <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
                     </div>
                     <div class="fields" style="width:100%;">
@@ -3427,6 +3523,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 candle_sl_lookback: parseInt(document.getElementById("s-candle-sl-lookback").value, 10),
                 ttp_enabled: document.getElementById("s-ttp-enabled").checked,
                 ttp_lock_pct: parseFloat(document.getElementById("s-ttp-lock").value),
+                be_enabled: document.getElementById("s-be-enabled").checked,
+                be_activation_pct: parseFloat(document.getElementById("s-be-activation").value),
                 ttp_trail_pct: parseFloat(document.getElementById("s-ttp-trail").value),
             };
             const r = await fetch("/api/update-engine-settings", {
@@ -3519,8 +3617,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const u = Number(t.live_pnl_usdc || 0);
                         const cls = u >= 0 ? "text-green" : "text-red";
                         const stopVal = Number(t.active_stop_price || 0);
+                        const stopType = String(t.active_stop_type || (t.ttp_active ? "TTP" : "SL"));
+                        const stopClass = stopType === "TTP" || stopType === "BE" ? "tag-green" : (stopType === "OFF" ? "tag-muted" : "tag-red");
                         const stopTxt = stopVal > 0
-                            ? (t.ttp_active ? '<span class="tag tag-green">TTP · ' + stopVal.toFixed(4) + '</span>' : '<span class="tag tag-red">SL · ' + stopVal.toFixed(4) + '</span>')
+                            ? '<span class="tag ' + stopClass + '">' + escapeHtml(stopType) + ' · ' + stopVal.toFixed(4) + '</span>'
                             : '<span class="tag tag-muted">OFF</span>';
                         return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
