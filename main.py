@@ -2420,12 +2420,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
-        html, body {
-            width: 100%;
-            max-width: 100vw;
-            overflow-x: hidden;
-        }
-
         body {
             background-color: var(--bg-void);
             background-image:
@@ -2434,82 +2428,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             color: var(--text-white);
             font-family: var(--font-sans);
             min-height: 100vh;
-            padding: 8px 14px 10px;
+            padding: 16px 20px 36px;
             -webkit-font-smoothing: antialiased;
             font-variant-numeric: tabular-nums;
-            display: flex;
-            flex-direction: column;
         }
 
         .container {
-            width: 100%;
-            max-width: 100%;
+            max-width: 1380px;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
-            gap: 9px;
-            flex: 1;
-        }
-
-        @media (min-width: 1081px) {
-            html, body {
-                height: 100vh;
-                max-height: 100vh;
-                overflow: hidden;
-            }
-            .container {
-                height: 100%;
-                justify-content: space-between;
-            }
-            .topbar {
-                padding: 2px 2px;
-            }
-            .brand-logo {
-                width: 36px;
-                height: 36px;
-            }
-            .brand-text h1 {
-                font-size: 1.25rem;
-            }
-            .kpi-card {
-                padding: 10px 14px;
-            }
-            .kpi-icon-box {
-                width: 38px;
-                height: 38px;
-            }
-            .kpi-main {
-                font-size: 1.15rem;
-            }
-            .apex-card {
-                padding: 11px 15px;
-                gap: 8px;
-            }
-            .prot-row {
-                padding: 4px 9px;
-            }
-            .grid-main-bottom {
-                flex: 1;
-                min-height: 0;
-            }
-            .grid-main-bottom > .apex-card,
-            .right-stack {
-                min-height: 0;
-            }
-            .table-wrap {
-                overflow-y: auto;
-                overflow-x: hidden;
-                max-height: 100%;
-            }
-            .apex-table th {
-                padding: 6px 8px;
-            }
-            .apex-table td {
-                padding: 6px 8px;
-            }
-            .bottom-bar {
-                padding: 8px 14px;
-            }
+            gap: 14px;
         }
 
         /* ================= TOP BAR ================= */
