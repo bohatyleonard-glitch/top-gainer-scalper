@@ -184,6 +184,14 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
             row = data[sym]["rows"][i]
             pos = positions[sym]
             o, h, l = row["open"], row["high"], row["low"]
+            # A SELL signal confirmed on the previous candle is executed at this open.
+            if getattr(pos, "pending_sell", False):
+                trade = _close_position(pos, ts, o, "RSI SELL <60", fee_rate, slip, be_variant)
+                trades.append(trade); cash += pos.invested + trade.net_pnl
+                last_exit[sym] = ts; awaiting_fresh[sym] = True; saw_rsi_reset[sym] = False
+                del positions[sym]
+                continue
+
             # A gap through an already active stop is filled at the open.
             if pos.stop > 0 and o <= pos.stop:
                 trade = _close_position(pos, ts, o, "STOP/GAP", fee_rate, slip, be_variant)
@@ -229,23 +237,9 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
                 del positions[sym]
                 continue
 
-            # Indicator SELL is known only at candle close and is executed at next candle open.
+            # Signal is confirmed at this candle close; fill only at the next candle open.
             if data[sym]["sell"][i]:
-                # Mark a pending exit to be executed at the next available candle open.
                 pos.__dict__["pending_sell"] = True
-
-        # Execute pending indicator sells at the current candle open.
-        # (A sell detected above is deliberately not executed on its signal candle.)
-        for _, sym, i in batch:
-            if sym not in positions:
-                continue
-            pos = positions[sym]
-            if getattr(pos, "pending_sell", False):
-                row = data[sym]["rows"][i]
-                trade = _close_position(pos, ts, row["open"], "RSI SELL <60", fee_rate, slip, be_variant)
-                trades.append(trade); cash += pos.invested + trade.net_pnl
-                last_exit[sym] = ts; awaiting_fresh[sym] = True; saw_rsi_reset[sym] = False
-                del positions[sym]
 
         # Fresh BUYs are filled at this candle open when the previous candle crossed.
         for _, sym, i in batch:
@@ -278,6 +272,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
                 stop=entry * 0.988, highest=entry,
             )
             positions[sym] = pos
+            cash -= budget
             awaiting_fresh[sym] = False
             saw_rsi_reset[sym] = False
 
