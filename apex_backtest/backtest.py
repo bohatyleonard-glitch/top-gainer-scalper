@@ -187,7 +187,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
             # A SELL signal confirmed on the previous candle is executed at this open.
             if getattr(pos, "pending_sell", False):
                 trade = _close_position(pos, ts, o, "RSI SELL <60", fee_rate, slip, be_variant)
-                trades.append(trade); cash += pos.invested + trade.net_pnl
+                trades.append(trade); cash += pos.quantity * trade.exit_price - (pos.quantity * trade.exit_price * fee_rate)
                 last_exit[sym] = ts; awaiting_fresh[sym] = True; saw_rsi_reset[sym] = False
                 del positions[sym]
                 continue
@@ -272,7 +272,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
                 stop=entry * 0.988, highest=entry,
             )
             positions[sym] = pos
-            cash -= budget
+            cash -= budget + entry_fee
             awaiting_fresh[sym] = False
             saw_rsi_reset[sym] = False
 
