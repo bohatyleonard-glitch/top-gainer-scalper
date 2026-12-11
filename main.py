@@ -2384,1231 +2384,1813 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <title>ALGO_TRADING // APEX ENGINE</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>Apex Bot · RSI + HMA Strategy</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-canvas: #F3F4F6;
-            --bg-surface: #FFFFFF;
-            --bg-elevated: #F9FAFB;
-            --bg-subtle: #EAECEF;
-            --border-line: #E2E5EC;
-            --border-strong: #C5CAD6;
+            --bg-void: #070709;
+            --bg-card: #0e0e12;
+            --bg-card-elev: #14141a;
+            --bg-input: #181820;
+            --border-subtle: rgba(255, 136, 0, 0.22);
+            --border-strong: rgba(255, 136, 0, 0.55);
+            --border-dim: rgba(255, 255, 255, 0.08);
+            --glow-orange: 0 0 22px rgba(255, 123, 0, 0.14), inset 0 1px 0 rgba(255, 170, 80, 0.12);
+            --glow-orange-strong: 0 0 26px rgba(255, 123, 0, 0.35);
 
-            --text-main: #111827;
-            --text-muted: #4B5563;
-            --text-faint: #9CA3AF;
+            --text-white: #f8fafc;
+            --text-soft: #cbd5e1;
+            --text-muted: #7c8594;
 
-            --accent-orange: #FF6B00;
-            --accent-orange-hover: #E55F00;
-            --accent-orange-bg: rgba(255, 107, 0, 0.12);
-            --accent-green: #059669;
-            --accent-green-bright: #10B981;
-            --accent-green-bg: rgba(16, 185, 129, 0.14);
-            --accent-red: #DC2626;
-            --accent-red-bg: rgba(220, 38, 38, 0.12);
+            --orange: #ff7b00;
+            --orange-bright: #ff9524;
+            --orange-bg: rgba(255, 123, 0, 0.15);
 
-            --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
-            --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+            --green: #16c75a;
+            --green-bright: #22e56b;
+            --green-bg: rgba(22, 199, 90, 0.16);
+            --green-border: rgba(34, 229, 107, 0.45);
+
+            --red: #ef4444;
+            --red-bg: rgba(239, 68, 68, 0.16);
+
             --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
-        }
-
-        [data-theme="dark"] {
-            --bg-canvas: #0B0E11;
-            --bg-surface: #151A21;
-            --bg-elevated: #1B212A;
-            --bg-subtle: #222934;
-            --border-line: #232A34;
-            --border-strong: #374151;
-
-            --text-main: #F3F4F6;
-            --text-muted: #9CA3AF;
-            --text-faint: #6B7280;
-
-            --accent-orange: #FF7A1A;
-            --accent-orange-hover: #FF8C38;
-            --accent-orange-bg: rgba(255, 122, 26, 0.16);
-            --accent-green: #00E676;
-            --accent-green-bright: #00E676;
-            --accent-green-bg: rgba(0, 230, 118, 0.14);
-            --accent-red: #FF4D4F;
-            --accent-red-bg: rgba(255, 77, 79, 0.16);
-
-            --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
-            --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
         body {
-            background-color: var(--bg-canvas);
-            color: var(--text-main);
+            background-color: var(--bg-void);
+            background-image:
+                radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 123, 0, 0.16) 0%, transparent 65%),
+                radial-gradient(ellipse 60% 35% at 50% 105%, rgba(255, 123, 0, 0.10) 0%, transparent 60%);
+            color: var(--text-white);
             font-family: var(--font-sans);
-            line-height: 1.45;
-            padding: 16px 18px 84px;
-            transition: background-color 0.18s ease, color 0.18s ease;
+            min-height: 100vh;
+            padding: 16px 20px 36px;
             -webkit-font-smoothing: antialiased;
             font-variant-numeric: tabular-nums;
         }
 
         .container {
-            max-width: 1360px;
-            width: 100%;
+            max-width: 1380px;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
             gap: 14px;
         }
 
-        /* HEADER */
-        .header {
+        /* ================= TOP BAR ================= */
+        .topbar {
             display: flex;
-            justify-content: space-between;
             align-items: center;
-            padding: 14px 18px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 10px;
-            box-shadow: var(--shadow-sm);
+            justify-content: space-between;
             flex-wrap: wrap;
-            gap: 14px;
+            gap: 12px;
+            padding: 6px 4px;
         }
 
-        .brand-wrap {
+        .brand-area {
             display: flex;
-            flex-direction: column;
-            gap: 6px;
+            align-items: center;
+            gap: 12px;
         }
 
-        .brand-title {
+        .brand-logo {
+            width: 44px;
+            height: 44px;
+            border-radius: 10px;
+            background: linear-gradient(145deg, rgba(255, 123, 0, 0.22), rgba(255, 123, 0, 0.04));
+            border: 1px solid var(--border-strong);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: var(--glow-orange);
+            color: var(--orange-bright);
+        }
+
+        .brand-text h1 {
+            font-size: 1.45rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            line-height: 1.15;
+            color: var(--text-white);
+        }
+
+        .brand-text p {
+            font-size: 0.78rem;
+            color: var(--text-soft);
+            font-weight: 500;
+        }
+
+        .topbar-status-group {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .bot-status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            padding: 7px 16px;
+            border-radius: 999px;
+            background: rgba(22, 199, 90, 0.14);
+            border: 1px solid var(--green-border);
+            color: var(--text-white);
+            font-size: 0.85rem;
+            font-weight: 600;
+            box-shadow: 0 0 18px rgba(34, 229, 107, 0.16);
+        }
+
+        .bot-status-pill.paused {
+            background: rgba(239, 68, 68, 0.14);
+            border-color: rgba(239, 68, 68, 0.45);
+            box-shadow: 0 0 18px rgba(239, 68, 68, 0.15);
+        }
+
+        .status-led {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            background: var(--green-bright);
+            box-shadow: 0 0 10px var(--green-bright);
+        }
+
+        .bot-status-pill.paused .status-led {
+            background: var(--red);
+            box-shadow: 0 0 10px var(--red);
+        }
+
+        .top-meta-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 0.82rem;
+            color: var(--text-soft);
+            padding: 0 10px;
+            border-left: 1px solid var(--border-dim);
+        }
+
+        .top-meta-item b {
+            color: var(--text-white);
             font-family: var(--font-mono);
-            font-size: 1.05rem;
-            font-weight: 700;
-            letter-spacing: 0.03em;
-            color: var(--text-main);
+            font-size: 0.82rem;
+        }
+
+        .topbar-right {
             display: flex;
             align-items: center;
             gap: 10px;
         }
 
-        .brand-badge {
-            background: var(--accent-orange-bg);
-            color: var(--accent-orange);
-            border: 1px solid var(--accent-orange);
-            font-size: 0.64rem;
-            font-weight: 700;
-            padding: 2px 8px;
-            border-radius: 5px;
-            letter-spacing: 0.06em;
+        .mode-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 14px;
+            border-radius: 10px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-dim);
+            color: var(--text-white);
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: border-color 0.15s;
         }
 
-        .brand-sub {
+        .mode-chip:hover {
+            border-color: var(--border-strong);
+        }
+
+        .btn-stop-main {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 9px 20px;
+            border-radius: 10px;
+            border: none;
+            background: linear-gradient(180deg, #ff9924 0%, #ff6b00 100%);
+            color: #ffffff;
+            font-size: 0.88rem;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            cursor: pointer;
+            box-shadow: 0 0 24px rgba(255, 115, 0, 0.45);
+            transition: transform 0.12s, filter 0.15s;
+        }
+
+        .btn-stop-main:hover {
+            filter: brightness(1.08);
+            transform: translateY(-1px);
+        }
+
+        .btn-stop-main.is-paused {
+            background: linear-gradient(180deg, #22e56b 0%, #12a849 100%);
+            color: #04170b;
+            box-shadow: 0 0 24px rgba(34, 229, 107, 0.4);
+        }
+
+        /* ================= 4 KPI CARDS ================= */
+        .kpi-row {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 14px;
+        }
+
+        .kpi-card {
+            background: linear-gradient(180deg, #131318 0%, #0b0b0e 100%);
+            border: 1px solid var(--border-subtle);
+            border-radius: 14px;
+            padding: 15px 18px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            box-shadow: var(--glow-orange);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .kpi-card::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 16px;
+            right: 16px;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(255, 145, 36, 0.6), transparent);
+        }
+
+        .kpi-icon-box {
+            width: 44px;
+            height: 44px;
+            border-radius: 11px;
+            background: rgba(255, 123, 0, 0.12);
+            border: 1px solid rgba(255, 123, 0, 0.35);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--orange-bright);
+            flex-shrink: 0;
+        }
+
+        .kpi-info {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+
+        .kpi-title {
+            font-size: 0.78rem;
+            color: var(--text-soft);
+            font-weight: 500;
+        }
+
+        .kpi-main {
+            font-family: var(--font-mono);
+            font-size: 1.32rem;
+            font-weight: 700;
+            color: var(--text-white);
+            line-height: 1.25;
+            margin-top: 2px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .kpi-sub {
+            font-family: var(--font-mono);
+            font-size: 0.76rem;
+            font-weight: 600;
+            color: var(--orange-bright);
+            margin-top: 2px;
+        }
+
+        .kpi-sub.green { color: var(--green-bright); }
+        .kpi-sub.red { color: var(--red); }
+
+        /* ================= NUMBERED CARDS (1-4) ================= */
+        .grid-2col {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
+        }
+
+        .grid-main-bottom {
+            display: grid;
+            grid-template-columns: 1.55fr 1fr;
+            gap: 14px;
+            align-items: stretch;
+        }
+
+        .apex-card {
+            background: linear-gradient(180deg, #121217 0%, #0b0b0e 100%);
+            border: 1px solid var(--border-subtle);
+            border-radius: 15px;
+            padding: 16px 20px;
+            box-shadow: var(--glow-orange);
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 12px;
+            position: relative;
+        }
+
+        .apex-card::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 24px;
+            right: 24px;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(255, 145, 36, 0.5), transparent);
+        }
+
+        .card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .card-head-left {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+        }
+
+        .step-badge {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: linear-gradient(180deg, #ff9924 0%, #ff6b00 100%);
+            color: #0b0b0e;
+            font-weight: 800;
+            font-size: 0.88rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 0 12px rgba(255, 123, 0, 0.45);
+            flex-shrink: 0;
+        }
+
+        .card-head h2 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--text-white);
+            letter-spacing: -0.01em;
+        }
+
+        /* ================= ON / OFF PILL TOGGLE ================= */
+        .pill-toggle {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 48px;
+            height: 25px;
+            padding: 0 11px;
+            border-radius: 999px;
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: #23232c;
+            color: var(--text-muted);
+            cursor: pointer;
+            transition: all 0.15s ease;
+            user-select: none;
+        }
+
+        .pill-toggle.on {
+            background: linear-gradient(180deg, #2be873 0%, #16b853 100%);
+            border-color: rgba(43, 232, 115, 0.65);
+            color: #03170a;
+            box-shadow: 0 0 14px rgba(34, 229, 107, 0.35);
+        }
+
+        /* ================= CARD 1: RSI STRATEGY ================= */
+        .rsi-split {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 18px;
+            align-items: center;
+        }
+
+        .rsi-col-left {
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+            padding-right: 16px;
+            border-right: 1px solid var(--border-dim);
+        }
+
+        .rsi-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            color: var(--text-white);
+        }
+
+        .rsi-row-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .inline-val-input {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: var(--text-soft);
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            font-weight: 700;
+            width: 52px;
+            padding: 2px 5px;
+            border-radius: 6px;
+            text-align: center;
+            transition: border-color 0.15s, color 0.15s;
+        }
+
+        .inline-val-input:focus {
+            outline: none;
+            border-color: var(--orange);
+            color: var(--text-white);
+            background: #1a1a24;
+        }
+
+        .rsi-col-right {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .hma-header-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 0.94rem;
+            font-weight: 700;
+        }
+
+        .hma-subtext {
+            font-size: 0.8rem;
+            color: var(--text-soft);
+        }
+
+        /* ================= CARD 2: POSITION PROTECTION ================= */
+        .prot-list {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+        }
+
+        .prot-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 7px 11px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+            transition: all 0.15s;
+        }
+
+        .prot-row.highlighted {
+            border-color: rgba(255, 136, 0, 0.65);
+            background: rgba(255, 123, 0, 0.06);
+            box-shadow: 0 0 16px rgba(255, 123, 0, 0.14);
+        }
+
+        .prot-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            color: var(--text-white);
+        }
+
+        .prot-icon {
+            color: var(--orange-bright);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 20px;
+        }
+
+        .prot-right {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .pct-input-wrap {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            font-family: var(--font-mono);
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: var(--text-white);
+        }
+
+        .pct-input {
+            background: transparent;
+            border: 1px solid transparent;
+            border-bottom: 1px dashed rgba(255, 255, 255, 0.22);
+            color: var(--text-white);
+            font-family: var(--font-mono);
+            font-size: 0.88rem;
+            font-weight: 700;
+            width: 58px;
+            text-align: right;
+            padding: 2px 4px;
+            border-radius: 5px;
+        }
+
+        .pct-input:hover, .pct-input:focus {
+            outline: none;
+            background: rgba(255, 255, 255, 0.06);
+            border-color: var(--orange);
+        }
+
+        .card-foot-note {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.77rem;
+            color: var(--text-soft);
+            padding-top: 6px;
+            border-top: 1px solid var(--border-dim);
+        }
+
+        .info-i {
+            width: 17px;
+            height: 17px;
+            border-radius: 50%;
+            background: rgba(255, 123, 0, 0.2);
+            border: 1px solid var(--orange);
+            color: var(--orange-bright);
+            font-size: 0.68rem;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        /* ================= CARD 3: TOP 20 SCANNER TABLE ================= */
+        .scanner-meta {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.78rem;
+            color: var(--text-soft);
+        }
+
+        .badge-top20 {
+            padding: 3px 10px;
+            border-radius: 7px;
+            border: 1px solid var(--border-strong);
+            background: rgba(255, 123, 0, 0.14);
+            color: var(--orange-bright);
+            font-weight: 700;
+            font-size: 0.75rem;
+        }
+
+        .table-wrap {
+            width: 100%;
+            overflow-x: auto;
+        }
+
+        .apex-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.83rem;
+        }
+
+        .apex-table th {
+            text-align: left;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--text-muted);
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-dim);
+        }
+
+        .apex-table td {
+            padding: 9px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            color: var(--text-white);
+            vertical-align: middle;
+        }
+
+        .apex-table tr:last-child td {
+            border-bottom: none;
+        }
+
+        .apex-table tr:hover td {
+            background: rgba(255, 255, 255, 0.025);
+        }
+
+        .token-cell {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 700;
+        }
+
+        .token-avatar {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: rgba(255, 123, 0, 0.16);
+            border: 1px solid rgba(255, 123, 0, 0.4);
+            color: var(--orange-bright);
+            font-family: var(--font-mono);
+            font-size: 0.65rem;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .mono-val {
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+        }
+
+        .hma-dot {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 6px;
+        }
+
+        .hma-dot.green { background: var(--green-bright); box-shadow: 0 0 8px var(--green-bright); }
+        .hma-dot.orange { background: var(--orange-bright); box-shadow: 0 0 8px var(--orange-bright); }
+        .hma-dot.red { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+        .pos-pill {
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 999px;
+            border: 1px solid rgba(56, 189, 248, 0.5);
+            background: rgba(56, 189, 248, 0.12);
+            color: #7dd3fc;
             font-family: var(--font-mono);
             font-size: 0.7rem;
+            font-weight: 700;
+        }
+
+        .stav-badge {
+            display: inline-block;
+            padding: 3px 11px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .stav-green {
+            background: rgba(22, 199, 90, 0.16);
+            border: 1px solid rgba(34, 229, 107, 0.5);
+            color: var(--green-bright);
+        }
+
+        .stav-orange {
+            background: linear-gradient(180deg, #ff9924 0%, #e56200 100%);
+            color: #ffffff;
+        }
+
+        .stav-outline {
+            background: rgba(255, 123, 0, 0.1);
+            border: 1px solid rgba(255, 123, 0, 0.55);
+            color: #ffd0a1;
+        }
+
+        .stav-red {
+            background: rgba(239, 68, 68, 0.18);
+            border: 1px solid rgba(239, 68, 68, 0.55);
+            color: #fca5a5;
+        }
+
+        .link-orange {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            color: var(--orange-bright);
+            font-size: 0.8rem;
+            font-weight: 600;
+            background: none;
+            border: none;
+            cursor: pointer;
+            padding: 2px 0;
+        }
+
+        .link-orange:hover {
+            text-decoration: underline;
+        }
+
+        /* ================= CARD 4: BOT STATUS & EVENTS ================= */
+        .right-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .status-rows {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .s-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 0.84rem;
+        }
+
+        .s-row-left {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            color: var(--text-soft);
+        }
+
+        .s-row-right {
+            font-weight: 700;
+            color: var(--text-white);
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+        }
+
+        .state-pill-outline {
+            padding: 4px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--green-border);
+            background: rgba(22, 199, 90, 0.1);
+            color: var(--green-bright);
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .events-list {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            font-size: 0.79rem;
+        }
+
+        .event-item {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            color: var(--text-soft);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .ev-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+
+        .ev-time {
+            font-family: var(--font-mono);
             color: var(--text-muted);
+            font-size: 0.76rem;
+        }
+
+        /* ================= BOTTOM BAR ================= */
+        .bottom-bar {
+            background: linear-gradient(180deg, #131318 0%, #0b0b0e 100%);
+            border: 1px solid var(--border-subtle);
+            border-radius: 15px;
+            padding: 12px 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 14px;
+            box-shadow: var(--glow-orange);
+        }
+
+        .health-box {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .health-check {
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            background: linear-gradient(180deg, #2be873 0%, #14a84b 100%);
+            color: #03170a;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 0 18px rgba(34, 229, 107, 0.4);
+            flex-shrink: 0;
+        }
+
+        .health-text strong {
+            display: block;
+            font-size: 0.88rem;
+            color: var(--green-bright);
+        }
+
+        .health-text span {
+            font-size: 0.76rem;
+            color: var(--text-soft);
+        }
+
+        .bottom-metric {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding-left: 16px;
+            border-left: 1px solid var(--border-dim);
+        }
+
+        .bottom-metric-icon {
+            color: var(--orange-bright);
+            display: flex;
+            align-items: center;
+        }
+
+        .bottom-metric small {
+            display: block;
+            font-size: 0.72rem;
+            color: var(--text-muted);
+        }
+
+        .bottom-metric b {
+            font-family: var(--font-mono);
+            font-size: 0.92rem;
+            color: var(--text-white);
+        }
+
+        .btn-settings-drawer {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            padding: 10px 18px;
+            border-radius: 11px;
+            border: 1px solid var(--border-strong);
+            background: linear-gradient(180deg, rgba(255, 136, 0, 0.22) 0%, rgba(255, 107, 0, 0.1) 100%);
+            color: var(--text-white);
+            font-size: 0.85rem;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 0 18px rgba(255, 123, 0, 0.2);
+            transition: all 0.15s;
+        }
+
+        .btn-settings-drawer:hover {
+            background: linear-gradient(180deg, rgba(255, 136, 0, 0.34) 0%, rgba(255, 107, 0, 0.18) 100%);
+            border-color: var(--orange-bright);
+        }
+
+        /* ================= EXPANDABLE SETTINGS & MANAGEMENT PANEL ================= */
+        .drawer-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(3, 3, 6, 0.82);
+            backdrop-filter: blur(6px);
+            z-index: 900;
+            overflow-y: auto;
+            padding: 24px 16px 48px;
+        }
+
+        .drawer-overlay.open {
+            display: block;
+        }
+
+        .drawer-box {
+            max-width: 1160px;
+            margin: 0 auto;
+            background: #0f0f14;
+            border: 1px solid var(--border-strong);
+            border-radius: 16px;
+            padding: 22px;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85), var(--glow-orange);
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+        }
+
+        .drawer-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid var(--border-dim);
+        }
+
+        .drawer-header h3 {
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: var(--orange-bright);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .drawer-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .btn-ui {
+            padding: 7px 13px;
+            border-radius: 8px;
+            border: 1px solid var(--border-dim);
+            background: #181822;
+            color: var(--text-white);
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.14s;
+        }
+
+        .btn-ui:hover {
+            border-color: var(--border-strong);
+            background: #20202d;
+        }
+
+        .btn-ui.orange {
+            background: var(--orange);
+            border-color: var(--orange);
+            color: #0b0b0e;
+        }
+
+        .btn-ui.green {
+            background: var(--green-bright);
+            border-color: var(--green-bright);
+            color: #04170b;
+        }
+
+        .btn-ui.red {
+            background: var(--red);
+            border-color: var(--red);
+            color: #ffffff;
+        }
+
+        .drawer-tabs {
             display: flex;
             gap: 8px;
             flex-wrap: wrap;
         }
 
-        .meta-pill {
-            background: var(--bg-elevated);
-            border: 1px solid var(--border-line);
-            padding: 2px 8px;
-            border-radius: 5px;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .meta-pill b {
-            color: var(--text-main);
-            font-weight: 700;
-        }
-
-        .actions {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            flex-wrap: wrap;
-        }
-
-        /* BUTTONS */
-        .btn {
-            background: var(--bg-elevated);
-            border: 1px solid var(--border-line);
-            color: var(--text-main);
-            font-family: var(--font-mono);
-            font-size: 0.7rem;
-            font-weight: 600;
-            padding: 6px 11px;
-            border-radius: 6px;
-            cursor: pointer;
-            transition: all 0.14s ease;
-            letter-spacing: 0.02em;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 5px;
-            white-space: nowrap;
-        }
-
-        .btn:hover {
-            border-color: var(--border-strong);
-            background: var(--bg-subtle);
-        }
-
-        .btn-orange {
-            background: var(--accent-orange);
-            border-color: var(--accent-orange);
-            color: #FFFFFF;
-        }
-
-        .btn-orange:hover {
-            background: var(--accent-orange-hover);
-            border-color: var(--accent-orange-hover);
-            color: #FFFFFF;
-        }
-
-        .btn-green {
-            background: var(--accent-green-bright);
-            border-color: var(--accent-green-bright);
-            color: #061A10;
-            font-weight: 700;
-        }
-
-        .btn-green:hover {
-            filter: brightness(1.05);
-            background: var(--accent-green-bright);
-            color: #061A10;
-        }
-
-        .btn-red {
-            background: var(--accent-red);
-            border-color: var(--accent-red);
-            color: #FFFFFF;
-            font-weight: 700;
-        }
-
-        .btn-red:hover:not(:disabled) {
-            filter: brightness(1.06);
-            background: var(--accent-red);
-            color: #FFFFFF;
-        }
-
-        .btn-red:disabled {
-            opacity: 0.32;
-            cursor: not-allowed;
-        }
-
-        .btn-sm {
-            padding: 4px 9px;
-            font-size: 0.67rem;
-            border-radius: 5px;
-        }
-
-        .buy-inline {
-            display: inline-flex;
-            border: 1px solid var(--border-line);
-            border-radius: 6px;
-            overflow: hidden;
-            background: var(--bg-canvas);
-        }
-
-        .buy-inline input {
-            background: transparent;
-            border: none;
-            color: var(--text-main);
-            font-family: var(--font-mono);
-            font-size: 0.7rem;
-            font-weight: 600;
-            padding: 5px 8px;
-            width: 64px;
-            outline: none;
-            text-transform: uppercase;
-        }
-
-        .buy-inline button {
-            border: none;
-            border-radius: 0;
-        }
-
-        /* RIBBON & STATUS */
-        .ribbon {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 10px;
-            padding: 9px 14px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 10px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .ribbon-group {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            flex-wrap: wrap;
-        }
-
-        .ribbon-label {
-            font-family: var(--font-mono);
-            font-size: 0.64rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--text-muted);
-            margin-right: 4px;
-        }
-
-        .status-line {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 10px;
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            padding: 9px 15px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-left: 4px solid var(--accent-orange);
-            border-radius: 8px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .status-left {
-            display: flex;
-            align-items: center;
-            gap: 9px;
-            font-weight: 600;
-        }
-
-        .pulse-dot {
-            display: inline-block;
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background: var(--accent-green-bright);
-            box-shadow: 0 0 8px var(--accent-green-bright);
-            flex-shrink: 0;
-        }
-
-        /* KPI CARDS */
-        .kpi-grid {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 12px;
-        }
-
-        .kpi-item {
-            padding: 13px 16px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 10px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .kpi-label {
-            font-family: var(--font-mono);
-            font-size: 0.63rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--text-muted);
-        }
-
-        .kpi-val {
-            font-family: var(--font-mono);
-            font-size: 1.38rem;
-            font-weight: 700;
-            margin-top: 4px;
-            color: var(--text-main);
-        }
-
-        .kpi-sub {
-            font-family: var(--font-mono);
-            font-size: 0.65rem;
-            color: var(--text-faint);
-            margin-top: 3px;
-        }
-
-        /* COCKPIT TABS */
-        .tabs-nav {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 10px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            padding: 6px;
-            border-radius: 10px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .tabs-list {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
-        .tab-btn {
-            background: transparent;
-            border: 1px solid transparent;
-            color: var(--text-muted);
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            font-weight: 700;
+        .d-tab {
             padding: 7px 14px;
-            border-radius: 7px;
+            border-radius: 8px;
+            border: 1px solid var(--border-dim);
+            background: #15151d;
+            color: var(--text-soft);
+            font-size: 0.8rem;
+            font-weight: 700;
             cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 7px;
-            transition: all 0.15s ease;
         }
 
-        .tab-btn:hover {
-            color: var(--text-main);
-            background: var(--bg-elevated);
+        .d-tab.active {
+            background: var(--orange);
+            border-color: var(--orange);
+            color: #0b0b0e;
         }
 
-        .tab-btn.active {
-            background: var(--accent-orange);
-            color: #FFFFFF;
-            box-shadow: 0 2px 6px rgba(255, 107, 0, 0.25);
-        }
-
-        .tab-count {
-            background: rgba(0, 0, 0, 0.16);
-            padding: 1px 6px;
-            border-radius: 4px;
-            font-size: 0.64rem;
-        }
-
-        .tab-btn:not(.active) .tab-count {
-            background: var(--bg-subtle);
-            color: var(--text-main);
-        }
-
-        .tab-pane {
+        .d-pane {
             display: none;
             flex-direction: column;
             gap: 14px;
         }
 
-        .tab-pane.active {
+        .d-pane.active {
             display: flex;
         }
 
-        /* SECTIONS & PANELS */
-        .section {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .section-head {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        .section-title {
-            font-family: var(--font-mono);
-            font-size: 0.78rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: var(--text-main);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .section-dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 2px;
-            background: var(--accent-orange);
-            display: inline-block;
-        }
-
-        .panel {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 10px;
-            overflow: hidden;
-            box-shadow: var(--shadow-sm);
-        }
-
-        /* 2-COLUMN SETTINGS GRID */
-        .settings-grid {
+        .cfg-grid {
             display: grid;
             grid-template-columns: repeat(2, 1fr);
             gap: 14px;
         }
 
-        .settings-card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-line);
-            border-radius: 10px;
-            padding: 16px;
+        .cfg-section {
+            background: #14141b;
+            border: 1px solid var(--border-dim);
+            border-radius: 12px;
+            padding: 14px 16px;
             display: flex;
             flex-direction: column;
-            gap: 12px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .settings-card-full {
-            grid-column: 1 / -1;
-        }
-
-        .card-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding-bottom: 10px;
-            border-bottom: 1px solid var(--border-line);
             gap: 10px;
         }
 
-        .card-title {
-            font-family: var(--font-mono);
-            font-size: 0.74rem;
-            font-weight: 700;
-            color: var(--accent-orange);
+        .cfg-section h4 {
+            font-size: 0.84rem;
+            color: var(--orange-bright);
             text-transform: uppercase;
-            letter-spacing: 0.05em;
+            letter-spacing: 0.04em;
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--border-dim);
         }
 
-        .fields {
+        .chip-group {
             display: flex;
-            align-items: center;
-            gap: 10px 12px;
             flex-wrap: wrap;
-            font-size: 0.74rem;
-            color: var(--text-main);
-        }
-
-        .field {
-            display: inline-flex;
-            align-items: center;
             gap: 6px;
-            min-height: 30px;
-            padding: 4px 8px;
-            border-radius: 6px;
-            background: var(--bg-elevated);
-            border: 1px solid var(--border-line);
         }
 
-        .settings-help {
-            width: 100%;
-            color: var(--text-muted);
-            font-size: 0.7rem;
-            line-height: 1.45;
-            padding: 7px 10px;
-            background: var(--bg-elevated);
-            border-radius: 6px;
-            border-left: 3px solid var(--border-strong);
-        }
-
-        .input-num, .select-ctl {
-            background: var(--bg-canvas);
-            border: 1px solid var(--border-line);
-            color: var(--text-main);
+        .chip-btn {
+            padding: 5px 10px;
+            border-radius: 7px;
+            border: 1px solid var(--border-dim);
+            background: #1b1b24;
+            color: var(--text-soft);
             font-family: var(--font-mono);
-            font-size: 0.72rem;
-            font-weight: 600;
-            padding: 3px 6px;
-            border-radius: 5px;
-        }
-
-        .input-num {
-            width: 64px;
-            text-align: right;
-        }
-
-        .input-num:focus, .select-ctl:focus, .notes-area:focus {
-            outline: none;
-            border-color: var(--accent-orange);
-        }
-
-        .notes-area {
-            width: 100%;
-            min-height: 72px;
-            resize: vertical;
-            background: var(--bg-canvas);
-            border: 1px solid var(--border-line);
-            color: var(--text-main);
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            line-height: 1.45;
-            padding: 9px 11px;
-            border-radius: 6px;
-        }
-
-        input[type="checkbox"] {
-            accent-color: var(--accent-orange);
-            width: 14px;
-            height: 14px;
+            font-size: 0.76rem;
+            font-weight: 700;
             cursor: pointer;
         }
 
-        /* FLOATING UNSAVED BAR */
-        .unsaved-bar {
-            position: fixed;
-            bottom: 18px;
-            left: 50%;
-            transform: translateX(-50%) translateY(120%);
-            background: var(--bg-surface);
-            border: 1px solid var(--accent-orange);
-            box-shadow: var(--shadow-md);
-            padding: 10px 18px;
-            border-radius: 10px;
+        .chip-btn.active {
+            background: var(--orange);
+            border-color: var(--orange);
+            color: #0b0b0e;
+        }
+
+        .cfg-fields {
             display: flex;
+            flex-wrap: wrap;
+            gap: 8px 10px;
+        }
+
+        .cfg-field {
+            display: inline-flex;
             align-items: center;
-            gap: 16px;
-            z-index: 950;
-            transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+            gap: 7px;
+            padding: 5px 10px;
+            border-radius: 8px;
+            background: #1a1a23;
+            border: 1px solid var(--border-dim);
+            font-size: 0.8rem;
+            color: var(--text-soft);
+        }
+
+        .cfg-field b {
+            color: var(--text-white);
+        }
+
+        .cfg-input, .cfg-select {
+            background: #0d0d12;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: var(--text-white);
             font-family: var(--font-mono);
-            font-size: 0.73rem;
-        }
-
-        .unsaved-bar.visible {
-            transform: translateX(-50%) translateY(0);
-        }
-
-        /* TABLES & RSI GAUGE */
-        .table-scroll {
-            max-height: 360px;
-            overflow-y: auto;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-        }
-
-        th {
-            text-align: left;
-            font-size: 0.62rem;
+            font-size: 0.78rem;
             font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--text-muted);
-            padding: 10px 14px;
-            border-bottom: 1px solid var(--border-line);
-            background: var(--bg-elevated);
-            position: sticky;
-            top: 0;
-            z-index: 2;
-        }
-
-        td {
-            padding: 9px 14px;
-            border-bottom: 1px solid var(--border-line);
-            color: var(--text-main);
-            vertical-align: middle;
-        }
-
-        tr:last-child td {
-            border-bottom: none;
-        }
-
-        tr:hover td {
-            background: var(--bg-elevated);
-        }
-
-        .rsi-meter-wrap {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            min-width: 118px;
-        }
-
-        .rsi-bar-bg {
-            flex: 1;
-            height: 6px;
-            background: var(--bg-subtle);
-            border-radius: 99px;
-            overflow: hidden;
-            position: relative;
-        }
-
-        .rsi-bar-fill {
-            height: 100%;
-            border-radius: 99px;
-            transition: width 0.25s ease;
-        }
-
-        .rsi-num {
-            font-size: 0.68rem;
-            font-weight: 700;
-            min-width: 36px;
-            text-align: right;
-        }
-
-        .tag {
-            display: inline-block;
-            padding: 2px 8px;
-            border-radius: 4px;
-            font-size: 0.65rem;
-            font-weight: 700;
-        }
-
-        .tag-green { background: var(--accent-green-bright); color: #061A10; }
-        .tag-red { background: var(--accent-red); color: #FFFFFF; }
-        .tag-orange { background: var(--accent-orange); color: #FFFFFF; }
-        .tag-muted { background: var(--bg-subtle); color: var(--text-muted); }
-
-        .text-green { color: var(--accent-green); font-weight: 700; }
-        .text-red { color: var(--accent-red); font-weight: 700; }
-        .text-orange { color: var(--accent-orange); font-weight: 700; }
-        .text-muted { color: var(--text-muted); }
-
-        .logs {
-            padding: 12px 16px;
-            font-family: var(--font-mono);
-            font-size: 0.7rem;
-            color: var(--text-main);
-            display: flex;
-            flex-direction: column;
-            gap: 5px;
-            height: 250px;
-            overflow-y: auto;
-        }
-
-        .toast-container {
-            position: fixed;
-            right: 18px;
-            bottom: 18px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            z-index: 1000;
-        }
-
-        .toast {
-            background: var(--text-main);
-            color: var(--bg-surface);
-            font-family: var(--font-mono);
-            font-size: 0.7rem;
-            font-weight: 600;
-            padding: 9px 14px;
+            padding: 4px 7px;
             border-radius: 6px;
-            border-left: 4px solid var(--accent-orange);
-            box-shadow: var(--shadow-md);
         }
 
-        @media (max-width: 960px) {
-            .kpi-grid { grid-template-columns: repeat(2, 1fr); }
-            .settings-grid { grid-template-columns: 1fr; }
+        .cfg-input { width: 68px; text-align: right; }
+
+        .cfg-notes {
+            width: 100%;
+            min-height: 76px;
+            background: #0d0d12;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: var(--text-white);
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            padding: 10px;
+            border-radius: 8px;
+            resize: vertical;
         }
-        @media (max-width: 560px) {
-            .kpi-grid { grid-template-columns: 1fr; }
+
+        .toast-wrap {
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            z-index: 1200;
+        }
+
+        .toast-msg {
+            background: #16161f;
+            border: 1px solid var(--orange);
+            color: var(--text-white);
+            font-size: 0.8rem;
+            font-weight: 600;
+            padding: 10px 15px;
+            border-radius: 10px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+        }
+
+        @media (max-width: 1080px) {
+            .kpi-row { grid-template-columns: repeat(2, 1fr); }
+            .grid-2col, .grid-main-bottom, .cfg-grid { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 640px) {
+            .kpi-row { grid-template-columns: 1fr; }
+            .rsi-split { grid-template-columns: 1fr; }
+            .rsi-col-left { border-right: none; padding-right: 0; border-bottom: 1px solid var(--border-dim); padding-bottom: 10px; }
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <!-- HEADER -->
-        <header class="header">
-            <div class="brand-wrap">
-                <div class="brand-title">
-                    <span>ALGO_TRADING // APEX ENGINE</span>
-                    <span class="brand-badge" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
+        <!-- TOP HEADER BAR -->
+        <header class="topbar">
+            <div class="brand-area">
+                <div class="brand-logo">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>
+                        <rect x="4" y="15" width="3" height="5" rx="0.5" fill="currentColor" opacity="0.5"/>
+                        <rect x="10" y="12" width="3" height="8" rx="0.5" fill="currentColor" opacity="0.7"/>
+                        <rect x="16" y="9" width="3" height="11" rx="0.5" fill="currentColor"/>
+                    </svg>
                 </div>
-                <div class="brand-sub">
-                    <span class="meta-pill">ZOSTATOK: <b id="header-balance">-- USDC</b></span>
-                    <span class="meta-pill">DATA: <b>OKX LIVE</b></span>
-                    <span class="meta-pill">TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
-                    <span class="meta-pill">SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
-                    <span class="meta-pill">PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
-                    <span class="meta-pill">MAX ROZPOČET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
+                <div class="brand-text">
+                    <h1>Apex Bot</h1>
+                    <p id="brand-subtitle">RSI + HMA Strategy</p>
                 </div>
             </div>
 
-            <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: TMAVÝ</button>
-                <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
-                <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
-                <div class="buy-inline">
-                    <input type="text" id="custom-coin" placeholder="SOL">
-                    <button class="btn btn-green" onclick="manualBuyCustom()">BUY</button>
+            <div class="topbar-status-group">
+                <div id="top-bot-pill" class="bot-status-pill {% if not IS_BOT_ACTIVE %}paused{% endif %}">
+                    <span class="status-led"></span>
+                    <span id="top-bot-label">{% if IS_BOT_ACTIVE %}Bot je AKTÍVNY{% else %}Bot je POZASTAVENÝ{% endif %}</span>
                 </div>
-                <button id="compounding-btn" class="btn {% if SETTINGS.compounding_enabled %}btn-orange{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
-                <button id="bot-btn" class="btn {% if IS_BOT_ACTIVE %}btn-green{% endif %}" onclick="toggleBot()">{% if IS_BOT_ACTIVE %}ACTIVE{% else %}PAUSED{% endif %}</button>
-                <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
+
+                <div class="top-meta-item">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    <span>Čas: <b id="top-clock">--:--:--</b> (SK)</span>
+                </div>
+
+                <div class="top-meta-item" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu Timeframe">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="8" width="4" height="12" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg>
+                    <span>Timeframe: <b id="top-tf-val">{{ CURRENT_TIMEFRAME|lower }}</b></span>
+                </div>
+            </div>
+
+            <div class="topbar-right">
+                <button class="mode-chip" onclick="openSettingsDrawer('general')" title="Otvoriť nastavenia účtu a stratégie">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                    <span>OKX Demo</span>
+                    <span style="opacity:0.7;">⌄</span>
+                </button>
+
+                <button id="main-toggle-btn" class="btn-stop-main {% if not IS_BOT_ACTIVE %}is-paused{% endif %}" onclick="toggleBot()">
+                    <span id="main-toggle-icon">■</span>
+                    <span id="main-toggle-text">{% if IS_BOT_ACTIVE %}STOP{% else %}ŠTART{% endif %}</span>
+                </button>
             </div>
         </header>
 
-        <!-- RIBBON -->
-        <div class="ribbon">
-            <div class="ribbon-group">
-                <span class="ribbon-label">TF</span>
-                <button class="tf-btn btn btn-sm" data-tf="3M" onclick="setTf('3m')">3M</button>
-                <button class="tf-btn btn btn-sm" data-tf="5M" onclick="setTf('5m')">5M</button>
-                <button class="tf-btn btn btn-sm" data-tf="8M" onclick="setTf('8m')">8M</button>
-                <button class="tf-btn btn btn-sm" data-tf="15M" onclick="setTf('15m')">15M</button>
-                <button class="tf-btn btn btn-sm" data-tf="30M" onclick="setTf('30m')">30M</button>
-                <button class="tf-btn btn btn-sm" data-tf="1H" onclick="setTf('1h')">1H</button>
-                <button class="tf-btn btn btn-sm" data-tf="4H" onclick="setTf('4h')">4H</button>
+        <!-- 4 KPI SUMMARY CARDS -->
+        <section class="kpi-row">
+            <div class="kpi-card">
+                <div class="kpi-icon-box">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                </div>
+                <div class="kpi-info">
+                    <span class="kpi-title">Zostatok</span>
+                    <div class="kpi-main" id="kpi-balance">-- USDC</div>
+                    <div class="kpi-sub" id="kpi-balance-sub">Win Rate: 0.0% (0 obchodov)</div>
+                </div>
             </div>
-            <div class="ribbon-group">
-                <span class="ribbon-label">Paralelne</span>
-                <button class="parallel-btn btn btn-sm" data-val="1" onclick="setParallel(1)">1x</button>
-                <button class="parallel-btn btn btn-sm" data-val="2" onclick="setParallel(2)">2x</button>
-                <button class="parallel-btn btn btn-sm" data-val="3" onclick="setParallel(3)">3x</button>
-                <button class="parallel-btn btn btn-sm" data-val="4" onclick="setParallel(4)">4x</button>
-            </div>
-            <div class="ribbon-group">
-                <span class="ribbon-label">Rozpočet</span>
-                <button class="budget-btn btn btn-sm" data-val="500" onclick="setBudget(500)">500</button>
-                <button class="budget-btn btn btn-sm" data-val="1000" onclick="setBudget(1000)">1K</button>
-                <button class="budget-btn btn btn-sm" data-val="2000" onclick="setBudget(2000)">2K</button>
-                <button class="budget-btn btn btn-sm" data-val="5000" onclick="setBudget(5000)">5K</button>
-            </div>
-        </div>
 
-        <!-- STATUS LINE -->
-        <div class="status-line">
-            <div class="status-left">
-                <span class="pulse-dot"></span>
-                <span id="current-stage" class="text-orange">{{ CURRENT_STAGE }}</span>
+            <div class="kpi-card">
+                <div class="kpi-icon-box">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+                </div>
+                <div class="kpi-info">
+                    <span class="kpi-title">Aktuálny zisk / Strata</span>
+                    <div class="kpi-main" id="kpi-pnl">+0.00 USDC</div>
+                    <div class="kpi-sub green" id="kpi-pnl-pct">+0.00 %</div>
+                </div>
             </div>
-            <span id="last-update-tag" class="text-muted">Aktualizácia: --:--:--</span>
-        </div>
 
-        <!-- KPI CARDS -->
-        <section class="kpi-grid">
-            <div class="kpi-item">
-                <div class="kpi-label">Win Rate</div>
-                <div class="kpi-val" id="stat-winrate">0.0%</div>
-                <div class="kpi-sub">Úspešnosť obchodov</div>
+            <div class="kpi-card" style="cursor:pointer;" onclick="openSettingsDrawer('positions')" title="Klikni pre správu otvorených pozícií">
+                <div class="kpi-icon-box">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 10l5-5 5 5"/><path d="M17 14l-5 5-5-5"/></svg>
+                </div>
+                <div class="kpi-info">
+                    <span class="kpi-title">Otvorené pozície</span>
+                    <div class="kpi-main" id="kpi-positions">0 / {{ SETTINGS.max_parallel }} LONG</div>
+                    <div class="kpi-sub" id="kpi-positions-sub">(Žiadna aktívna pozícia)</div>
+                </div>
             </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Total Trades</div>
-                <div class="kpi-val" id="stat-trades">0</div>
-                <div class="kpi-sub">Uzavreté pozície</div>
-            </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Win / Loss</div>
-                <div class="kpi-val" id="stat-winloss">0W / 0L</div>
-                <div class="kpi-sub">Zisk vs. strata</div>
-            </div>
-            <div class="kpi-item">
-                <div class="kpi-label">Net PnL</div>
-                <div class="kpi-val" id="stat-pnl">+0.00 $</div>
-                <div class="kpi-sub" id="stat-pnl-sub">Hrubý: +0.00 $ | Poplatky: -0.00 $</div>
+
+            <div class="kpi-card">
+                <div class="kpi-icon-box">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                </div>
+                <div class="kpi-info">
+                    <span class="kpi-title">Ochranná cena</span>
+                    <div class="kpi-main" id="kpi-stop-price">—</div>
+                    <div class="kpi-sub" id="kpi-stop-mode">(SL + BE + TTP)</div>
+                </div>
             </div>
         </section>
 
-        <!-- ALWAYS VISIBLE: ACTIVE POSITIONS -->
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Aktívne pozície (<span id="active-count-badge">0</span> / {{ SETTINGS.max_parallel }})</div>
+        <!-- ROW 2: CARD 1 (RSI) + CARD 2 (PROTECTION) -->
+        <section class="grid-2col">
+            <!-- CARD 1: NAKUPNA STRATEGIA - RSI -->
+            <div class="apex-card">
+                <div class="card-head">
+                    <div class="card-head-left">
+                        <span class="step-badge">1</span>
+                        <h2>Nákupná stratégia – RSI</h2>
+                    </div>
+                    <button type="button" id="q-rsi-enabled" class="pill-toggle {% if SETTINGS.rsi_enabled %}on{% endif %}" onclick="quickToggleSetting('rsi_enabled', this)">
+                        {% if SETTINGS.rsi_enabled %}ON{% else %}OFF{% endif %}
+                    </button>
+                </div>
+
+                <div class="rsi-split">
+                    <div class="rsi-col-left">
+                        <div class="rsi-row">
+                            <span class="rsi-row-label">
+                                RSI BUY1 (&le;<input type="number" id="q-rsi-buy1" class="inline-val-input" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy1_level|int }}" onchange="quickSaveNumber('rsi_buy1_level', this.value)">)
+                            </span>
+                            <button type="button" id="q-rsi-buy1-enabled" class="pill-toggle {% if SETTINGS.rsi_buy1_enabled %}on{% endif %}" onclick="quickToggleSetting('rsi_buy1_enabled', this)">
+                                {% if SETTINGS.rsi_buy1_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+
+                        <div class="rsi-row">
+                            <span class="rsi-row-label">
+                                RSI BUY2 (&le;<input type="number" id="q-rsi-buy2" class="inline-val-input" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy2_level|int }}" onchange="quickSaveNumber('rsi_buy2_level', this.value)">)
+                            </span>
+                            <button type="button" id="q-rsi-buy2-enabled" class="pill-toggle {% if SETTINGS.rsi_buy2_enabled %}on{% endif %}" onclick="quickToggleSetting('rsi_buy2_enabled', this)">
+                                {% if SETTINGS.rsi_buy2_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+
+                        <div class="rsi-row">
+                            <span class="rsi-row-label">
+                                RSI BUY3 (&le;<input type="number" id="q-rsi-buy3" class="inline-val-input" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level|int }}" onchange="quickSaveNumber('rsi_buy3_level', this.value)">)
+                            </span>
+                            <button type="button" id="q-rsi-buy3-enabled" class="pill-toggle {% if SETTINGS.rsi_buy3_enabled %}on{% endif %}" onclick="quickToggleSetting('rsi_buy3_enabled', this)">
+                                {% if SETTINGS.rsi_buy3_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="rsi-col-right">
+                        <div class="hma-header-row">
+                            <span>HMA poistka</span>
+                            <button type="button" id="q-hma-filter" class="pill-toggle {% if SETTINGS.hma_rsi_filter_enabled %}on{% endif %}" onclick="quickToggleSetting('hma_rsi_filter_enabled', this)">
+                                {% if SETTINGS.hma_rsi_filter_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+                        <p class="hma-subtext">Nákup iba pri zelenej HMA ({{ SETTINGS.trend_ma_len }})</p>
+                    </div>
+                </div>
+
+                <div class="card-foot-note">
+                    <span class="info-i">i</span>
+                    <span>RSI rozhoduje, kedy kúpiť. HMA potvrdzuje trend.</span>
+                </div>
             </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Pár</th>
-                            <th>Čas vstupu</th>
-                            <th>Vstup</th>
-                            <th>Aktuálna</th>
-                            <th>Max Cena</th>
-                            <th>Aktívny SL / TTP</th>
-                            <th>Investícia</th>
-                            <th>Čistý PnL</th>
-                            <th>Akcia</th>
-                        </tr>
-                    </thead>
-                    <tbody id="active-trades-body">
-                        <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>
-                    </tbody>
-                </table>
+
+            <!-- CARD 2: OCHRANA POZICIE -->
+            <div class="apex-card">
+                <div class="card-head">
+                    <div class="card-head-left">
+                        <span class="step-badge">2</span>
+                        <h2>Ochrana pozície</h2>
+                    </div>
+                </div>
+
+                <div class="prot-list">
+                    <div class="prot-row">
+                        <div class="prot-left">
+                            <span class="prot-icon">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                            </span>
+                            <span>Stop Loss (SL)</span>
+                        </div>
+                        <div class="prot-right">
+                            <div class="pct-input-wrap">
+                                <input type="number" id="q-sl-pct" class="pct-input" step="0.05" min="0.05" max="50" value="{{ '%.2f'|format(SETTINGS.sl_pct) }}" onchange="quickSaveNumber('sl_pct', this.value)">
+                                <span>%</span>
+                            </div>
+                            <button type="button" id="q-sl-enabled" class="pill-toggle {% if SETTINGS.sl_enabled %}on{% endif %}" onclick="quickToggleSetting('sl_enabled', this)">
+                                {% if SETTINGS.sl_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="prot-row {% if SETTINGS.be_enabled %}highlighted{% endif %}" id="be-highlight-row">
+                        <div class="prot-left">
+                            <span class="prot-icon">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v18"/><path d="M3 7h18"/><path d="M6 7l-3 6h6l-3-6z"/><path d="M18 7l-3 6h6l-3-6z"/></svg>
+                            </span>
+                            <span>Break Even (BE)</span>
+                        </div>
+                        <div class="prot-right">
+                            <div class="pct-input-wrap">
+                                <span>+</span>
+                                <input type="number" id="q-be-pct" class="pct-input" step="0.05" min="0.05" max="10" value="{{ '%.2f'|format(SETTINGS.be_activation_pct) }}" onchange="quickSaveNumber('be_activation_pct', this.value)">
+                                <span>%</span>
+                            </div>
+                            <button type="button" id="q-be-enabled" class="pill-toggle {% if SETTINGS.be_enabled %}on{% endif %}" onclick="quickToggleSetting('be_enabled', this)">
+                                {% if SETTINGS.be_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="prot-row">
+                        <div class="prot-left">
+                            <span class="prot-icon">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2c.5 4.5-3 6.5-3 10a5 5 0 0 0 10 0c0-3.5-3.5-5.5-3-10-1 2-2.5 3-4 0z"/></svg>
+                            </span>
+                            <span>Trailing Take Profit (TTP)</span>
+                        </div>
+                        <div class="prot-right">
+                            <div class="pct-input-wrap">
+                                <input type="number" id="q-ttp-trail" class="pct-input" step="0.05" min="0.05" max="25" value="{{ '%.2f'|format(SETTINGS.ttp_trail_pct) }}" onchange="quickSaveNumber('ttp_trail_pct', this.value)">
+                                <span>%</span>
+                            </div>
+                            <button type="button" id="q-ttp-enabled" class="pill-toggle {% if SETTINGS.ttp_enabled %}on{% endif %}" onclick="quickToggleSetting('ttp_enabled', this)">
+                                {% if SETTINGS.ttp_enabled %}ON{% else %}OFF{% endif %}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-foot-note">
+                    <span class="info-i">i</span>
+                    <span id="be-foot-desc">BE sa aktivuje pri zisku +{{ '%.2f'|format(SETTINGS.be_activation_pct) }} % a chráni vstupnú cenu.</span>
+                </div>
             </div>
         </section>
 
-        <!-- COCKPIT TABS NAVIGATION -->
-        <nav class="tabs-nav">
-            <div class="tabs-list">
-                <button class="tab-btn active" data-tab="scanner" onclick="switchCockpitTab('scanner')">
-                    LIVE SKENER TRHOV <span class="tab-count" id="tab-scanner-count">0</span>
-                </button>
-                <button class="tab-btn" data-tab="settings" onclick="switchCockpitTab('settings')">
-                    STRATÉGIA &amp; OCHRANA
-                </button>
-                <button class="tab-btn" data-tab="history" onclick="switchCockpitTab('history')">
-                    HISTÓRIA &amp; LOGY <span class="tab-count" id="tab-history-count">0</span>
-                </button>
-            </div>
-            <div id="scanner-filters-bar" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                <button class="btn btn-sm btn-orange sc-filter-btn" data-filter="ALL" onclick="setScannerFilter('ALL')">Všetky</button>
-                <button class="btn btn-sm sc-filter-btn" data-filter="BUY_NEAR" onclick="setScannerFilter('BUY_NEAR')">Signál / Blízko BUY</button>
-                <button class="btn btn-sm sc-filter-btn" data-filter="BLOK" onclick="setScannerFilter('BLOK')">Blokované</button>
-            </div>
-        </nav>
+        <!-- ROW 3: CARD 3 (SCANNER) + CARD 4 (STATUS + EVENTS) -->
+        <section class="grid-main-bottom">
+            <!-- CARD 3: SKENOVANIE TOP 20 TOKENOV -->
+            <div class="apex-card">
+                <div class="card-head">
+                    <div class="card-head-left">
+                        <span class="step-badge">3</span>
+                        <h2>Skenovanie Top 20 tokenov</h2>
+                    </div>
+                    <div class="scanner-meta">
+                        <span style="cursor:pointer;" onclick="refreshStatus()" title="Obnoviť dáta">↻ Aktualizované: <b id="scanner-updated-time" style="color:var(--text-white);font-family:var(--font-mono);">--:--:--</b></span>
+                        <span class="badge-top20" id="scanner-count-badge">Top 20</span>
+                    </div>
+                </div>
 
-        <!-- TAB 1: LIVE SCANNER -->
-        <div id="pane-scanner" class="tab-pane active">
-            <section class="section">
-                <div class="panel table-scroll" style="max-height: 460px;">
-                    <table>
+                <div class="table-wrap">
+                    <table class="apex-table">
                         <thead>
                             <tr>
-                                <th>Pár</th>
-                                <th>Aktuálna cena</th>
-                                <th>RSI Indikátor</th>
-                                <th>Stav / Indikátor</th>
-                                <th>Signál</th>
+                                <th>#</th>
+                                <th>Token</th>
+                                <th>Cena (USDC)</th>
+                                <th>RSI</th>
+                                <th>HMA</th>
+                                <th>Pozícia</th>
+                                <th>Výsledok</th>
+                                <th>Stav</th>
                             </tr>
                         </thead>
-                        <tbody id="scanner-body">
-                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Načítavam trhové dáta...</td></tr>
+                        <tbody id="top-scanner-body">
+                            <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px;">Načítavam živé dáta z OKX...</td></tr>
                         </tbody>
                     </table>
                 </div>
-            </section>
-        </div>
 
-        <!-- TAB 2: STRATEGY & PROTECTION SETTINGS -->
-        <div id="pane-settings" class="tab-pane">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Konfigurácia stratégie a riadenia rizika</div>
-                <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ NASTAVENIA</button>
-            </div>
-
-            <div class="settings-grid" id="settings-form-grid">
-                <!-- CARD 01: RSI -->
-                <div class="settings-card">
-                    <div class="card-header">
-                        <span class="card-title">01 · Vstupy · RSI Stratégia</span>
-                        <label class="field" style="padding:2px 8px;">
-                            <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
-                            <b>RSI Aktívny</b>
-                        </label>
-                    </div>
-                    <div class="fields">
-                        <label class="field">
-                            Sviečky:
-                            <select id="s-candle-type" class="select-ctl">
-                                <option value="normal" {% if SETTINGS.candle_type != 'heikin_ashi' %}selected{% endif %}>Normálne sviečky</option>
-                                <option value="heikin_ashi" {% if SETTINGS.candle_type == 'heikin_ashi' %}selected{% endif %}>Heikin-Ashi (HA)</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dĺžka:
-                            <input type="number" id="s-rsi-len" class="input-num" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy1-enabled" {% if SETTINGS.rsi_buy1_enabled %}checked{% endif %}>
-                            <b>1. BUY:</b>
-                            <input type="number" id="s-rsi-buy1" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy1_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy2-enabled" {% if SETTINGS.rsi_buy2_enabled %}checked{% endif %}>
-                            <b>2. BUY:</b>
-                            <input type="number" id="s-rsi-buy2" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy2_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-buy3-enabled" {% if SETTINGS.rsi_buy3_enabled %}checked{% endif %}>
-                            <b>3. BUY:</b>
-                            <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
-                        </label>
-                        <label class="field">
-                            Horná SELL:
-                            <input type="number" id="s-rsi-sell" class="input-num" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_sell_level }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-conf" {% if SETTINGS.rsi_only_confirmed %}checked{% endif %}>
-                            Po uzavretí sviečky
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
-                            <b>Predaj na RSI SELL (zhora nadol)</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
-                            <b>Po predaji čakať na čistý nový BUY</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
-                            <b>Vyhladiť RSI</b>
-                        </label>
-                        <label class="field">
-                            Typ vyhladenia:
-                            <select id="s-rsi-smooth-type" class="select-ctl">
-                                <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
-                                <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
-                                <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dĺžka vyhladenia:
-                            <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
-                        </label>
-                    </div>
-                </div>
-
-                <!-- CARD 02: HMA / TREND MA -->
-                <div class="settings-card">
-                    <div class="card-header">
-                        <span class="card-title">02 · Vstupný filter · HMA / Trend MA</span>
-                        <label class="field" style="padding:2px 8px;">
-                            <input type="checkbox" id="s-hma-rsi-filter-enabled" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
-                            <b>HMA poistka RSI</b>
-                        </label>
-                    </div>
-                    <div class="fields">
-                        <label class="field">
-                            <input type="checkbox" id="s-trend-ma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
-                            <b>Trend MA stratégia Aktívna</b>
-                        </label>
-                        <label class="field">
-                            Typ čiary:
-                            <select id="s-trend-ma-type" class="select-ctl">
-                                <option value="SMA" {% if SETTINGS.trend_ma_type == 'SMA' %}selected{% endif %}>SMA</option>
-                                <option value="EMA" {% if SETTINGS.trend_ma_type == 'EMA' %}selected{% endif %}>EMA</option>
-                                <option value="HMA" {% if SETTINGS.trend_ma_type == 'HMA' %}selected{% endif %}>HMA</option>
-                                <option value="WMA" {% if SETTINGS.trend_ma_type == 'WMA' %}selected{% endif %}>WMA</option>
-                                <option value="TMA" {% if SETTINGS.trend_ma_type == 'TMA' %}selected{% endif %}>TMA</option>
-                                <option value="RMA" {% if SETTINGS.trend_ma_type == 'RMA' %}selected{% endif %}>RMA</option>
-                                <option value="DEMA" {% if SETTINGS.trend_ma_type == 'DEMA' %}selected{% endif %}>DEMA</option>
-                                <option value="TEMA" {% if SETTINGS.trend_ma_type == 'TEMA' %}selected{% endif %}>TEMA</option>
-                                <option value="VWMA" {% if SETTINGS.trend_ma_type == 'VWMA' %}selected{% endif %}>VWMA</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Dĺžka čiary:
-                            <input type="number" id="s-trend-ma-len" class="input-num" min="2" max="500" value="{{ SETTINGS.trend_ma_len }}">
-                        </label>
-                        <label class="field">
-                            Zdroj ceny:
-                            <select id="s-trend-ma-src" class="select-ctl">
-                                <option value="close" {% if SETTINGS.trend_ma_src == 'close' %}selected{% endif %}>close</option>
-                                <option value="open" {% if SETTINGS.trend_ma_src == 'open' %}selected{% endif %}>open</option>
-                                <option value="high" {% if SETTINGS.trend_ma_src == 'high' %}selected{% endif %}>high</option>
-                                <option value="low" {% if SETTINGS.trend_ma_src == 'low' %}selected{% endif %}>low</option>
-                                <option value="hl2" {% if SETTINGS.trend_ma_src == 'hl2' %}selected{% endif %}>hl2</option>
-                                <option value="hlc3" {% if SETTINGS.trend_ma_src == 'hlc3' %}selected{% endif %}>hlc3</option>
-                                <option value="ohlc4" {% if SETTINGS.trend_ma_src == 'ohlc4' %}selected{% endif %}>ohlc4</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            Sklon (N sviečok):
-                            <input type="number" id="s-trend-ma-slope" class="input-num" min="1" max="10" value="{{ SETTINGS.trend_ma_slope_bars }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-trend-ma-req-pos" {% if SETTINGS.trend_ma_require_price_pos %}checked{% endif %}>
-                            Cena nad/pod čiarou
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-trend-ma-neutral" {% if SETTINGS.trend_ma_use_neutral %}checked{% endif %}>
-                            Neutrálna zóna
-                        </label>
-                    </div>
-                </div>
-
-                <!-- CARD 03: PROTECTION -->
-                <div class="settings-card">
-                    <div class="card-header">
-                        <span class="card-title">03 · Ochrana pozície · SL / BE / TTP</span>
-                    </div>
-                    <div class="fields">
-                        <label class="field">
-                            <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
-                            <b>SL Aktívny</b>
-                        </label>
-                        <label class="field">
-                            Stop-Loss (%):
-                            <input type="number" id="s-sl-pct" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.sl_pct }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-candle-sl-enabled" {% if SETTINGS.candle_sl_enabled %}checked{% endif %}>
-                            <b>Knot sviečky SL</b>
-                        </label>
-                        <label class="field">
-                            Sviečky dozadu:
-                            <select id="s-candle-sl-lookback" class="select-ctl">
-                                <option value="1" {% if SETTINGS.candle_sl_lookback == 1 %}selected{% endif %}>1</option>
-                                <option value="2" {% if SETTINGS.candle_sl_lookback == 2 %}selected{% endif %}>2</option>
-                                <option value="3" {% if SETTINGS.candle_sl_lookback == 3 %}selected{% endif %}>3</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-be-enabled" {% if SETTINGS.be_enabled %}checked{% endif %}>
-                            <b>Break Even (BE)</b>
-                        </label>
-                        <label class="field">
-                            Aktivácia BE – čistý zisk (%):
-                            <input type="number" id="s-be-activation" class="input-num" step="0.05" min="0.05" max="10" value="{{ SETTINGS.be_activation_pct }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
-                            <b>TTP &amp; Lock Aktívny</b>
-                        </label>
-                        <label class="field">
-                            Uzamknutie (%):
-                            <input type="number" id="s-ttp-lock" class="input-num" step="0.1" min="0.05" value="{{ SETTINGS.ttp_lock_pct }}">
-                        </label>
-                        <label class="field">
-                            TTP odstup (%):
-                            <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
-                        </label>
-                    </div>
-                    <div class="settings-help">BE sa aktivuje po dosiahnutí zvoleného čistého zisku. Ochranná cena pokrýva vstupný aj výstupný poplatok. Ak je TTP vyššie, zostáva rozhodujúce TTP.</div>
-                </div>
-
-                <!-- CARD 04: ENGINE & NOTES -->
-                <div class="settings-card">
-                    <div class="card-header">
-                        <span class="card-title">04 · Motor &amp; Poznámky</span>
-                        <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
-                    </div>
-                    <div class="fields">
-                        <label class="field">
-                            Pauza po predaji (s):
-                            <input type="number" id="s-cooldown" class="input-num" value="{{ SETTINGS.reentry_cooldown_sec }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-sim-fees" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                            Simulovať poplatky
-                        </label>
-                        <label class="field">
-                            Poplatok 1 strana (%):
-                            <input type="number" id="s-fee-pct" class="input-num" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
-                        </label>
-                    </div>
-                    <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapíš vlastné poznámky alebo nastavenia (uložia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:4px;">
+                    <button type="button" class="link-orange" id="toggle-all-tokens-btn" onclick="toggleShowAllTokens()">
+                        <span>☰</span>
+                        <span id="toggle-all-tokens-label">Zobraziť všetkých 20 tokenov →</span>
+                    </button>
+                    <button type="button" class="link-orange" style="color:var(--text-soft);" onclick="openSettingsDrawer('positions')">
+                        <span>Otvorené pozície &amp; ručný obchod →</span>
+                    </button>
                 </div>
             </div>
-        </div>
 
-        <!-- TAB 3: HISTORY & LOGS -->
-        <div id="pane-history" class="tab-pane">
-            <section class="section">
-                <div class="section-head">
-                    <div class="section-title"><span class="section-dot"></span>História obchodov &amp; Údržba</div>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <button class="btn btn-sm" onclick="clearStuckTrades()">VYČISTIŤ ZASEKNUTÉ</button>
-                        <button class="btn btn-sm" onclick="clearHistory()">VYČISTIŤ HISTÓRIU</button>
+            <!-- RIGHT COLUMN: CARD 4 (STAV BOTA) + POSLEDNE UDALOSTI -->
+            <div class="right-stack">
+                <div class="apex-card">
+                    <div class="card-head">
+                        <div class="card-head-left">
+                            <span class="step-badge">4</span>
+                            <h2>Stav bota</h2>
+                        </div>
+                    </div>
+
+                    <div class="status-rows">
+                        <div class="s-row">
+                            <div class="s-row-left">
+                                <span style="color:var(--orange-bright);">▶</span>
+                                <span>Posledný signál</span>
+                            </div>
+                            <div class="s-row-right" id="status-last-signal">—</div>
+                        </div>
+
+                        <div class="s-row">
+                            <div class="s-row-left">
+                                <span style="color:var(--orange-bright);">⚑</span>
+                                <span>Posledný obchod</span>
+                            </div>
+                            <div class="s-row-right" id="status-last-trade">—</div>
+                        </div>
+
+                        <div class="s-row">
+                            <div class="s-row-left">
+                                <span style="color:var(--orange-bright);">〰</span>
+                                <span>Aktuálny stav</span>
+                            </div>
+                            <div class="state-pill-outline" id="status-current-pill">Čaká na ďalší signál</div>
+                        </div>
+
+                        <div class="s-row" style="padding-top:8px;border-top:1px solid var(--border-dim);">
+                            <div class="s-row-left">
+                                <span style="color:#38bdf8;">✈</span>
+                                <span>Telegram</span>
+                            </div>
+                            <div class="s-row-right" style="color:var(--green-bright);display:inline-flex;align-items:center;gap:6px;">
+                                <span style="width:8px;height:8px;border-radius:50%;background:var(--green-bright);display:inline-block;"></span>
+                                <span>Pripojený</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <div class="panel table-scroll">
-                    <table>
+
+                <div class="apex-card" style="flex:1;">
+                    <div class="card-head">
+                        <h2 style="font-size:0.92rem;">Posledné udalosti</h2>
+                        <button type="button" class="link-orange" style="font-size:0.76rem;" onclick="openSettingsDrawer('logs')">Zobraziť všetky</button>
+                    </div>
+                    <div class="events-list" id="recent-events-list">
+                        <div class="event-item"><span class="ev-dot" style="background:var(--green-bright);"></span><span>Čakám na prvé udalosti motora...</span></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- BOTTOM BAR -->
+        <footer class="bottom-bar">
+            <div class="health-box">
+                <div class="health-check">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </div>
+                <div class="health-text">
+                    <strong id="bottom-health-title">{% if IS_BOT_ACTIVE %}Všetko funguje správne{% else %}Bot je pozastavený{% endif %}</strong>
+                    <span id="bottom-health-sub">{{ CURRENT_STAGE }}</span>
+                </div>
+            </div>
+
+            <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu rozpočtu">
+                <div class="bottom-metric-icon">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="17" y="3" width="4" height="17" rx="1"/></svg>
+                </div>
+                <div>
+                    <small>Rozpočet na obchod:</small>
+                    <b id="bottom-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b>
+                </div>
+            </div>
+
+            <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu pauzy">
+                <div class="bottom-metric-icon">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                </div>
+                <div>
+                    <small>Cooldown po obchode:</small>
+                    <b id="bottom-cooldown">{{ (SETTINGS.reentry_cooldown_sec // 60) }} min</b>
+                </div>
+            </div>
+
+            <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu poplatkov">
+                <div class="bottom-metric-icon" style="font-family:var(--font-mono);font-weight:800;font-size:1.1rem;">%</div>
+                <div>
+                    <small>Poplatky (taker):</small>
+                    <b id="bottom-fee">{{ '%.2f'|format(SETTINGS.taker_fee_pct) }} %</b>
+                </div>
+            </div>
+
+            <button type="button" class="btn-settings-drawer" onclick="openSettingsDrawer('general')">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>Nastavenia</span>
+                <span style="opacity:0.75;">⌄</span>
+            </button>
+        </footer>
+    </div>
+
+    <!-- ================= FULL SETTINGS & MANAGEMENT DRAWER ================= -->
+    <div id="settings-drawer" class="drawer-overlay" onclick="if(event.target===this) closeSettingsDrawer()">
+        <div class="drawer-box">
+            <div class="drawer-header">
+                <h3>⚙ Kompletné nastavenia a správa bota</h3>
+                <div class="drawer-actions">
+                    <button type="button" id="drawer-compound-btn" class="btn-ui {% if SETTINGS.compounding_enabled %}orange{% endif %}" onclick="toggleCompounding()">COMPOUND: {% if SETTINGS.compounding_enabled %}ON{% else %}OFF{% endif %}</button>
+                    <a class="btn-ui" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
+                    <button type="button" class="btn-ui" onclick="resetPageFull()">RESET STRÁNKY</button>
+                    <button type="button" id="drawer-sellall-btn" class="btn-ui red" onclick="sellNow()">PREDAŤ VŠETKO (SELL ALL)</button>
+                    <button type="button" class="btn-ui green" onclick="saveAllDrawerSettings()">ULOŽIŤ NASTAVENIA</button>
+                    <button type="button" class="btn-ui" onclick="closeSettingsDrawer()">✕ ZAVRIEŤ</button>
+                </div>
+            </div>
+
+            <div class="drawer-tabs">
+                <button type="button" class="d-tab active" data-dtab="general" onclick="switchDrawerTab('general')">1. TF, Paralelné obchody &amp; Rozpočet</button>
+                <button type="button" class="d-tab" data-dtab="strategy" onclick="switchDrawerTab('strategy')">2. RSI, HMA, Sviečky &amp; Ochrana</button>
+                <button type="button" class="d-tab" data-dtab="positions" onclick="switchDrawerTab('positions')">3. Otvorené pozície &amp; Ručný nákup</button>
+                <button type="button" class="d-tab" data-dtab="logs" onclick="switchDrawerTab('logs')">4. História obchodov &amp; Všetky logy</button>
+            </div>
+
+            <!-- DRAWER TAB 1: TF, PARALLEL, BUDGET, COOLDOWN, FEES -->
+            <div id="d-pane-general" class="d-pane active">
+                <div class="cfg-grid">
+                    <div class="cfg-section">
+                        <h4>Časový rámec (Timeframe)</h4>
+                        <div class="chip-group">
+                            {% for tf_item in ['3M', '5M', '8M', '10M', '15M', '20M', '30M', '45M', '1H', '2H', '4H'] %}
+                            <button type="button" class="chip-btn d-tf-btn {% if CURRENT_TIMEFRAME|upper == tf_item %}active{% endif %}" data-tf="{{ tf_item }}" onclick="setTf('{{ tf_item|lower }}')">{{ tf_item }}</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>Počet paralelných obchodov</h4>
+                        <div class="chip-group">
+                            {% for p_cnt in [1, 2, 3, 4] %}
+                            <button type="button" class="chip-btn d-par-btn {% if SETTINGS.max_parallel|int == p_cnt %}active{% endif %}" data-val="{{ p_cnt }}" onclick="setParallel({{ p_cnt }})">{{ p_cnt }}x paralelne</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>Max suma na jeden obchod (Rozpočet USDC)</h4>
+                        <div class="chip-group">
+                            {% for b_amt in [500, 1000, 2000, 3000, 5000, 10000] %}
+                            <button type="button" class="chip-btn d-bud-btn {% if SETTINGS.max_budget_cap|int == b_amt %}active{% endif %}" data-val="{{ b_amt }}" onclick="setBudget({{ b_amt }})">{{ b_amt }} USDC</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>Pauza po obchode &amp; Poplatky</h4>
+                        <div class="cfg-fields">
+                            <label class="cfg-field">
+                                Cooldown (sekundy):
+                                <input type="number" id="d-cooldown" class="cfg-input" min="0" max="86400" value="{{ SETTINGS.reentry_cooldown_sec }}">
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-sim-fees" {% if SETTINGS.simulate_fees %}checked{% endif %}>
+                                <b>Simulovať poplatky</b>
+                            </label>
+                            <label class="cfg-field">
+                                Poplatok 1 strana (%):
+                                <input type="number" id="d-fee-pct" class="cfg-input" step="0.01" min="0" max="2" value="{{ SETTINGS.taker_fee_pct }}">
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- DRAWER TAB 2: ALL STRATEGY & PROTECTION SETTINGS -->
+            <div id="d-pane-strategy" class="d-pane">
+                <div class="cfg-grid">
+                    <div class="cfg-section">
+                        <h4>RSI Parametre &amp; Sviečky</h4>
+                        <div class="cfg-fields">
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
+                                <b>RSI Aktívny</b>
+                            </label>
+                            <label class="cfg-field">
+                                Sviečky:
+                                <select id="d-candle-type" class="cfg-select">
+                                    <option value="normal" {% if SETTINGS.candle_type != 'heikin_ashi' %}selected{% endif %}>Normálne</option>
+                                    <option value="heikin_ashi" {% if SETTINGS.candle_type == 'heikin_ashi' %}selected{% endif %}>Heikin-Ashi (HA)</option>
+                                </select>
+                            </label>
+                            <label class="cfg-field">
+                                Dĺžka RSI:
+                                <input type="number" id="d-rsi-len" class="cfg-input" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
+                            </label>
+                            <label class="cfg-field">
+                                Horná SELL:
+                                <input type="number" id="d-rsi-sell" class="cfg-input" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_sell_level }}">
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-rsi-conf" {% if SETTINGS.rsi_only_confirmed %}checked{% endif %}>
+                                Po uzavretí sviečky
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
+                                Predaj na RSI SELL
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-fresh-buy" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
+                                Čakať na čistý nový BUY
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-rsi-smooth" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
+                                Vyhladiť RSI
+                            </label>
+                            <label class="cfg-field">
+                                Typ:
+                                <select id="d-rsi-smooth-type" class="cfg-select">
+                                    <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
+                                    <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
+                                    <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
+                                </select>
+                            </label>
+                            <label class="cfg-field">
+                                Dĺžka vyhladenia:
+                                <input type="number" id="d-rsi-smooth-len" class="cfg-input" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>HMA Poistka &amp; Trend MA Pro</h4>
+                        <div class="cfg-fields">
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-hma-filter" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
+                                <b>HMA poistka RSI</b>
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-tma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
+                                <b>Trend MA stratégia</b>
+                            </label>
+                            <label class="cfg-field">
+                                Typ čiary:
+                                <select id="d-tma-type" class="cfg-select">
+                                    {% for m_t in ['HMA', 'EMA', 'SMA', 'WMA', 'TMA', 'RMA', 'DEMA', 'TEMA', 'VWMA'] %}
+                                    <option value="{{ m_t }}" {% if SETTINGS.trend_ma_type == m_t %}selected{% endif %}>{{ m_t }}</option>
+                                    {% endfor %}
+                                </select>
+                            </label>
+                            <label class="cfg-field">
+                                Dĺžka:
+                                <input type="number" id="d-tma-len" class="cfg-input" min="2" max="500" value="{{ SETTINGS.trend_ma_len }}">
+                            </label>
+                            <label class="cfg-field">
+                                Zdroj:
+                                <select id="d-tma-src" class="cfg-select">
+                                    {% for m_s in ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'] %}
+                                    <option value="{{ m_s }}" {% if SETTINGS.trend_ma_src == m_s %}selected{% endif %}>{{ m_s }}</option>
+                                    {% endfor %}
+                                </select>
+                            </label>
+                            <label class="cfg-field">
+                                Sklon (sviečky):
+                                <input type="number" id="d-tma-slope" class="cfg-input" min="1" max="10" value="{{ SETTINGS.trend_ma_slope_bars }}">
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-tma-req-pos" {% if SETTINGS.trend_ma_require_price_pos %}checked{% endif %}>
+                                Cena nad/pod čiarou
+                            </label>
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-tma-neutral" {% if SETTINGS.trend_ma_use_neutral %}checked{% endif %}>
+                                Neutrálna zóna
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>Pokročilá ochrana (Knot SL &amp; TTP Lock)</h4>
+                        <div class="cfg-fields">
+                            <label class="cfg-field">
+                                <input type="checkbox" id="d-candle-sl" {% if SETTINGS.candle_sl_enabled %}checked{% endif %}>
+                                <b>Knot sviečky SL</b>
+                            </label>
+                            <label class="cfg-field">
+                                Sviečky dozadu:
+                                <select id="d-candle-sl-lb" class="cfg-select">
+                                    <option value="1" {% if SETTINGS.candle_sl_lookback == 1 %}selected{% endif %}>1</option>
+                                    <option value="2" {% if SETTINGS.candle_sl_lookback == 2 %}selected{% endif %}>2</option>
+                                    <option value="3" {% if SETTINGS.candle_sl_lookback == 3 %}selected{% endif %}>3</option>
+                                </select>
+                            </label>
+                            <label class="cfg-field">
+                                TTP Lock aktivácia (%):
+                                <input type="number" id="d-ttp-lock" class="cfg-input" step="0.1" min="0.05" max="50" value="{{ SETTINGS.ttp_lock_pct }}">
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <h4>Poznámky operátora</h4>
+                        <textarea id="d-notes" class="cfg-notes" placeholder="Vlastné poznámky...">{{ SETTINGS.operator_notes }}</textarea>
+                    </div>
+                </div>
+            </div>
+
+            <!-- DRAWER TAB 3: OPEN POSITIONS & MANUAL BUY -->
+            <div id="d-pane-positions" class="d-pane">
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <input type="text" id="d-manual-coin" class="cfg-input" style="width:95px;text-align:left;text-transform:uppercase;" placeholder="napr. SOL">
+                        <button type="button" class="btn-ui green" onclick="manualBuyFromDrawer()">+ RUČNÝ NÁKUP (LONG)</button>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn-ui" onclick="clearStuckTrades()">VYČISTIŤ ZASEKNUTÉ POZÍCIE</button>
+                        <button type="button" class="btn-ui red" onclick="sellNow()">PREDAŤ VŠETKY POZÍCIE</button>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="apex-table">
                         <thead>
                             <tr>
-                                <th>Čas</th>
                                 <th>Pár</th>
-                                <th>Dôvod</th>
+                                <th>Čas vstupu</th>
+                                <th>Vstup</th>
+                                <th>Aktuálna</th>
+                                <th>Ochrana (SL/BE/TTP)</th>
+                                <th>Investícia</th>
                                 <th>Čistý PnL</th>
-                                <th>Poplatky</th>
+                                <th>Akcia</th>
                             </tr>
                         </thead>
-                        <tbody id="history-body">
-                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne uzavreté obchody.</td></tr>
+                        <tbody id="drawer-active-body">
+                            <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>
                         </tbody>
                     </table>
                 </div>
-            </section>
+            </div>
 
-            <section class="section">
-                <div class="section-head">
-                    <div class="section-title"><span class="section-dot"></span>Systémové logy (<span id="logs-24h-count">0</span> záznamov za 24h)</div>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <a class="btn btn-orange btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
-                        <button class="btn btn-sm" onclick="clearLogs()">VYČISTIŤ OKNO</button>
+            <!-- DRAWER TAB 4: HISTORY & FULL LOGS -->
+            <div id="d-pane-logs" class="d-pane">
+                <div class="cfg-grid">
+                    <div class="cfg-section">
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <h4>História uzavretých obchodov</h4>
+                            <button type="button" class="btn-ui" onclick="clearHistory()">VYČISTIŤ HISTÓRIU</button>
+                        </div>
+                        <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+                            <table class="apex-table">
+                                <thead>
+                                    <tr>
+                                        <th>Čas</th>
+                                        <th>Pár</th>
+                                        <th>Dôvod</th>
+                                        <th>Čistý PnL</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="drawer-history-body">
+                                    <tr><td colspan="4" style="text-align:center;color:var(--text-muted);">Žiadne uzavreté obchody.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="cfg-section">
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <h4>Kompletné logy systému</h4>
+                            <button type="button" class="btn-ui" onclick="clearLogs()">VYČISTIŤ OKNO</button>
+                        </div>
+                        <div id="drawer-logs-list" style="max-height:260px;overflow-y:auto;font-family:var(--font-mono);font-size:0.75rem;color:var(--text-soft);display:flex;flex-direction:column;gap:5px;">
+                            <div>Načítavam logy...</div>
+                        </div>
                     </div>
                 </div>
-                <div class="panel logs" id="logs-container">
-                    <div>Čakám na logy...</div>
-                </div>
-            </section>
+            </div>
         </div>
     </div>
 
-    <!-- FLOATING UNSAVED CHANGES BAR -->
-    <div id="unsaved-bar" class="unsaved-bar">
-        <span style="color:var(--accent-orange);font-weight:700;">● Máš neuložené zmeny v nastaveniach</span>
-        <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ NASTAVENIA</button>
-    </div>
-
-    <div class="toast-container" id="toast-container"></div>
+    <div class="toast-wrap" id="toast-wrap"></div>
 
     <script>
-        let activeTfUi = "{{ CURRENT_TIMEFRAME|upper }}";
-        let activeParallelUi = {{ SETTINGS.max_parallel|int }};
-        let activeBudgetUi = {{ SETTINGS.max_budget_cap|int }};
-        let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
-        let activeCockpitTab = localStorage.getItem("apex_cockpit_tab") || "scanner";
-        let activeScannerFilter = "ALL";
-        let latestScannerData = {};
+        let latestState = null;
+        let showAllTokens = false;
 
-        function switchCockpitTab(tabName) {
-            activeCockpitTab = tabName;
-            localStorage.setItem("apex_cockpit_tab", tabName);
-            document.querySelectorAll(".tab-btn").forEach((btn) => {
-                btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName);
-            });
-            document.querySelectorAll(".tab-pane").forEach((pane) => {
-                pane.classList.toggle("active", pane.id === "pane-" + tabName);
-            });
-            const filterBar = document.getElementById("scanner-filters-bar");
-            if (filterBar) {
-                filterBar.style.display = tabName === "scanner" ? "flex" : "none";
-            }
-        }
-
-        function setScannerFilter(filterMode) {
-            activeScannerFilter = filterMode;
-            document.querySelectorAll(".sc-filter-btn").forEach((btn) => {
-                btn.classList.toggle("btn-orange", btn.getAttribute("data-filter") === filterMode);
-            });
-            renderScannerTable(latestScannerData);
-        }
-
-        function markSettingsDirty() {
-            const bar = document.getElementById("unsaved-bar");
-            if (bar) bar.classList.add("visible");
-        }
-
-        function clearSettingsDirty() {
-            const bar = document.getElementById("unsaved-bar");
-            if (bar) bar.classList.remove("visible");
-        }
-
-        function applySavedTheme() {
-            const saved = localStorage.getItem("apex_swiss_theme") || "dark";
-            const btn = document.getElementById("theme-btn");
-            if (saved === "dark") {
-                document.documentElement.setAttribute("data-theme", "dark");
-                btn.textContent = "REŽIM: TMAVÝ";
-            } else {
-                document.documentElement.removeAttribute("data-theme");
-                btn.textContent = "REŽIM: SVETLÝ";
-            }
-        }
-
-        function toggleTheme() {
-            const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-            localStorage.setItem("apex_swiss_theme", isDark ? "light" : "dark");
-            applySavedTheme();
-        }
-
-        function escapeHtml(val) {
+        function esc(val) {
             return String(val ?? "")
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
@@ -3617,42 +4199,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 .replace(/'/g, "&#39;");
         }
 
-        function syncCandleLabels() {
-            const isHa = String(activeCandleTypeUi || "normal").toLowerCase() === "heikin_ashi";
-            document.getElementById("header-candle-badge").textContent = isHa ? "HEIKIN-ASHI" : "NORMÁLNE";
-            document.getElementById("header-candle-type").textContent = isHa ? "HA" : "NORM";
-            const sel = document.getElementById("s-candle-type");
-            if (sel && document.activeElement !== sel) {
-                sel.value = isHa ? "heikin_ashi" : "normal";
-            }
-        }
-
-        function syncControlHighlights() {
-            document.querySelectorAll(".tf-btn").forEach((btn) => {
-                const bTf = (btn.getAttribute("data-tf") || "").toUpperCase();
-                btn.classList.toggle("btn-orange", bTf === String(activeTfUi || "").toUpperCase());
-            });
-            document.querySelectorAll(".parallel-btn").forEach((btn) => {
-                const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-orange", bVal === parseInt(activeParallelUi || 0, 10));
-            });
-            document.querySelectorAll(".budget-btn").forEach((btn) => {
-                const bVal = parseInt(btn.getAttribute("data-val") || "0", 10);
-                btn.classList.toggle("btn-orange", bVal === parseInt(activeBudgetUi || 0, 10));
-            });
-            document.getElementById("header-tf").textContent = String(activeTfUi || "15M").toUpperCase();
-            document.getElementById("header-parallel").textContent = String(activeParallelUi || 1) + "x";
-            document.getElementById("header-budget").textContent = String(activeBudgetUi || 1000) + " USDC";
-            syncCandleLabels();
-        }
-
         function showToast(msg) {
-            const c = document.getElementById("toast-container");
+            const wrap = document.getElementById("toast-wrap");
             const el = document.createElement("div");
-            el.className = "toast";
+            el.className = "toast-msg";
             el.textContent = msg;
-            c.appendChild(el);
-            setTimeout(() => el.remove(), 3000);
+            wrap.appendChild(el);
+            setTimeout(() => el.remove(), 3200);
         }
 
         async function postApi(url) {
@@ -3660,114 +4213,76 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             return await r.json();
         }
 
-        async function resetPageFull() {
-            showToast("Obnovujem všetky dáta zo servera...");
-            try {
-                await postApi("/api/reset-page");
-            } catch (e) {}
-            const cleanUrl = window.location.pathname + "?reset=" + Date.now();
-            window.location.replace(cleanUrl);
+        function openSettingsDrawer(tabName) {
+            document.getElementById("settings-drawer").classList.add("open");
+            if (tabName) switchDrawerTab(tabName);
         }
 
-        async function toggleBot() {
-            const js = await postApi("/api/toggle-bot");
-            if (js.status === "success") {
-                const btn = document.getElementById("bot-btn");
-                btn.textContent = js.is_bot_active ? "ACTIVE" : "PAUSED";
-                btn.className = "btn " + (js.is_bot_active ? "btn-green" : "");
-                showToast("Bot: " + (js.is_bot_active ? "ACTIVE" : "PAUSED"));
-                refreshStatus();
-            }
+        function closeSettingsDrawer() {
+            document.getElementById("settings-drawer").classList.remove("open");
         }
 
-        async function toggleCompounding() {
-            const js = await postApi("/api/toggle-compounding");
-            if (js.status === "success") {
-                const btn = document.getElementById("compounding-btn");
-                btn.textContent = "COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF");
-                btn.className = "btn " + (js.compounding_enabled ? "btn-orange" : "");
-                showToast("COMPOUND: " + (js.compounding_enabled ? "ON" : "OFF"));
-                refreshStatus();
-            }
+        function switchDrawerTab(tabName) {
+            document.querySelectorAll(".d-tab").forEach(b => {
+                b.classList.toggle("active", b.getAttribute("data-dtab") === tabName);
+            });
+            document.querySelectorAll(".d-pane").forEach(p => {
+                p.classList.toggle("active", p.id === "d-pane-" + tabName);
+            });
         }
 
-        async function setTf(tf) {
-            activeTfUi = String(tf).toUpperCase();
-            syncControlHighlights();
-            const js = await postApi("/api/set-tf/" + tf);
-            if (js.status === "success") {
-                activeTfUi = String(js.tf || tf).toUpperCase();
-                syncControlHighlights();
-                showToast("TF: " + activeTfUi);
-                refreshStatus();
-            }
+        function toggleShowAllTokens() {
+            showAllTokens = !showAllTokens;
+            if (latestState) renderDashboard(latestState);
         }
 
-        async function setParallel(n) {
-            activeParallelUi = parseInt(n, 10);
-            syncControlHighlights();
-            const js = await postApi("/api/set-parallel/" + n);
-            if (js.status === "success") {
-                activeParallelUi = parseInt(js.max_parallel || n, 10);
-                syncControlHighlights();
-                showToast("Paralelne: " + activeParallelUi + "x");
-                refreshStatus();
-            }
-        }
+        function buildSettingsPayloadFromDom() {
+            const s = (latestState && latestState.settings) || {};
+            return {
+                reentry_cooldown_sec: parseInt(document.getElementById("d-cooldown").value || s.reentry_cooldown_sec || 900, 10),
+                simulate_fees: document.getElementById("d-sim-fees").checked,
+                taker_fee_pct: parseFloat(document.getElementById("d-fee-pct").value || s.taker_fee_pct || 0.10),
+                candle_type: document.getElementById("d-candle-type").value || s.candle_type || "normal",
 
-        async function setBudget(a) {
-            activeBudgetUi = parseInt(a, 10);
-            syncControlHighlights();
-            const js = await postApi("/api/set-budget/" + a);
-            if (js.status === "success") {
-                activeBudgetUi = parseInt(js.max_budget_cap || a, 10);
-                syncControlHighlights();
-                showToast("Rozpočet: " + activeBudgetUi);
-                refreshStatus();
-            }
-        }
+                rsi_enabled: document.getElementById("q-rsi-enabled").classList.contains("on"),
+                rsi_len: parseInt(document.getElementById("d-rsi-len").value || s.rsi_len || 14, 10),
+                rsi_buy1_enabled: document.getElementById("q-rsi-buy1-enabled").classList.contains("on"),
+                rsi_buy1_level: parseFloat(document.getElementById("q-rsi-buy1").value || s.rsi_buy1_level || 30),
+                rsi_buy2_enabled: document.getElementById("q-rsi-buy2-enabled").classList.contains("on"),
+                rsi_buy2_level: parseFloat(document.getElementById("q-rsi-buy2").value || s.rsi_buy2_level || 40),
+                rsi_buy3_enabled: document.getElementById("q-rsi-buy3-enabled").classList.contains("on"),
+                rsi_buy3_level: parseFloat(document.getElementById("q-rsi-buy3").value || s.rsi_buy3_level || 50),
+                rsi_sell_level: parseFloat(document.getElementById("d-rsi-sell").value || s.rsi_sell_level || 60),
+                rsi_only_confirmed: document.getElementById("d-rsi-conf").checked,
+                rsi_sell_exit_enabled: document.getElementById("d-rsi-sell-exit").checked,
+                require_fresh_buy_after_exit: document.getElementById("d-fresh-buy").checked,
+                rsi_smooth_enabled: document.getElementById("d-rsi-smooth").checked,
+                rsi_smooth_type: document.getElementById("d-rsi-smooth-type").value || "EMA",
+                rsi_smooth_len: parseInt(document.getElementById("d-rsi-smooth-len").value || 3, 10),
 
-        async function saveEngineSettings() {
-            const selectedCandle = document.getElementById("s-candle-type").value;
-            const payload = {
-                reentry_cooldown_sec: parseInt(document.getElementById("s-cooldown").value, 10),
-                simulate_fees: document.getElementById("s-sim-fees").checked,
-                taker_fee_pct: parseFloat(document.getElementById("s-fee-pct").value),
-                candle_type: selectedCandle,
-                rsi_enabled: document.getElementById("s-rsi-enabled").checked,
-                rsi_len: parseInt(document.getElementById("s-rsi-len").value, 10),
-                rsi_buy1_enabled: document.getElementById("s-rsi-buy1-enabled").checked,
-                rsi_buy1_level: parseFloat(document.getElementById("s-rsi-buy1").value),
-                rsi_buy2_enabled: document.getElementById("s-rsi-buy2-enabled").checked,
-                rsi_buy2_level: parseFloat(document.getElementById("s-rsi-buy2").value),
-                rsi_buy3_enabled: document.getElementById("s-rsi-buy3-enabled").checked,
-                rsi_buy3_level: parseFloat(document.getElementById("s-rsi-buy3").value),
-                rsi_sell_level: parseFloat(document.getElementById("s-rsi-sell").value),
-                rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
-                rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
-                require_fresh_buy_after_exit: document.getElementById("s-fresh-buy-after-exit").checked,
-                rsi_smooth_enabled: document.getElementById("s-rsi-smooth-enabled").checked,
-                rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
-                rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
-                trend_ma_enabled: document.getElementById("s-trend-ma-enabled").checked,
-                hma_rsi_filter_enabled: document.getElementById("s-hma-rsi-filter-enabled").checked,
-                trend_ma_type: document.getElementById("s-trend-ma-type").value,
-                trend_ma_len: parseInt(document.getElementById("s-trend-ma-len").value, 10),
-                trend_ma_src: document.getElementById("s-trend-ma-src").value,
-                trend_ma_slope_bars: parseInt(document.getElementById("s-trend-ma-slope").value, 10),
-                trend_ma_require_price_pos: document.getElementById("s-trend-ma-req-pos").checked,
-                trend_ma_use_neutral: document.getElementById("s-trend-ma-neutral").checked,
-                operator_notes: document.getElementById("s-operator-notes").value,
-                sl_enabled: document.getElementById("s-sl-enabled").checked,
-                sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
-                candle_sl_enabled: document.getElementById("s-candle-sl-enabled").checked,
-                candle_sl_lookback: parseInt(document.getElementById("s-candle-sl-lookback").value, 10),
-                ttp_enabled: document.getElementById("s-ttp-enabled").checked,
-                ttp_lock_pct: parseFloat(document.getElementById("s-ttp-lock").value),
-                be_enabled: document.getElementById("s-be-enabled").checked,
-                be_activation_pct: parseFloat(document.getElementById("s-be-activation").value),
-                ttp_trail_pct: parseFloat(document.getElementById("s-ttp-trail").value),
+                hma_rsi_filter_enabled: document.getElementById("q-hma-filter").classList.contains("on"),
+                trend_ma_enabled: document.getElementById("d-tma-enabled").checked,
+                trend_ma_type: document.getElementById("d-tma-type").value || "HMA",
+                trend_ma_len: parseInt(document.getElementById("d-tma-len").value || 65, 10),
+                trend_ma_src: document.getElementById("d-tma-src").value || "close",
+                trend_ma_slope_bars: parseInt(document.getElementById("d-tma-slope").value || 1, 10),
+                trend_ma_require_price_pos: document.getElementById("d-tma-req-pos").checked,
+                trend_ma_use_neutral: document.getElementById("d-tma-neutral").checked,
+                operator_notes: document.getElementById("d-notes").value || "",
+
+                sl_enabled: document.getElementById("q-sl-enabled").classList.contains("on"),
+                sl_pct: parseFloat(document.getElementById("q-sl-pct").value || s.sl_pct || 1.2),
+                candle_sl_enabled: document.getElementById("d-candle-sl").checked,
+                candle_sl_lookback: parseInt(document.getElementById("d-candle-sl-lb").value || 2, 10),
+                be_enabled: document.getElementById("q-be-enabled").classList.contains("on"),
+                be_activation_pct: parseFloat(document.getElementById("q-be-pct").value || s.be_activation_pct || 0.50),
+                ttp_enabled: document.getElementById("q-ttp-enabled").classList.contains("on"),
+                ttp_lock_pct: parseFloat(document.getElementById("d-ttp-lock").value || s.ttp_lock_pct || 1.0),
+                ttp_trail_pct: parseFloat(document.getElementById("q-ttp-trail").value || s.ttp_trail_pct || 0.35),
             };
+        }
+
+        async function pushEngineSettings(payload, toastLabel) {
             const r = await fetch("/api/update-engine-settings", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -3775,173 +4290,417 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                activeCandleTypeUi = (js.settings && js.settings.candle_type) || selectedCandle;
-                syncControlHighlights();
-                clearSettingsDirty();
-                showToast("Všetky nastavenia uložené (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
+                if (toastLabel) showToast(toastLabel);
                 refreshStatus();
             } else {
                 showToast(js.message || "Chyba pri ukladaní");
             }
         }
 
-        async function saveOperatorNotes() {
-            const notesVal = document.getElementById("s-operator-notes").value;
-            const r = await fetch("/api/save-notes", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ operator_notes: notesVal })
-            });
-            const js = await r.json();
+        async function quickToggleSetting(key, btnEl) {
+            const nextState = !btnEl.classList.contains("on");
+            btnEl.classList.toggle("on", nextState);
+            btnEl.textContent = nextState ? "ON" : "OFF";
+
+            if (key === "be_enabled") {
+                const row = document.getElementById("be-highlight-row");
+                if (row) row.classList.toggle("highlighted", nextState);
+            }
+            if (key === "rsi_enabled") {
+                document.getElementById("d-rsi-enabled").checked = nextState;
+            }
+            if (key === "hma_rsi_filter_enabled") {
+                document.getElementById("d-hma-filter").checked = nextState;
+            }
+
+            const payload = buildSettingsPayloadFromDom();
+            payload[key] = nextState;
+            await pushEngineSettings(payload, "Uložené: " + key + " → " + (nextState ? "ON" : "OFF"));
+        }
+
+        async function quickSaveNumber(key, rawVal) {
+            const val = parseFloat(rawVal);
+            if (isNaN(val)) return;
+            const payload = buildSettingsPayloadFromDom();
+            payload[key] = val;
+            if (key === "be_activation_pct") {
+                document.getElementById("be-foot-desc").textContent = "BE sa aktivuje pri zisku +" + val.toFixed(2) + " % a chráni vstupnú cenu.";
+            }
+            await pushEngineSettings(payload, "Hodnota aktualizovaná");
+        }
+
+        async function saveAllDrawerSettings() {
+            const dRsiOn = document.getElementById("d-rsi-enabled").checked;
+            const qRsiBtn = document.getElementById("q-rsi-enabled");
+            qRsiBtn.classList.toggle("on", dRsiOn);
+            qRsiBtn.textContent = dRsiOn ? "ON" : "OFF";
+
+            const dHmaOn = document.getElementById("d-hma-filter").checked;
+            const qHmaBtn = document.getElementById("q-hma-filter");
+            qHmaBtn.classList.toggle("on", dHmaOn);
+            qHmaBtn.textContent = dHmaOn ? "ON" : "OFF";
+
+            const payload = buildSettingsPayloadFromDom();
+            await pushEngineSettings(payload, "Všetky nastavenia boli uložené.");
+        }
+
+        async function toggleBot() {
+            const js = await postApi("/api/toggle-bot");
             if (js.status === "success") {
-                clearSettingsDirty();
-                showToast("Poznámky uložené.");
-            } else {
-                showToast(js.message || "Chyba pri ukladaní poznámok");
+                showToast(js.is_bot_active ? "Bot spustený (AKTÍVNY)" : "Bot pozastavený (STOP)");
+                refreshStatus();
             }
         }
 
-        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predané: " + (js.sold || []).join(", ")); refreshStatus(); } }
-        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predané: " + js.sold); refreshStatus(); } }
-        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vyčistené: " + (js.cleared || 0)); refreshStatus(); } }
-        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("História vyčistená."); refreshStatus(); } }
-        async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
+        async function toggleCompounding() {
+            const js = await postApi("/api/toggle-compounding");
+            if (js.status === "success") {
+                showToast("Compounding: " + (js.compounding_enabled ? "ON" : "OFF"));
+                refreshStatus();
+            }
+        }
 
-        async function manualBuyCustom() {
-            const inp = document.getElementById("custom-coin");
+        async function setTf(tf) {
+            const js = await postApi("/api/set-tf/" + tf);
+            if (js.status === "success") {
+                showToast("Timeframe zmenený na " + js.tf);
+                refreshStatus();
+            }
+        }
+
+        async function setParallel(cnt) {
+            const js = await postApi("/api/set-parallel/" + cnt);
+            if (js.status === "success") {
+                showToast("Max paralelných obchodov: " + cnt + "x");
+                refreshStatus();
+            }
+        }
+
+        async function setBudget(amt) {
+            const js = await postApi("/api/set-budget/" + amt);
+            if (js.status === "success") {
+                showToast("Max rozpočet na obchod: " + amt + " USDC");
+                refreshStatus();
+            }
+        }
+
+        async function manualBuyFromDrawer() {
+            const inp = document.getElementById("d-manual-coin");
             const coin = (inp.value || "").trim().toUpperCase();
             if (!coin) return;
             const js = await postApi("/api/manual-buy/" + coin);
-            if (js.status === "success") { inp.value = ""; showToast("Nákup odoslaný: " + js.symbol); refreshStatus(); }
-            else showToast(js.message || "Chyba");
+            if (js.status === "success") {
+                inp.value = "";
+                showToast("Nákup odoslaný: " + js.symbol);
+                refreshStatus();
+            } else {
+                showToast(js.message || "Chyba nákupu");
+            }
         }
 
-        function renderScannerTable(sc) {
-            const scKeys = Object.keys(sc || {});
-            document.getElementById("tab-scanner-count").textContent = String(scKeys.length);
-            const scBody = document.getElementById("scanner-body");
-            if (!scKeys.length) {
-                scBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Načítavam trhové dáta...</td></tr>';
-                return;
+        async function sellSingleCoin(coin) {
+            const js = await postApi("/api/sell-coin/" + coin);
+            if (js.status === "success") {
+                showToast("Predané: " + js.sold);
+                refreshStatus();
             }
-            const filteredKeys = scKeys.filter((c) => {
-                const x = sc[c];
-                if (activeScannerFilter === "BLOK") return x.signal === "BLOK";
-                if (activeScannerFilter === "BUY_NEAR") {
-                    const rsi = Number(x.rsi_val);
-                    return x.signal === "BUY" || (!isNaN(rsi) && rsi <= 45);
-                }
-                return true;
+        }
+
+        async function sellNow() {
+            const js = await postApi("/api/sell-now");
+            if (js.status === "success") {
+                showToast("Predané všetky pozície: " + (js.sold || []).join(", "));
+                refreshStatus();
+            } else {
+                showToast(js.message || "Žiadna pozícia na predaj");
+            }
+        }
+
+        async function clearStuckTrades() {
+            const js = await postApi("/api/clear-stuck-trades");
+            if (js.status === "success") {
+                showToast("Vyčistené zaseknuté pozície: " + (js.cleared || 0));
+                refreshStatus();
+            }
+        }
+
+        async function clearHistory() {
+            const js = await postApi("/api/clear-history");
+            if (js.status === "success") {
+                showToast("História obchodov vyčistená.");
+                refreshStatus();
+            }
+        }
+
+        async function clearLogs() {
+            await postApi("/api/clear-logs");
+            showToast("Okno logov vyčistené.");
+            refreshStatus();
+        }
+
+        async function resetPageFull() {
+            showToast("Obnovujem dáta zo servera...");
+            try { await postApi("/api/reset-page"); } catch (e) {}
+            window.location.replace(window.location.pathname + "?reset=" + Date.now());
+        }
+
+        function parseHmaFromNote(note) {
+            const u = String(note || "").toUpperCase();
+            if (u.includes("ZELENA")) return { label: "Zelená", cls: "green" };
+            if (u.includes("CERVENA")) return { label: "Červená", cls: "red" };
+            return { label: "Neutrálna", cls: "orange" };
+        }
+
+        function renderDashboard(d) {
+            latestState = d;
+            const s = d.settings || {};
+            const st = d.stats || {};
+            const act = d.active_trades || {};
+            const actKeys = Object.keys(act);
+            const sc = d.scanner || {};
+            const hist = d.history || [];
+            const logs = d.logs || [];
+            const ccy = d.balance_ccy || "USDC";
+
+            // Topbar
+            const active = Boolean(d.is_bot_active);
+            const pill = document.getElementById("top-bot-pill");
+            pill.classList.toggle("paused", !active);
+            document.getElementById("top-bot-label").textContent = active ? "Bot je AKTÍVNY" : "Bot je POZASTAVENÝ";
+
+            const mainBtn = document.getElementById("main-toggle-btn");
+            mainBtn.classList.toggle("is-paused", !active);
+            document.getElementById("main-toggle-icon").textContent = active ? "■" : "▶";
+            document.getElementById("main-toggle-text").textContent = active ? "STOP" : "ŠTART";
+
+            document.getElementById("top-clock").textContent = d.server_time || "--:--:--";
+            document.getElementById("top-tf-val").textContent = String(d.tf || "15m").toLowerCase();
+
+            // KPI 1: Balance
+            document.getElementById("kpi-balance").textContent = Number(d.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + ccy;
+            document.getElementById("kpi-balance-sub").textContent = "Win Rate: " + Number(st.win_rate || 0).toFixed(1) + "% (" + (st.total_trades || 0) + " obchodov)";
+
+            // KPI 2: PnL (live + realized)
+            let liveUsdc = 0;
+            let liveInvested = 0;
+            actKeys.forEach(k => {
+                liveUsdc += Number(act[k].live_pnl_usdc || 0);
+                liveInvested += Number(act[k].invested_usdc || 0);
             });
-            if (!filteredKeys.length) {
-                scBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadny pár nezodpovedá zvolenému filtru.</td></tr>';
-                return;
+            const displayPnl = actKeys.length > 0 ? liveUsdc : Number(st.total_pnl || 0);
+            const displayPct = actKeys.length > 0 && liveInvested > 0
+                ? (liveUsdc / liveInvested) * 100
+                : (Number(d.balance || 0) > 0 ? (displayPnl / Number(d.balance)) * 100 : 0);
+
+            const pnlEl = document.getElementById("kpi-pnl");
+            const pnlPctEl = document.getElementById("kpi-pnl-pct");
+            pnlEl.textContent = (displayPnl >= 0 ? "+" : "") + displayPnl.toFixed(2) + " " + ccy;
+            pnlPctEl.textContent = (displayPct >= 0 ? "+" : "") + displayPct.toFixed(2) + " %";
+            pnlPctEl.className = "kpi-sub " + (displayPnl >= 0 ? "green" : "red");
+
+            // KPI 3: Open positions
+            const maxPar = parseInt(s.max_parallel || 4, 10);
+            document.getElementById("kpi-positions").textContent = actKeys.length + " / " + maxPar + " LONG";
+            document.getElementById("kpi-positions-sub").textContent = actKeys.length > 0
+                ? "(" + actKeys.map(k => act[k].market_pair).join(", ") + ")"
+                : "(Žiadna otvorená pozícia)";
+
+            // KPI 4: Protection price
+            const protModes = [];
+            if (s.sl_enabled) protModes.push("SL");
+            if (s.be_enabled) protModes.push("BE");
+            if (s.ttp_enabled) protModes.push("TTP");
+            document.getElementById("kpi-stop-mode").textContent = "(" + (protModes.length ? protModes.join(" + ") : "OFF") + ")";
+
+            if (actKeys.length > 0) {
+                const firstT = act[actKeys[0]];
+                const sp = Number(firstT.active_stop_price || 0);
+                document.getElementById("kpi-stop-price").textContent = sp > 0 ? (sp.toFixed(4) + " " + ccy) : "Aktívna";
+            } else {
+                document.getElementById("kpi-stop-price").textContent = "Čaká na vstup";
             }
-            scBody.innerHTML = filteredKeys.map((c) => {
-                const x = sc[c];
-                const col = x.status_color || "muted";
-                const badgeCls = "tag tag-" + col;
-                const rsiNum = (x.rsi_val !== null && x.rsi_val !== undefined) ? Number(x.rsi_val) : null;
-                let rsiCell = '<span class="text-muted">--</span>';
-                if (rsiNum !== null && !isNaN(rsiNum)) {
-                    const pct = Math.max(0, Math.min(100, rsiNum));
-                    const barColor = rsiNum <= 35 ? "var(--accent-green-bright)" : (rsiNum >= 60 ? "var(--accent-red)" : "var(--accent-orange)");
-                    rsiCell = '<div class="rsi-meter-wrap"><div class="rsi-bar-bg"><div class="rsi-bar-fill" style="width:' + pct + '%;background:' + barColor + ';"></div></div><span class="rsi-num" style="color:' + barColor + ';">' + rsiNum.toFixed(1) + '</span></div>';
-                }
-                return '<tr><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(5) + '</td><td>' + rsiCell + '</td><td class="text-muted">' + escapeHtml(x.signal_note || "--") + '</td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
-            }).join("");
+
+            // Card 1 & 2 toggles & inputs (avoid overwriting focused inputs)
+            const setPill = (id, state) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.classList.toggle("on", Boolean(state));
+                el.textContent = state ? "ON" : "OFF";
+            };
+            setPill("q-rsi-enabled", s.rsi_enabled);
+            setPill("q-rsi-buy1-enabled", s.rsi_buy1_enabled);
+            setPill("q-rsi-buy2-enabled", s.rsi_buy2_enabled);
+            setPill("q-rsi-buy3-enabled", s.rsi_buy3_enabled);
+            setPill("q-hma-filter", s.hma_rsi_filter_enabled);
+            setPill("q-sl-enabled", s.sl_enabled);
+            setPill("q-be-enabled", s.be_enabled);
+            setPill("q-ttp-enabled", s.ttp_enabled);
+
+            const beRow = document.getElementById("be-highlight-row");
+            if (beRow) beRow.classList.toggle("highlighted", Boolean(s.be_enabled));
+
+            const syncInp = (id, val) => {
+                const el = document.getElementById(id);
+                if (el && document.activeElement !== el) el.value = val;
+            };
+            syncInp("q-rsi-buy1", Math.round(Number(s.rsi_buy1_level ?? 30)));
+            syncInp("q-rsi-buy2", Math.round(Number(s.rsi_buy2_level ?? 40)));
+            syncInp("q-rsi-buy3", Math.round(Number(s.rsi_buy3_level ?? 50)));
+            syncInp("q-sl-pct", Number(s.sl_pct ?? 1.2).toFixed(2));
+            syncInp("q-be-pct", Number(s.be_activation_pct ?? 0.5).toFixed(2));
+            syncInp("q-ttp-trail", Number(s.ttp_trail_pct ?? 0.35).toFixed(2));
+            document.getElementById("be-foot-desc").textContent = "BE sa aktivuje pri zisku +" + Number(s.be_activation_pct ?? 0.5).toFixed(2) + " % a chráni vstupnú cenu.";
+
+            // Card 3: Scanner Table
+            document.getElementById("scanner-updated-time").textContent = d.server_time || "--:--:--";
+            const scCoins = Object.keys(sc);
+            document.getElementById("scanner-count-badge").textContent = "Top " + Math.max(scCoins.length, 20);
+            const limitRows = showAllTokens ? scCoins.length : 5;
+            document.getElementById("toggle-all-tokens-label").textContent = showAllTokens
+                ? "Zobraziť iba Top 5 tokenov ↑"
+                : "Zobraziť všetkých " + (scCoins.length || 20) + " tokenov →";
+
+            const scBody = document.getElementById("top-scanner-body");
+            if (!scCoins.length) {
+                scBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px;">Čakám na prvé dáta zo skenera...</td></tr>';
+            } else {
+                scBody.innerHTML = scCoins.slice(0, limitRows).map((coin, idx) => {
+                    const item = sc[coin];
+                    const inTrade = coin in act;
+                    const tObj = inTrade ? act[coin] : null;
+                    const priceStr = Number(item.price || 0) >= 100
+                        ? Number(item.price).toFixed(2)
+                        : Number(item.price || 0).toFixed(4);
+                    const rsiStr = (item.rsi_val !== null && item.rsi_val !== undefined) ? Number(item.rsi_val).toFixed(1) : "—";
+                    const hma = parseHmaFromNote(item.signal_note);
+
+                    const posHtml = inTrade ? '<span class="pos-pill">LONG</span>' : '<span style="color:var(--text-muted);">—</span>';
+                    let resHtml = '<span style="color:var(--text-muted);">—</span>';
+                    if (inTrade && tObj) {
+                        const lp = Number(tObj.live_pnl_pct || 0);
+                        const rCol = lp >= 0 ? "var(--green-bright)" : "var(--red)";
+                        resHtml = '<span class="mono-val" style="color:' + rCol + ';font-weight:700;">' + (lp >= 0 ? "+" : "") + lp.toFixed(1) + ' %</span>';
+                    }
+
+                    let stavBadge = '<span class="stav-badge stav-outline">Čaká na signál</span>';
+                    if (inTrade) {
+                        stavBadge = '<span class="stav-badge stav-green">Chránené</span>';
+                    } else if (item.signal === "BUY") {
+                        stavBadge = '<span class="stav-badge stav-green">BUY Signál</span>';
+                    } else if (item.signal === "BLOK") {
+                        stavBadge = '<span class="stav-badge stav-orange">Čaká</span>';
+                    }
+
+                    return '<tr>' +
+                        '<td class="mono-val" style="color:var(--text-muted);">' + (idx + 1) + '</td>' +
+                        '<td><div class="token-cell"><span class="token-avatar">' + esc(coin.slice(0, 3)) + '</span><span>' + esc(item.symbol) + '</span></div></td>' +
+                        '<td class="mono-val">' + priceStr + '</td>' +
+                        '<td class="mono-val">' + rsiStr + '</td>' +
+                        '<td><span class="hma-dot ' + hma.cls + '"></span><span>' + hma.label + '</span></td>' +
+                        '<td>' + posHtml + '</td>' +
+                        '<td>' + resHtml + '</td>' +
+                        '<td>' + stavBadge + '</td>' +
+                    '</tr>';
+                }).join("");
+            }
+
+            // Card 4: Bot Status + Recent Events
+            const sigLog = logs.find(l => l.toUpperCase().includes("BUY") || l.toUpperCase().includes("SIGNAL") || l.toUpperCase().includes("NAKUP"));
+            const tradeLog = logs.find(l => l.toUpperCase().includes("NAKUP") || l.toUpperCase().includes("UZAVRETA"));
+            document.getElementById("status-last-signal").textContent = sigLog ? sigLog.slice(0, 32) : "Čaká sa";
+            document.getElementById("status-last-trade").textContent = tradeLog ? tradeLog.slice(0, 32) : (hist[0] ? hist[0].symbol + " (" + hist[0].time + ")" : "Žiadny obchod");
+            document.getElementById("status-current-pill").textContent = active
+                ? (actKeys.length > 0 ? "Sleduje " + actKeys.length + " pozície" : "Čaká na ďalší signál")
+                : "Bot pozastavený";
+
+            const evList = document.getElementById("recent-events-list");
+            if (logs.length) {
+                evList.innerHTML = logs.slice(0, 3).map((line, i) => {
+                    const m = line.match(/^\[(\d{2}:\d{2})(?::\d{2})?\]\s*(.*)$/);
+                    const tPart = m ? m[1] : "--:--";
+                    const msgPart = m ? m[2] : line;
+                    const dotColor = i === 0 ? "var(--green-bright)" : (i === 1 ? "#38bdf8" : "var(--orange-bright)");
+                    return '<div class="event-item"><span class="ev-dot" style="background:' + dotColor + ';"></span><span class="ev-time">' + esc(tPart) + '</span><span style="overflow:hidden;text-overflow:ellipsis;">' + esc(msgPart) + '</span></div>';
+                }).join("");
+            }
+
+            // Bottom bar
+            document.getElementById("bottom-health-title").textContent = active ? "Všetko funguje správne" : "Bot je pozastavený";
+            document.getElementById("bottom-health-sub").textContent = d.current_stage || "Bot je pripravený na obchodovanie.";
+            document.getElementById("bottom-budget").textContent = Number(s.max_budget_cap || 1000).toLocaleString("en-US") + " " + ccy;
+            document.getElementById("bottom-cooldown").textContent = Math.round(Number(s.reentry_cooldown_sec || 900) / 60) + " min";
+            document.getElementById("bottom-fee").textContent = Number(s.taker_fee_pct ?? 0.10).toFixed(2) + " %";
+
+            // Sync Drawer controls & tables
+            const currentTf = String(d.tf || "15M").toUpperCase();
+            document.querySelectorAll(".d-tf-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-tf") === currentTf));
+            document.querySelectorAll(".d-par-btn").forEach(b => b.classList.toggle("active", parseInt(b.getAttribute("data-val"), 10) === maxPar));
+            document.querySelectorAll(".d-bud-btn").forEach(b => b.classList.toggle("active", parseInt(b.getAttribute("data-val"), 10) === parseInt(s.max_budget_cap || 1000, 10)));
+
+            const compBtn = document.getElementById("drawer-compound-btn");
+            if (compBtn) {
+                compBtn.textContent = "COMPOUND: " + (s.compounding_enabled ? "ON" : "OFF");
+                compBtn.classList.toggle("orange", Boolean(s.compounding_enabled));
+            }
+            const sellAllBtn = document.getElementById("drawer-sellall-btn");
+            if (sellAllBtn) sellAllBtn.disabled = actKeys.length === 0;
+
+            const dActBody = document.getElementById("drawer-active-body");
+            if (!actKeys.length) {
+                dActBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>';
+            } else {
+                dActBody.innerHTML = actKeys.map(c => {
+                    const t = act[c];
+                    const u = Number(t.live_pnl_usdc || 0);
+                    const p = Number(t.live_pnl_pct || 0);
+                    const col = u >= 0 ? "var(--green-bright)" : "var(--red)";
+                    const sp = Number(t.active_stop_price || 0);
+                    return '<tr>' +
+                        '<td><b>' + esc(t.market_pair) + '</b></td>' +
+                        '<td class="mono-val">' + esc(t.bought_at || "--") + '</td>' +
+                        '<td class="mono-val">' + Number(t.entry_price).toFixed(4) + '</td>' +
+                        '<td class="mono-val">' + Number(t.current_price).toFixed(4) + '</td>' +
+                        '<td class="mono-val">' + (sp > 0 ? (esc(t.active_stop_type || "SL") + " @ " + sp.toFixed(4)) : "OFF") + '</td>' +
+                        '<td class="mono-val">' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td>' +
+                        '<td class="mono-val" style="color:' + col + ';font-weight:700;">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td>' +
+                        '<td><button type="button" class="btn-ui red" onclick="sellSingleCoin(\'' + esc(c) + '\')">PREDAŤ</button></td>' +
+                    '</tr>';
+                }).join("");
+            }
+
+            const dHistBody = document.getElementById("drawer-history-body");
+            if (hist.length) {
+                dHistBody.innerHTML = hist.slice(0, 30).map(h => {
+                    const u = Number(h.pnl_usdc || 0);
+                    const col = u >= 0 ? "var(--green-bright)" : "var(--red)";
+                    return '<tr><td class="mono-val">' + esc(h.time) + '</td><td><b>' + esc(h.symbol) + '</b></td><td>' + esc(h.reason) + '</td><td class="mono-val" style="color:' + col + ';font-weight:700;">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td></tr>';
+                }).join("");
+            } else {
+                dHistBody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">Žiadne uzavreté obchody.</td></tr>';
+            }
+
+            const dLogs = document.getElementById("drawer-logs-list");
+            if (logs.length) {
+                dLogs.innerHTML = logs.slice(0, 80).map(l => '<div>' + esc(l) + '</div>').join("");
+            }
         }
 
         async function refreshStatus() {
             try {
                 const r = await fetch("/api/status?t=" + Date.now(), { cache: "no-store" });
                 if (!r.ok) return;
-                const d = await r.json();
-                if (d.tf) activeTfUi = String(d.tf).toUpperCase();
-                const srvSettings = d.settings || {};
-                if (srvSettings.max_parallel) activeParallelUi = parseInt(srvSettings.max_parallel, 10);
-                if (srvSettings.max_budget_cap) activeBudgetUi = parseInt(srvSettings.max_budget_cap, 10);
-                if (srvSettings.candle_type) activeCandleTypeUi = String(srvSettings.candle_type);
-                const notesEl = document.getElementById("s-operator-notes");
-                if (notesEl && document.activeElement !== notesEl && typeof srvSettings.operator_notes === "string") {
-                    notesEl.value = srvSettings.operator_notes;
-                }
-                syncControlHighlights();
-
-                document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
-                document.getElementById("current-stage").textContent = d.current_stage || "";
-                document.getElementById("last-update-tag").textContent = "Aktualizácia: " + (d.server_time || "--:--:--");
-                document.getElementById("logs-24h-count").textContent = String(d.logs_24h_count || 0);
-
-                const st = d.stats || {};
-                document.getElementById("stat-winrate").textContent = Number(st.win_rate || 0).toFixed(1) + "%";
-                document.getElementById("stat-trades").textContent = String(st.total_trades || 0);
-                document.getElementById("stat-winloss").textContent = (st.wins || 0) + "W / " + (st.losses || 0) + "L";
-                const netPnl = Number(st.total_pnl || 0);
-                const pnlEl = document.getElementById("stat-pnl");
-                pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
-                pnlEl.className = "kpi-val " + (netPnl >= 0 ? "text-green" : "text-red");
-                document.getElementById("stat-pnl-sub").textContent = "Hrubý: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
-
-                const act = d.active_trades || {};
-                const keys = Object.keys(act);
-                document.getElementById("active-count-badge").textContent = String(keys.length);
-                document.getElementById("sell-btn").disabled = keys.length === 0;
-                const actBody = document.getElementById("active-trades-body");
-                if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>';
-                } else {
-                    actBody.innerHTML = keys.map((c) => {
-                        const t = act[c];
-                        const p = Number(t.live_pnl_pct || 0);
-                        const u = Number(t.live_pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
-                        const stopVal = Number(t.active_stop_price || 0);
-                        const stopType = String(t.active_stop_type || (t.ttp_active ? "TTP" : "SL"));
-                        const stopClass = stopType === "TTP" || stopType === "BE" ? "tag-green" : (stopType === "OFF" ? "tag-muted" : "tag-red");
-                        const stopTxt = stopVal > 0
-                            ? '<span class="tag ' + stopClass + '">' + escapeHtml(stopType) + ' · ' + stopVal.toFixed(4) + '</span>'
-                            : '<span class="tag tag-muted">OFF</span>';
-                        return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
-                    }).join("");
-                }
-
-                latestScannerData = d.scanner || {};
-                renderScannerTable(latestScannerData);
-
-                const hist = d.history || [];
-                document.getElementById("tab-history-count").textContent = String(hist.length);
-                const hBody = document.getElementById("history-body");
-                if (hist.length) {
-                    hBody.innerHTML = hist.slice(0, 30).map((h) => {
-                        const u = Number(h.pnl_usdc || 0);
-                        const cls = u >= 0 ? "text-green" : "text-red";
-                        return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
-                    }).join("");
-                } else {
-                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne uzavreté obchody.</td></tr>';
-                }
-
-                const logs = d.logs || [];
-                const lBox = document.getElementById("logs-container");
-                if (logs.length) lBox.innerHTML = logs.slice(0, 80).map((l) => '<div>' + escapeHtml(l) + '</div>').join("");
-            } catch (err) {
-                console.error("refreshStatus error:", err);
+                const data = await r.json();
+                renderDashboard(data);
+            } catch (e) {
+                console.error("Status fetch error:", e);
             }
         }
 
-        document.getElementById("settings-form-grid").addEventListener("input", markSettingsDirty);
-        document.getElementById("settings-form-grid").addEventListener("change", markSettingsDirty);
-
-        applySavedTheme();
-        switchCockpitTab(activeCockpitTab);
-        syncControlHighlights();
         refreshStatus();
         setInterval(refreshStatus, 4000);
     </script>
 </body>
-</html>
-"""
+</html>"""
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
