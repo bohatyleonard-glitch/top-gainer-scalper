@@ -195,7 +195,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
             # A gap through an already active stop is filled at the open.
             if pos.stop > 0 and o <= pos.stop:
                 trade = _close_position(pos, ts, o, "STOP/GAP", fee_rate, slip, be_variant)
-                trades.append(trade); cash += pos.invested + trade.net_pnl
+                trades.append(trade); cash += pos.quantity * trade.exit_price - (pos.quantity * trade.exit_price * fee_rate)
                 last_exit[sym] = ts; awaiting_fresh[sym] = True; saw_rsi_reset[sym] = False
                 del positions[sym]
                 continue
@@ -232,7 +232,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
                     ambiguous_bars += 1
                 reason = "TTP" if pos.ttp_active and pos.stop >= pos.entry_price * 1.01 else ("BE +0.45%" if pos.be_active and pos.stop >= pos.entry_price * 1.0045 else "SL -1.20%")
                 trade = _close_position(pos, ts, fill, reason, fee_rate, slip, be_variant)
-                trades.append(trade); cash += pos.invested + trade.net_pnl
+                trades.append(trade); cash += pos.quantity * trade.exit_price - (pos.quantity * trade.exit_price * fee_rate)
                 last_exit[sym] = ts; awaiting_fresh[sym] = True; saw_rsi_reset[sym] = False
                 del positions[sym]
                 continue
@@ -317,7 +317,7 @@ def run_backtest(data: dict[str, dict], initial_capital: float = 1000.0,
         last = data[sym]["rows"][-1]
         trade = _close_position(pos, last["ts"], last["close"], "OPEN AT END", fee_rate, slip, be_variant)
         trades.append(trade)
-        cash += pos.invested + trade.net_pnl
+        cash += pos.quantity * trade.exit_price - (pos.quantity * trade.exit_price * fee_rate)
 
     wins = [t for t in trades if t.net_pnl > 0]
     losses = [t for t in trades if t.net_pnl < 0]
