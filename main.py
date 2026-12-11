@@ -2388,46 +2388,55 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-canvas: #F5F4F0;
+            --bg-canvas: #F3F4F6;
             --bg-surface: #FFFFFF;
-            --bg-subtle: #ECEAE4;
-            --border-line: #D8D4CA;
-            --border-strong: #9E998E;
+            --bg-elevated: #F9FAFB;
+            --bg-subtle: #EAECEF;
+            --border-line: #E2E5EC;
+            --border-strong: #C5CAD6;
 
-            --text-main: #141413;
-            --text-muted: #5C5952;
-            --text-faint: #8A867C;
+            --text-main: #111827;
+            --text-muted: #4B5563;
+            --text-faint: #9CA3AF;
 
             --accent-orange: #FF6B00;
+            --accent-orange-hover: #E55F00;
             --accent-orange-bg: rgba(255, 107, 0, 0.12);
-            --accent-green: #00C853;
-            --accent-green-bright: #00E65B;
-            --accent-green-bg: rgba(0, 230, 91, 0.16);
-            --accent-red: #FF1F1F;
-            --accent-red-bg: rgba(255, 31, 31, 0.12);
+            --accent-green: #059669;
+            --accent-green-bright: #10B981;
+            --accent-green-bg: rgba(16, 185, 129, 0.14);
+            --accent-red: #DC2626;
+            --accent-red-bg: rgba(220, 38, 38, 0.12);
 
-            --font-sans: "Inter", -apple-system, sans-serif;
+            --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
+            --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+            --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
 
         [data-theme="dark"] {
-            --bg-canvas: #10100F;
-            --bg-surface: #181816;
-            --bg-subtle: #22221F;
-            --border-line: #30302B;
-            --border-strong: #55544C;
+            --bg-canvas: #0B0E11;
+            --bg-surface: #151A21;
+            --bg-elevated: #1B212A;
+            --bg-subtle: #222934;
+            --border-line: #232A34;
+            --border-strong: #374151;
 
-            --text-main: #F3F2EE;
-            --text-muted: #A3A096;
-            --text-faint: #6E6C64;
+            --text-main: #F3F4F6;
+            --text-muted: #9CA3AF;
+            --text-faint: #6B7280;
 
             --accent-orange: #FF7A1A;
+            --accent-orange-hover: #FF8C38;
             --accent-orange-bg: rgba(255, 122, 26, 0.16);
-            --accent-green: #00FF66;
-            --accent-green-bright: #00FF66;
-            --accent-green-bg: rgba(0, 255, 102, 0.14);
-            --accent-red: #FF3333;
-            --accent-red-bg: rgba(255, 51, 51, 0.15);
+            --accent-green: #00E676;
+            --accent-green-bright: #00E676;
+            --accent-green-bg: rgba(0, 230, 118, 0.14);
+            --accent-red: #FF4D4F;
+            --accent-red-bg: rgba(255, 77, 79, 0.16);
+
+            --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
+            --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2437,28 +2446,31 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             color: var(--text-main);
             font-family: var(--font-sans);
             line-height: 1.45;
-            padding: 20px 18px 56px;
+            padding: 16px 18px 84px;
             transition: background-color 0.18s ease, color 0.18s ease;
             -webkit-font-smoothing: antialiased;
+            font-variant-numeric: tabular-nums;
         }
 
         .container {
-            max-width: 1280px;
+            max-width: 1360px;
             width: 100%;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
-            gap: 18px;
+            gap: 14px;
         }
 
+        /* HEADER */
         .header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 16px 20px;
+            padding: 14px 18px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: 10px;
+            box-shadow: var(--shadow-sm);
             flex-wrap: wrap;
             gap: 14px;
         }
@@ -2466,14 +2478,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .brand-wrap {
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 6px;
         }
 
         .brand-title {
             font-family: var(--font-mono);
-            font-size: 1.08rem;
+            font-size: 1.05rem;
             font-weight: 700;
-            letter-spacing: 0.04em;
+            letter-spacing: 0.03em;
             color: var(--text-main);
             display: flex;
             align-items: center;
@@ -2481,12 +2493,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .brand-badge {
-            background: var(--accent-orange);
-            color: #FFFFFF;
-            font-size: 0.65rem;
+            background: var(--accent-orange-bg);
+            color: var(--accent-orange);
+            border: 1px solid var(--accent-orange);
+            font-size: 0.64rem;
             font-weight: 700;
-            padding: 2px 7px;
-            border-radius: 3px;
+            padding: 2px 8px;
+            border-radius: 5px;
             letter-spacing: 0.06em;
         }
 
@@ -2495,11 +2508,21 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-size: 0.7rem;
             color: var(--text-muted);
             display: flex;
-            gap: 14px;
+            gap: 8px;
             flex-wrap: wrap;
         }
 
-        .brand-sub span b {
+        .meta-pill {
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-line);
+            padding: 2px 8px;
+            border-radius: 5px;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .meta-pill b {
             color: var(--text-main);
             font-weight: 700;
         }
@@ -2511,22 +2534,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex-wrap: wrap;
         }
 
+        /* BUTTONS */
         .btn {
-            background: var(--bg-surface);
+            background: var(--bg-elevated);
             border: 1px solid var(--border-line);
             color: var(--text-main);
             font-family: var(--font-mono);
             font-size: 0.7rem;
             font-weight: 600;
-            padding: 6px 12px;
-            border-radius: 4px;
+            padding: 6px 11px;
+            border-radius: 6px;
             cursor: pointer;
             transition: all 0.14s ease;
             letter-spacing: 0.02em;
             text-decoration: none;
             display: inline-flex;
             align-items: center;
+            justify-content: center;
             gap: 5px;
+            white-space: nowrap;
         }
 
         .btn:hover {
@@ -2541,22 +2567,22 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .btn-orange:hover {
-            filter: brightness(1.06);
-            background: var(--accent-orange);
+            background: var(--accent-orange-hover);
+            border-color: var(--accent-orange-hover);
             color: #FFFFFF;
         }
 
         .btn-green {
             background: var(--accent-green-bright);
             border-color: var(--accent-green-bright);
-            color: #091A0E;
+            color: #061A10;
             font-weight: 700;
         }
 
         .btn-green:hover {
-            filter: brightness(1.04);
+            filter: brightness(1.05);
             background: var(--accent-green-bright);
-            color: #091A0E;
+            color: #061A10;
         }
 
         .btn-red {
@@ -2579,13 +2605,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .btn-sm {
             padding: 4px 9px;
-            font-size: 0.66rem;
+            font-size: 0.67rem;
+            border-radius: 5px;
         }
 
         .buy-inline {
             display: inline-flex;
             border: 1px solid var(--border-line);
-            border-radius: 4px;
+            border-radius: 6px;
             overflow: hidden;
             background: var(--bg-canvas);
         }
@@ -2598,7 +2625,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-size: 0.7rem;
             font-weight: 600;
             padding: 5px 8px;
-            width: 62px;
+            width: 64px;
             outline: none;
             text-transform: uppercase;
         }
@@ -2608,28 +2635,30 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             border-radius: 0;
         }
 
+        /* RIBBON & STATUS */
         .ribbon {
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 12px;
-            padding: 10px 16px;
+            gap: 10px;
+            padding: 9px 14px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: 10px;
+            box-shadow: var(--shadow-sm);
         }
 
         .ribbon-group {
             display: flex;
             align-items: center;
-            gap: 5px;
+            gap: 4px;
             flex-wrap: wrap;
         }
 
         .ribbon-label {
             font-family: var(--font-mono);
-            font-size: 0.65rem;
+            font-size: 0.64rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.06em;
@@ -2645,11 +2674,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             gap: 10px;
             font-family: var(--font-mono);
             font-size: 0.72rem;
-            padding: 9px 16px;
+            padding: 9px 15px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
             border-left: 4px solid var(--accent-orange);
-            border-radius: 6px;
+            border-radius: 8px;
+            box-shadow: var(--shadow-sm);
         }
 
         .status-left {
@@ -2669,6 +2699,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex-shrink: 0;
         }
 
+        /* KPI CARDS */
         .kpi-grid {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
@@ -2676,15 +2707,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .kpi-item {
-            padding: 15px 18px;
+            padding: 13px 16px;
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: 10px;
+            box-shadow: var(--shadow-sm);
         }
 
         .kpi-label {
             font-family: var(--font-mono);
-            font-size: 0.64rem;
+            font-size: 0.63rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.06em;
@@ -2693,19 +2725,90 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .kpi-val {
             font-family: var(--font-mono);
-            font-size: 1.42rem;
+            font-size: 1.38rem;
             font-weight: 700;
-            margin-top: 5px;
+            margin-top: 4px;
             color: var(--text-main);
         }
 
         .kpi-sub {
             font-family: var(--font-mono);
-            font-size: 0.66rem;
+            font-size: 0.65rem;
             color: var(--text-faint);
             margin-top: 3px;
         }
 
+        /* COCKPIT TABS */
+        .tabs-nav {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            padding: 6px;
+            border-radius: 10px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .tabs-list {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .tab-btn {
+            background: transparent;
+            border: 1px solid transparent;
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 7px 14px;
+            border-radius: 7px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            transition: all 0.15s ease;
+        }
+
+        .tab-btn:hover {
+            color: var(--text-main);
+            background: var(--bg-elevated);
+        }
+
+        .tab-btn.active {
+            background: var(--accent-orange);
+            color: #FFFFFF;
+            box-shadow: 0 2px 6px rgba(255, 107, 0, 0.25);
+        }
+
+        .tab-count {
+            background: rgba(0, 0, 0, 0.16);
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-size: 0.64rem;
+        }
+
+        .tab-btn:not(.active) .tab-count {
+            background: var(--bg-subtle);
+            color: var(--text-main);
+        }
+
+        .tab-pane {
+            display: none;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .tab-pane.active {
+            display: flex;
+        }
+
+        /* SECTIONS & PANELS */
         .section {
             display: flex;
             flex-direction: column;
@@ -2722,7 +2825,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .section-title {
             font-family: var(--font-mono);
-            font-size: 0.82rem;
+            font-size: 0.78rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.05em;
@@ -2743,76 +2846,80 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .panel {
             background: var(--bg-surface);
             border: 1px solid var(--border-line);
-            border-radius: 6px;
+            border-radius: 10px;
             overflow: hidden;
+            box-shadow: var(--shadow-sm);
         }
 
-        .settings-row {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            flex-wrap: wrap;
+        /* 2-COLUMN SETTINGS GRID */
+        .settings-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
             gap: 14px;
-            padding: 16px 18px;
-            border-bottom: 1px solid var(--border-line);
+        }
+
+        .settings-card {
             background: var(--bg-surface);
+            border: 1px solid var(--border-line);
+            border-radius: 10px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            box-shadow: var(--shadow-sm);
         }
 
-        .settings-row:nth-child(even) {
-            background: color-mix(in srgb, var(--bg-surface) 94%, var(--bg-canvas));
+        .settings-card-full {
+            grid-column: 1 / -1;
         }
 
-        .settings-cat {
-            padding-top: 5px;
-            line-height: 1.5;
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--border-line);
+            gap: 10px;
         }
 
-        .fields {
-            gap: 12px 18px;
-            min-width: 0;
-        }
-
-        .field {
-            min-height: 30px;
-            padding: 4px 7px;
-            border-radius: 5px;
-            background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
-        }
-
-        .settings-help {
-            width: 100%;
-            color: var(--text-muted);
-            font-size: 0.72rem;
-            line-height: 1.5;
-            margin-top: 2px;
-        }
-
-        .settings-row:last-child {
-            border-bottom: none;
-        }
-
-        .settings-cat {
+        .card-title {
             font-family: var(--font-mono);
-            font-size: 0.68rem;
+            font-size: 0.74rem;
             font-weight: 700;
             color: var(--accent-orange);
-            min-width: 165px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
         }
 
         .fields {
             display: flex;
             align-items: center;
-            gap: 16px;
+            gap: 10px 12px;
             flex-wrap: wrap;
-            flex: 1;
             font-size: 0.74rem;
             color: var(--text-main);
         }
 
         .field {
-            display: flex;
+            display: inline-flex;
             align-items: center;
             gap: 6px;
+            min-height: 30px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-line);
+        }
+
+        .settings-help {
+            width: 100%;
+            color: var(--text-muted);
+            font-size: 0.7rem;
+            line-height: 1.45;
+            padding: 7px 10px;
+            background: var(--bg-elevated);
+            border-radius: 6px;
+            border-left: 3px solid var(--border-strong);
         }
 
         .input-num, .select-ctl {
@@ -2822,12 +2929,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-family: var(--font-mono);
             font-size: 0.72rem;
             font-weight: 600;
-            padding: 4px 7px;
-            border-radius: 4px;
+            padding: 3px 6px;
+            border-radius: 5px;
         }
 
         .input-num {
-            width: 68px;
+            width: 64px;
             text-align: right;
         }
 
@@ -2838,7 +2945,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .notes-area {
             width: 100%;
-            min-height: 76px;
+            min-height: 72px;
             resize: vertical;
             background: var(--bg-canvas);
             border: 1px solid var(--border-line);
@@ -2846,8 +2953,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-family: var(--font-mono);
             font-size: 0.72rem;
             line-height: 1.45;
-            padding: 8px 10px;
-            border-radius: 4px;
+            padding: 9px 11px;
+            border-radius: 6px;
         }
 
         input[type="checkbox"] {
@@ -2857,8 +2964,33 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             cursor: pointer;
         }
 
+        /* FLOATING UNSAVED BAR */
+        .unsaved-bar {
+            position: fixed;
+            bottom: 18px;
+            left: 50%;
+            transform: translateX(-50%) translateY(120%);
+            background: var(--bg-surface);
+            border: 1px solid var(--accent-orange);
+            box-shadow: var(--shadow-md);
+            padding: 10px 18px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            z-index: 950;
+            transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+            font-family: var(--font-mono);
+            font-size: 0.73rem;
+        }
+
+        .unsaved-bar.visible {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        /* TABLES & RSI GAUGE */
         .table-scroll {
-            max-height: 290px;
+            max-height: 360px;
             overflow-y: auto;
         }
 
@@ -2878,15 +3010,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             color: var(--text-muted);
             padding: 10px 14px;
             border-bottom: 1px solid var(--border-line);
-            background: var(--bg-subtle);
+            background: var(--bg-elevated);
             position: sticky;
             top: 0;
+            z-index: 2;
         }
 
         td {
-            padding: 10px 14px;
+            padding: 9px 14px;
             border-bottom: 1px solid var(--border-line);
             color: var(--text-main);
+            vertical-align: middle;
         }
 
         tr:last-child td {
@@ -2894,18 +3028,47 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         tr:hover td {
+            background: var(--bg-elevated);
+        }
+
+        .rsi-meter-wrap {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 118px;
+        }
+
+        .rsi-bar-bg {
+            flex: 1;
+            height: 6px;
             background: var(--bg-subtle);
+            border-radius: 99px;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .rsi-bar-fill {
+            height: 100%;
+            border-radius: 99px;
+            transition: width 0.25s ease;
+        }
+
+        .rsi-num {
+            font-size: 0.68rem;
+            font-weight: 700;
+            min-width: 36px;
+            text-align: right;
         }
 
         .tag {
             display: inline-block;
             padding: 2px 8px;
-            border-radius: 3px;
-            font-size: 0.66rem;
+            border-radius: 4px;
+            font-size: 0.65rem;
             font-weight: 700;
         }
 
-        .tag-green { background: var(--accent-green-bright); color: #091A0E; }
+        .tag-green { background: var(--accent-green-bright); color: #061A10; }
         .tag-red { background: var(--accent-red); color: #FFFFFF; }
         .tag-orange { background: var(--accent-orange); color: #FFFFFF; }
         .tag-muted { background: var(--bg-subtle); color: var(--text-muted); }
@@ -2923,7 +3086,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             display: flex;
             flex-direction: column;
             gap: 5px;
-            height: 210px;
+            height: 250px;
             overflow-y: auto;
         }
 
@@ -2944,20 +3107,23 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-size: 0.7rem;
             font-weight: 600;
             padding: 9px 14px;
-            border-radius: 4px;
+            border-radius: 6px;
             border-left: 4px solid var(--accent-orange);
+            box-shadow: var(--shadow-md);
         }
 
-        @media (max-width: 900px) {
+        @media (max-width: 960px) {
             .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+            .settings-grid { grid-template-columns: 1fr; }
         }
-        @media (max-width: 550px) {
+        @media (max-width: 560px) {
             .kpi-grid { grid-template-columns: 1fr; }
         }
     </style>
 </head>
 <body>
     <div class="container">
+        <!-- HEADER -->
         <header class="header">
             <div class="brand-wrap">
                 <div class="brand-title">
@@ -2965,17 +3131,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <span class="brand-badge" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
                 </div>
                 <div class="brand-sub">
-                    <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
-                    <span>DATA: <b>OKX LIVE</b></span>
-                    <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
-                    <span>SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
-                    <span>PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
-                    <span>MAX ROZPOCET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
+                    <span class="meta-pill">ZOSTATOK: <b id="header-balance">-- USDC</b></span>
+                    <span class="meta-pill">DATA: <b>OKX LIVE</b></span>
+                    <span class="meta-pill">TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
+                    <span class="meta-pill">SVIEČKY: <b id="header-candle-type">{% if SETTINGS.candle_type == 'heikin_ashi' %}HA{% else %}NORM{% endif %}</b></span>
+                    <span class="meta-pill">PARALELNE: <b id="header-parallel">{{ SETTINGS.max_parallel }}x</b></span>
+                    <span class="meta-pill">MAX ROZPOČET: <b id="header-budget">{{ SETTINGS.max_budget_cap|int }} USDC</b></span>
                 </div>
             </div>
 
             <div class="actions">
-                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
+                <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: TMAVÝ</button>
                 <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
@@ -2988,6 +3154,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </header>
 
+        <!-- RIBBON -->
         <div class="ribbon">
             <div class="ribbon-group">
                 <span class="ribbon-label">TF</span>
@@ -3007,7 +3174,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <button class="parallel-btn btn btn-sm" data-val="4" onclick="setParallel(4)">4x</button>
             </div>
             <div class="ribbon-group">
-                <span class="ribbon-label">Rozpocet</span>
+                <span class="ribbon-label">Rozpočet</span>
                 <button class="budget-btn btn btn-sm" data-val="500" onclick="setBudget(500)">500</button>
                 <button class="budget-btn btn btn-sm" data-val="1000" onclick="setBudget(1000)">1K</button>
                 <button class="budget-btn btn btn-sm" data-val="2000" onclick="setBudget(2000)">2K</button>
@@ -3015,24 +3182,26 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </div>
 
+        <!-- STATUS LINE -->
         <div class="status-line">
             <div class="status-left">
                 <span class="pulse-dot"></span>
                 <span id="current-stage" class="text-orange">{{ CURRENT_STAGE }}</span>
             </div>
-            <span id="last-update-tag" class="text-muted">Aktualizacia: --:--:--</span>
+            <span id="last-update-tag" class="text-muted">Aktualizácia: --:--:--</span>
         </div>
 
+        <!-- KPI CARDS -->
         <section class="kpi-grid">
             <div class="kpi-item">
                 <div class="kpi-label">Win Rate</div>
                 <div class="kpi-val" id="stat-winrate">0.0%</div>
-                <div class="kpi-sub">Uspesnost obchodov</div>
+                <div class="kpi-sub">Úspešnosť obchodov</div>
             </div>
             <div class="kpi-item">
                 <div class="kpi-label">Total Trades</div>
                 <div class="kpi-val" id="stat-trades">0</div>
-                <div class="kpi-sub">Uzavrete pozicie</div>
+                <div class="kpi-sub">Uzavreté pozície</div>
             </div>
             <div class="kpi-item">
                 <div class="kpi-label">Win / Loss</div>
@@ -3042,24 +3211,97 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             <div class="kpi-item">
                 <div class="kpi-label">Net PnL</div>
                 <div class="kpi-val" id="stat-pnl">+0.00 $</div>
-                <div class="kpi-sub" id="stat-pnl-sub">Hruby: +0.00 $ | Poplatky: -0.00 $</div>
+                <div class="kpi-sub" id="stat-pnl-sub">Hrubý: +0.00 $ | Poplatky: -0.00 $</div>
             </div>
         </section>
 
+        <!-- ALWAYS VISIBLE: ACTIVE POSITIONS -->
         <section class="section">
             <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Nastavenia stratégie a ochrany</div>
+                <div class="section-title"><span class="section-dot"></span>Aktívne pozície (<span id="active-count-badge">0</span> / {{ SETTINGS.max_parallel }})</div>
+            </div>
+            <div class="panel table-scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Pár</th>
+                            <th>Čas vstupu</th>
+                            <th>Vstup</th>
+                            <th>Aktuálna</th>
+                            <th>Max Cena</th>
+                            <th>Aktívny SL / TTP</th>
+                            <th>Investícia</th>
+                            <th>Čistý PnL</th>
+                            <th>Akcia</th>
+                        </tr>
+                    </thead>
+                    <tbody id="active-trades-body">
+                        <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- COCKPIT TABS NAVIGATION -->
+        <nav class="tabs-nav">
+            <div class="tabs-list">
+                <button class="tab-btn active" data-tab="scanner" onclick="switchCockpitTab('scanner')">
+                    LIVE SKENER TRHOV <span class="tab-count" id="tab-scanner-count">0</span>
+                </button>
+                <button class="tab-btn" data-tab="settings" onclick="switchCockpitTab('settings')">
+                    STRATÉGIA &amp; OCHRANA
+                </button>
+                <button class="tab-btn" data-tab="history" onclick="switchCockpitTab('history')">
+                    HISTÓRIA &amp; LOGY <span class="tab-count" id="tab-history-count">0</span>
+                </button>
+            </div>
+            <div id="scanner-filters-bar" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-orange sc-filter-btn" data-filter="ALL" onclick="setScannerFilter('ALL')">Všetky</button>
+                <button class="btn btn-sm sc-filter-btn" data-filter="BUY_NEAR" onclick="setScannerFilter('BUY_NEAR')">Signál / Blízko BUY</button>
+                <button class="btn btn-sm sc-filter-btn" data-filter="BLOK" onclick="setScannerFilter('BLOK')">Blokované</button>
+            </div>
+        </nav>
+
+        <!-- TAB 1: LIVE SCANNER -->
+        <div id="pane-scanner" class="tab-pane active">
+            <section class="section">
+                <div class="panel table-scroll" style="max-height: 460px;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Pár</th>
+                                <th>Aktuálna cena</th>
+                                <th>RSI Indikátor</th>
+                                <th>Stav / Indikátor</th>
+                                <th>Signál</th>
+                            </tr>
+                        </thead>
+                        <tbody id="scanner-body">
+                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Načítavam trhové dáta...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+
+        <!-- TAB 2: STRATEGY & PROTECTION SETTINGS -->
+        <div id="pane-settings" class="tab-pane">
+            <div class="section-head">
+                <div class="section-title"><span class="section-dot"></span>Konfigurácia stratégie a riadenia rizika</div>
                 <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ NASTAVENIA</button>
             </div>
-            <div class="settings-help" style="padding:0 2px 12px 2px;">Nastavenia sú rozdelené podľa funkcie. RSI/HMA riadia vstupy, SL/BE/TTP chránia otvorené LONG pozície. Zmeny sa uložia až po stlačení tlačidla.</div>
-            <div class="panel">
-                <div class="settings-row">
-                    <div class="settings-cat">01 · VSTUPY<br>RSI STRATÉGIA</div>
-                    <div class="fields">
-                        <label class="field">
+
+            <div class="settings-grid" id="settings-form-grid">
+                <!-- CARD 01: RSI -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <span class="card-title">01 · Vstupy · RSI Stratégia</span>
+                        <label class="field" style="padding:2px 8px;">
                             <input type="checkbox" id="s-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
-                            <b>RSI Aktivny</b>
+                            <b>RSI Aktívny</b>
                         </label>
+                    </div>
+                    <div class="fields">
                         <label class="field">
                             Sviečky:
                             <select id="s-candle-type" class="select-ctl">
@@ -3068,7 +3310,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             </select>
                         </label>
                         <label class="field">
-                            Dlzka:
+                            Dĺžka:
                             <input type="number" id="s-rsi-len" class="input-num" min="2" max="100" value="{{ SETTINGS.rsi_len }}">
                         </label>
                         <label class="field">
@@ -3087,12 +3329,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <input type="number" id="s-rsi-buy3" class="input-num" step="0.5" min="5" max="100" value="{{ SETTINGS.rsi_buy3_level }}">
                         </label>
                         <label class="field">
-                            Horna SELL:
+                            Horná SELL:
                             <input type="number" id="s-rsi-sell" class="input-num" step="0.5" min="10" max="100" value="{{ SETTINGS.rsi_sell_level }}">
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-rsi-conf" {% if SETTINGS.rsi_only_confirmed %}checked{% endif %}>
-                            Po uzavreti sviecky
+                            Po uzavretí sviečky
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-rsi-sell-exit" {% if SETTINGS.rsi_sell_exit_enabled %}checked{% endif %}>
@@ -3100,11 +3342,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-fresh-buy-after-exit" {% if SETTINGS.require_fresh_buy_after_exit %}checked{% endif %}>
-                            <b>Po predaji cakat na cisty novy BUY</b>
+                            <b>Po predaji čakať na čistý nový BUY</b>
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
-                            <b>Vyhladit RSI</b>
+                            <b>Vyhladiť RSI</b>
                         </label>
                         <label class="field">
                             Typ vyhladenia:
@@ -3115,22 +3357,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             </select>
                         </label>
                         <label class="field">
-                            Dlzka vyhladenia:
+                            Dĺžka vyhladenia:
                             <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
                         </label>
                     </div>
                 </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat">02 · VSTUPNÝ FILTER<br>HMA / TREND MA</div>
+                <!-- CARD 02: HMA / TREND MA -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <span class="card-title">02 · Vstupný filter · HMA / Trend MA</span>
+                        <label class="field" style="padding:2px 8px;">
+                            <input type="checkbox" id="s-hma-rsi-filter-enabled" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
+                            <b>HMA poistka RSI</b>
+                        </label>
+                    </div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-trend-ma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
-                            <b>Trend MA stratégia Aktivna</b>
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-rsi-filter-enabled" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
-                            <b>HMA poistka pre RSI LONG nákupy</b>
+                            <b>Trend MA stratégia Aktívna</b>
                         </label>
                         <label class="field">
                             Typ čiary:
@@ -3177,12 +3422,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     </div>
                 </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat">03 · OCHRANA POZÍCIE<br>SL / BE / TTP</div>
+                <!-- CARD 03: PROTECTION -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <span class="card-title">03 · Ochrana pozície · SL / BE / TTP</span>
+                    </div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
-                            <b>SL Aktivny</b>
+                            <b>SL Aktívny</b>
                         </label>
                         <label class="field">
                             Stop-Loss (%):
@@ -3210,7 +3458,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-ttp-enabled" {% if SETTINGS.ttp_enabled %}checked{% endif %}>
-                            <b>TTP &amp; Lock Aktivny</b>
+                            <b>TTP &amp; Lock Aktívny</b>
                         </label>
                         <label class="field">
                             Uzamknutie (%):
@@ -3220,12 +3468,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             TTP odstup (%):
                             <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
                         </label>
-                        <div class="settings-help">BE sa aktivuje po dosiahnutí zvoleného čistého zisku. Ochranná cena pokrýva vstupný aj výstupný poplatok. Ak je TTP vyššie, zostáva rozhodujúce TTP.</div>
                     </div>
+                    <div class="settings-help">BE sa aktivuje po dosiahnutí zvoleného čistého zisku. Ochranná cena pokrýva vstupný aj výstupný poplatok. Ak je TTP vyššie, zostáva rozhodujúce TTP.</div>
                 </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat">04 · MOTOR<br>COOLDOWN / POPLATKY</div>
+                <!-- CARD 04: ENGINE & NOTES -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <span class="card-title">04 · Motor &amp; Poznámky</span>
+                        <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
+                    </div>
                     <div class="fields">
                         <label class="field">
                             Pauza po predaji (s):
@@ -3233,112 +3485,65 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         </label>
                         <label class="field">
                             <input type="checkbox" id="s-sim-fees" {% if SETTINGS.simulate_fees %}checked{% endif %}>
-                            Simulovat poplatky
+                            Simulovať poplatky
                         </label>
                         <label class="field">
                             Poplatok 1 strana (%):
                             <input type="number" id="s-fee-pct" class="input-num" step="0.01" value="{{ SETTINGS.taker_fee_pct }}">
                         </label>
                     </div>
+                    <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapíš vlastné poznámky alebo nastavenia (uložia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
                 </div>
+            </div>
+        </div>
 
-                <div class="settings-row">
-                    <div class="settings-cat" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
-                        <span>05 · POZNÁMKY</span>
-                        <button type="button" class="btn btn-sm" onclick="saveOperatorNotes()">ULOŽIŤ POZNÁMKY</button>
+        <!-- TAB 3: HISTORY & LOGS -->
+        <div id="pane-history" class="tab-pane">
+            <section class="section">
+                <div class="section-head">
+                    <div class="section-title"><span class="section-dot"></span>História obchodov &amp; Údržba</div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <button class="btn btn-sm" onclick="clearStuckTrades()">VYČISTIŤ ZASEKNUTÉ</button>
+                        <button class="btn btn-sm" onclick="clearHistory()">VYČISTIŤ HISTÓRIU</button>
                     </div>
-                    <div class="fields" style="width:100%;">
-                        <textarea id="s-operator-notes" class="notes-area" placeholder="Sem si zapis vlastne poznamky alebo nastavenia (ulozia sa natrvalo do stavu bota)...">{{ SETTINGS.operator_notes }}</textarea>
+                </div>
+                <div class="panel table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Čas</th>
+                                <th>Pár</th>
+                                <th>Dôvod</th>
+                                <th>Čistý PnL</th>
+                                <th>Poplatky</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-body">
+                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne uzavreté obchody.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="section">
+                <div class="section-head">
+                    <div class="section-title"><span class="section-dot"></span>Systémové logy (<span id="logs-24h-count">0</span> záznamov za 24h)</div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <a class="btn btn-orange btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
+                        <button class="btn btn-sm" onclick="clearLogs()">VYČISTIŤ OKNO</button>
                     </div>
                 </div>
-            </div>
-        </section>
-
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Aktivne pozicie</div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Par</th>
-                            <th>Cas vstupu</th>
-                            <th>Vstup</th>
-                            <th>Aktualna</th>
-                            <th>Max Cena</th>
-                            <th>Aktivny SL / TTP</th>
-                            <th>Investicia</th>
-                            <th>Cisty PnL</th>
-                            <th>Akcia</th>
-                        </tr>
-                    </thead>
-                    <tbody id="active-trades-body">
-                        <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Skener parov (OKX Live RSI)</div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Par</th>
-                            <th>Aktualna cena</th>
-                            <th>Stav / Indikator</th>
-                            <th>Signal</th>
-                        </tr>
-                    </thead>
-                    <tbody id="scanner-body">
-                        <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">Nacitavam trhove data...</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Historia obchodov &amp; Udrzba</div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-sm" onclick="clearStuckTrades()">VYCISTIT ZASEKNUTE</button>
-                    <button class="btn btn-sm" onclick="clearHistory()">VYCISTIT HISTORIJU</button>
+                <div class="panel logs" id="logs-container">
+                    <div>Čakám na logy...</div>
                 </div>
-            </div>
-            <div class="panel table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Cas</th>
-                            <th>Par</th>
-                            <th>Dovod</th>
-                            <th>Cisty PnL</th>
-                            <th>Poplatky</th>
-                        </tr>
-                    </thead>
-                    <tbody id="history-body">
-                        <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+            </section>
+        </div>
+    </div>
 
-        <section class="section">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>Systemove logy (<span id="logs-24h-count">0</span> zaznamov za 24h)</div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <a class="btn btn-orange btn-sm" href="/api/download-logs-24h" download>STIAHNUŤ 24H (.TXT)</a>
-                    <button class="btn btn-sm" onclick="clearLogs()">VYCISTIT OKNO</button>
-                </div>
-            </div>
-            <div class="panel logs" id="logs-container">
-                <div>Cakam na logy...</div>
-            </div>
-        </section>
+    <!-- FLOATING UNSAVED CHANGES BAR -->
+    <div id="unsaved-bar" class="unsaved-bar">
+        <span style="color:var(--accent-orange);font-weight:700;">● Máš neuložené zmeny v nastaveniach</span>
+        <button class="btn btn-green btn-sm" onclick="saveEngineSettings()">ULOŽIŤ NASTAVENIA</button>
     </div>
 
     <div class="toast-container" id="toast-container"></div>
@@ -3348,9 +3553,45 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         let activeParallelUi = {{ SETTINGS.max_parallel|int }};
         let activeBudgetUi = {{ SETTINGS.max_budget_cap|int }};
         let activeCandleTypeUi = "{{ SETTINGS.candle_type|default('normal') }}";
+        let activeCockpitTab = localStorage.getItem("apex_cockpit_tab") || "scanner";
+        let activeScannerFilter = "ALL";
+        let latestScannerData = {};
+
+        function switchCockpitTab(tabName) {
+            activeCockpitTab = tabName;
+            localStorage.setItem("apex_cockpit_tab", tabName);
+            document.querySelectorAll(".tab-btn").forEach((btn) => {
+                btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName);
+            });
+            document.querySelectorAll(".tab-pane").forEach((pane) => {
+                pane.classList.toggle("active", pane.id === "pane-" + tabName);
+            });
+            const filterBar = document.getElementById("scanner-filters-bar");
+            if (filterBar) {
+                filterBar.style.display = tabName === "scanner" ? "flex" : "none";
+            }
+        }
+
+        function setScannerFilter(filterMode) {
+            activeScannerFilter = filterMode;
+            document.querySelectorAll(".sc-filter-btn").forEach((btn) => {
+                btn.classList.toggle("btn-orange", btn.getAttribute("data-filter") === filterMode);
+            });
+            renderScannerTable(latestScannerData);
+        }
+
+        function markSettingsDirty() {
+            const bar = document.getElementById("unsaved-bar");
+            if (bar) bar.classList.add("visible");
+        }
+
+        function clearSettingsDirty() {
+            const bar = document.getElementById("unsaved-bar");
+            if (bar) bar.classList.remove("visible");
+        }
 
         function applySavedTheme() {
-            const saved = localStorage.getItem("apex_swiss_theme") || "light";
+            const saved = localStorage.getItem("apex_swiss_theme") || "dark";
             const btn = document.getElementById("theme-btn");
             if (saved === "dark") {
                 document.documentElement.setAttribute("data-theme", "dark");
@@ -3420,7 +3661,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         async function resetPageFull() {
-            showToast("Obnovujem vsetky data zo servera...");
+            showToast("Obnovujem všetky dáta zo servera...");
             try {
                 await postApi("/api/reset-page");
             } catch (e) {}
@@ -3481,7 +3722,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeBudgetUi = parseInt(js.max_budget_cap || a, 10);
                 syncControlHighlights();
-                showToast("Rozpocet: " + activeBudgetUi);
+                showToast("Rozpočet: " + activeBudgetUi);
                 refreshStatus();
             }
         }
@@ -3536,10 +3777,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeCandleTypeUi = (js.settings && js.settings.candle_type) || selectedCandle;
                 syncControlHighlights();
-                showToast("Vsetky nastavenia ulozene (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
+                clearSettingsDirty();
+                showToast("Všetky nastavenia uložené (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
                 refreshStatus();
             } else {
-                showToast(js.message || "Chyba pri ukladani");
+                showToast(js.message || "Chyba pri ukladaní");
             }
         }
 
@@ -3552,16 +3794,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             });
             const js = await r.json();
             if (js.status === "success") {
-                showToast("Poznamky ulozene.");
+                clearSettingsDirty();
+                showToast("Poznámky uložené.");
             } else {
-                showToast(js.message || "Chyba pri ukladani poznamok");
+                showToast(js.message || "Chyba pri ukladaní poznámok");
             }
         }
 
-        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predane: " + (js.sold || []).join(", ")); refreshStatus(); } }
-        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predane: " + js.sold); refreshStatus(); } }
-        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vycistene: " + (js.cleared || 0)); refreshStatus(); } }
-        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("Historia vycistena."); refreshStatus(); } }
+        async function sellNow() { const js = await postApi("/api/sell-now"); if (js.status === "success") { showToast("Predané: " + (js.sold || []).join(", ")); refreshStatus(); } }
+        async function sellSingleCoin(c) { const js = await postApi("/api/sell-coin/" + c); if (js.status === "success") { showToast("Predané: " + js.sold); refreshStatus(); } }
+        async function clearStuckTrades() { const js = await postApi("/api/clear-stuck-trades"); if (js.status === "success") { showToast("Vyčistené: " + (js.cleared || 0)); refreshStatus(); } }
+        async function clearHistory() { const js = await postApi("/api/clear-history"); if (js.status === "success") { showToast("História vyčistená."); refreshStatus(); } }
         async function clearLogs() { await postApi("/api/clear-logs"); refreshStatus(); }
 
         async function manualBuyCustom() {
@@ -3569,8 +3812,44 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const coin = (inp.value || "").trim().toUpperCase();
             if (!coin) return;
             const js = await postApi("/api/manual-buy/" + coin);
-            if (js.status === "success") { inp.value = ""; showToast("Nakup odoslany: " + js.symbol); refreshStatus(); }
+            if (js.status === "success") { inp.value = ""; showToast("Nákup odoslaný: " + js.symbol); refreshStatus(); }
             else showToast(js.message || "Chyba");
+        }
+
+        function renderScannerTable(sc) {
+            const scKeys = Object.keys(sc || {});
+            document.getElementById("tab-scanner-count").textContent = String(scKeys.length);
+            const scBody = document.getElementById("scanner-body");
+            if (!scKeys.length) {
+                scBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Načítavam trhové dáta...</td></tr>';
+                return;
+            }
+            const filteredKeys = scKeys.filter((c) => {
+                const x = sc[c];
+                if (activeScannerFilter === "BLOK") return x.signal === "BLOK";
+                if (activeScannerFilter === "BUY_NEAR") {
+                    const rsi = Number(x.rsi_val);
+                    return x.signal === "BUY" || (!isNaN(rsi) && rsi <= 45);
+                }
+                return true;
+            });
+            if (!filteredKeys.length) {
+                scBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadny pár nezodpovedá zvolenému filtru.</td></tr>';
+                return;
+            }
+            scBody.innerHTML = filteredKeys.map((c) => {
+                const x = sc[c];
+                const col = x.status_color || "muted";
+                const badgeCls = "tag tag-" + col;
+                const rsiNum = (x.rsi_val !== null && x.rsi_val !== undefined) ? Number(x.rsi_val) : null;
+                let rsiCell = '<span class="text-muted">--</span>';
+                if (rsiNum !== null && !isNaN(rsiNum)) {
+                    const pct = Math.max(0, Math.min(100, rsiNum));
+                    const barColor = rsiNum <= 35 ? "var(--accent-green-bright)" : (rsiNum >= 60 ? "var(--accent-red)" : "var(--accent-orange)");
+                    rsiCell = '<div class="rsi-meter-wrap"><div class="rsi-bar-bg"><div class="rsi-bar-fill" style="width:' + pct + '%;background:' + barColor + ';"></div></div><span class="rsi-num" style="color:' + barColor + ';">' + rsiNum.toFixed(1) + '</span></div>';
+                }
+                return '<tr><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(5) + '</td><td>' + rsiCell + '</td><td class="text-muted">' + escapeHtml(x.signal_note || "--") + '</td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
+            }).join("");
         }
 
         async function refreshStatus() {
@@ -3591,7 +3870,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("current-stage").textContent = d.current_stage || "";
-                document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
+                document.getElementById("last-update-tag").textContent = "Aktualizácia: " + (d.server_time || "--:--:--");
                 document.getElementById("logs-24h-count").textContent = String(d.logs_24h_count || 0);
 
                 const st = d.stats || {};
@@ -3602,14 +3881,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const pnlEl = document.getElementById("stat-pnl");
                 pnlEl.textContent = (netPnl >= 0 ? "+" : "") + netPnl.toFixed(2) + " $";
                 pnlEl.className = "kpi-val " + (netPnl >= 0 ? "text-green" : "text-red");
-                document.getElementById("stat-pnl-sub").textContent = "Hruby: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
+                document.getElementById("stat-pnl-sub").textContent = "Hrubý: " + Number(st.gross_pnl || 0).toFixed(2) + " $ | Poplatky: -" + Number(st.total_fees || 0).toFixed(2) + " $";
 
                 const act = d.active_trades || {};
                 const keys = Object.keys(act);
+                document.getElementById("active-count-badge").textContent = String(keys.length);
                 document.getElementById("sell-btn").disabled = keys.length === 0;
                 const actBody = document.getElementById("active-trades-body");
                 if (!keys.length) {
-                    actBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne otvorene pozicie.</td></tr>';
+                    actBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne otvorené pozície.</td></tr>';
                 } else {
                     actBody.innerHTML = keys.map((c) => {
                         const t = act[c];
@@ -3626,19 +3906,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     }).join("");
                 }
 
-                const sc = d.scanner || {};
-                const scKeys = Object.keys(sc);
-                const scBody = document.getElementById("scanner-body");
-                if (scKeys.length) {
-                    scBody.innerHTML = scKeys.map((c) => {
-                        const x = sc[c];
-                        const col = x.status_color || "muted";
-                        const badgeCls = "tag tag-" + col;
-                        return '<tr><td><b>' + escapeHtml(x.symbol) + '</b></td><td>' + Number(x.price || 0).toFixed(5) + '</td><td class="text-muted">' + escapeHtml(x.signal_note || "--") + '</td><td><span class="' + badgeCls + '">' + escapeHtml(x.exec_signal || x.signal) + '</span></td></tr>';
-                    }).join("");
-                }
+                latestScannerData = d.scanner || {};
+                renderScannerTable(latestScannerData);
 
                 const hist = d.history || [];
+                document.getElementById("tab-history-count").textContent = String(hist.length);
                 const hBody = document.getElementById("history-body");
                 if (hist.length) {
                     hBody.innerHTML = hist.slice(0, 30).map((h) => {
@@ -3647,7 +3919,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         return '<tr><td>' + escapeHtml(h.time) + '</td><td><b>' + escapeHtml(h.symbol) + '</b></td><td>' + escapeHtml(h.reason) + '</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + Number(h.pnl_pct || 0).toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td>-' + Number(h.fee_usdc || 0).toFixed(2) + ' $</td></tr>';
                     }).join("");
                 } else {
-                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Ziadne uzavrete obchody.</td></tr>';
+                    hBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">Žiadne uzavreté obchody.</td></tr>';
                 }
 
                 const logs = d.logs || [];
@@ -3658,7 +3930,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
         }
 
+        document.getElementById("settings-form-grid").addEventListener("input", markSettingsDirty);
+        document.getElementById("settings-form-grid").addEventListener("change", markSettingsDirty);
+
         applySavedTheme();
+        switchCockpitTab(activeCockpitTab);
         syncControlHighlights();
         refreshStatus();
         setInterval(refreshStatus, 4000);
@@ -3666,7 +3942,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 </body>
 </html>
 """
-
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
