@@ -1,6 +1,10 @@
 import asyncio
 import base64
-from contextlib import asynccontextmanager
+import csv
+import io
+import sqlite3
+import shutil
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -14,7 +18,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from jinja2 import Template
 import uvicorn
 
@@ -52,6 +56,25 @@ def _resolve_state_file_path() -> str:
 
 
 STATE_FILE = _resolve_state_file_path()
+
+# Samostatna evidencia skutocnych OKX vykonani (nezavisi od obchodnej strategie).
+def _resolve_trade_db_path() -> str:
+    custom = os.getenv("APEX_TRADE_DB", "").strip()
+    if custom:
+        return custom
+    try:
+        os.makedirs("/var/data", exist_ok=True)
+        probe = "/var/data/.apex_trade_db_write_test"
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        return "/var/data/apex_trade_history.sqlite3"
+    except Exception:
+        return "apex_trade_history.sqlite3"
+
+TRADE_DB_PATH = _resolve_trade_db_path()
+BACKUP_DIR = os.getenv("APEX_BACKUP_DIR", os.path.join(os.path.dirname(TRADE_DB_PATH) or ".", "apex_backups"))
+TAX_ACCESS_TOKEN = os.getenv("APEX_TAX_ACCESS_TOKEN", "").strip()
 LOG_RETENTION_SEC = 2 * 3600
 LOG_24H_RETENTION_SEC = 24 * 3600
 BALANCE_CACHE_TTL_SEC = 15.0
@@ -1252,6 +1275,200 @@ def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_
     return True, f"15M RSI {rsi_15m_live:.1f} >= {buy_level:.0f}"
 
 
+# ============================================================================== 
+# TRADE HISTORY / TAX RECORDS - IBA EVIDENCIA REALNYCH OKX FILLov
+# ============================================================================== 
+@contextmanager
+def _tax_db():
+    parent = os.path.dirname(TRADE_DB_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(TRADE_DB_PATH, timeout=20)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_trade_history_db():
+    with _tax_db() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("""CREATE TABLE IF NOT EXISTS orders (
+            ord_id TEXT PRIMARY KEY, inst_id TEXT NOT NULL, side TEXT NOT NULL,
+            cl_ord_id TEXT, source TEXT, requested_sz TEXT, state TEXT,
+            created_at TEXT NOT NULL, raw_json TEXT NOT NULL DEFAULT '{}'
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS fills (
+            trade_id TEXT PRIMARY KEY, ord_id TEXT NOT NULL, inst_id TEXT NOT NULL,
+            side TEXT NOT NULL, fill_sz TEXT NOT NULL, fill_px TEXT NOT NULL,
+            fee TEXT NOT NULL, fee_ccy TEXT NOT NULL, fill_time TEXT NOT NULL,
+            gross_quote TEXT NOT NULL, net_base TEXT NOT NULL, net_quote TEXT NOT NULL, raw_json TEXT NOT NULL,
+            FOREIGN KEY(ord_id) REFERENCES orders(ord_id)
+        )""")
+        fill_columns = {str(row[1]) for row in db.execute("PRAGMA table_info(fills)").fetchall()}
+        if "net_quote" not in fill_columns:
+            db.execute("ALTER TABLE fills ADD COLUMN net_quote TEXT NOT NULL DEFAULT '0'")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_fills_month ON fills(fill_time)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(ord_id)")
+        db.commit()
+
+
+def tax_record_order(order_response: dict, symbol: str, side: str, requested_sz: str, source: str = "AUTO") -> str:
+    data = order_response.get("data") or []
+    if not data:
+        return ""
+    item = data[0]
+    ord_id = str(item.get("ordId") or "").strip()
+    if not ord_id:
+        return ""
+    with _tax_db() as db:
+        db.execute("""INSERT INTO orders(ord_id,inst_id,side,cl_ord_id,source,requested_sz,state,created_at,raw_json)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(ord_id) DO UPDATE SET
+            state=excluded.state, raw_json=excluded.raw_json""",
+            (ord_id, symbol, side.lower(), str(item.get("clOrdId") or ""), source,
+             str(requested_sz), str(item.get("sCode") or "accepted"),
+             datetime.now(timezone.utc).isoformat(), json.dumps(order_response, ensure_ascii=False)))
+        db.commit()
+    return ord_id
+
+
+def _decimal_text(value) -> str:
+    try:
+        return format(float(value or 0), ".16g")
+    except Exception:
+        return "0"
+
+
+async def sync_order_fills(ord_id: str, symbol: str):
+    """Nacita fills priradene k objednavke; trade_id je primarny kluc proti duplicitam."""
+    if not ord_id or not symbol:
+        return 0
+    path = "/api/v5/trade/fills?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id, "limit": "100"})
+    res = await okx_request("GET", path)
+    if res.get("code") != "0":
+        log_event(f"Tax Records: nepodarilo sa nacitat fills pre {symbol}/{ord_id}: {res.get('msg','OKX chyba')}")
+        return 0
+    inserted = 0
+    with _tax_db() as db:
+        for f in (res.get("data") or []):
+            trade_id = str(f.get("tradeId") or "").strip()
+            if not trade_id:
+                continue
+            sz = safe_float(f.get("fillSz"), 0.0)
+            px = safe_float(f.get("fillPx"), 0.0)
+            fee = safe_float(f.get("fee"), 0.0)
+            fee_ccy = str(f.get("feeCcy") or "").upper()
+            side = str(f.get("side") or "").lower()
+            base_ccy = symbol.split("-")[0].upper()
+            gross_quote = sz * px
+            # Hrube fill mnozstvo ostava zachovane. Net base sa upravi len ak OKX strhol fee v base mene.
+            net_base = (sz - abs(fee)) if side == "buy" and fee_ccy == base_ccy else ((sz + abs(fee)) if side == "sell" and fee_ccy == base_ccy else sz)
+            quote_ccy = symbol.split("-")[-1].upper()
+            net_quote = (gross_quote + abs(fee)) if side == "buy" and fee_ccy == quote_ccy else ((gross_quote - abs(fee)) if side == "sell" and fee_ccy == quote_ccy else gross_quote)
+            raw_fill_time = str(f.get("fillTime") or "")
+            try:
+                fill_time_iso = datetime.fromtimestamp(int(raw_fill_time) / 1000.0, timezone.utc).isoformat()
+            except Exception:
+                fill_time_iso = raw_fill_time
+            cur = db.execute("""INSERT OR IGNORE INTO fills
+                (trade_id,ord_id,inst_id,side,fill_sz,fill_px,fee,fee_ccy,fill_time,gross_quote,net_base,net_quote,raw_json)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (trade_id, str(f.get("ordId") or ord_id), str(f.get("instId") or symbol), side,
+                 _decimal_text(sz), _decimal_text(px), _decimal_text(fee), fee_ccy,
+                 fill_time_iso, _decimal_text(gross_quote), _decimal_text(net_base), _decimal_text(net_quote),
+                 json.dumps(f, ensure_ascii=False)))
+            inserted += max(0, cur.rowcount)
+            if cur.rowcount > 0 and side == "buy" and sz > 0:
+                LAST_TRADE_TIME[symbol.split("-")[0]] = time.time()
+        db.commit()
+    return inserted
+
+
+async def sync_recent_trade_fills():
+    try:
+        with _tax_db() as db:
+            rows = db.execute("SELECT ord_id, inst_id FROM orders ORDER BY created_at DESC LIMIT 100").fetchall()
+        for row in rows:
+            await sync_order_fills(str(row["ord_id"]), str(row["inst_id"]))
+            await asyncio.sleep(0.15)
+    except Exception as e:
+        log_event(f"Tax Records sync chyba: {e}")
+
+
+def create_trade_backup() -> dict:
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    now = get_sk_now()
+    daily = os.path.join(BACKUP_DIR, f"trade_history_daily_{now:%Y-%m-%d}.sqlite3")
+    monthly = os.path.join(BACKUP_DIR, f"trade_history_monthly_{now:%Y-%m}.sqlite3")
+    yearly = os.path.join(BACKUP_DIR, f"trade_history_yearly_{now:%Y}.sqlite3")
+    # Dennu zalohu obnovujeme pri kazdom manualnom/dennom behu; mesacna a rocna sa nikdy neprepisuje.
+    src = sqlite3.connect(TRADE_DB_PATH, timeout=20)
+    try:
+        for target, overwrite in ((daily, True), (monthly, False), (yearly, False)):
+            if overwrite or not os.path.exists(target):
+                dst = sqlite3.connect(target)
+                try:
+                    src.backup(dst)
+                    integrity = dst.execute("PRAGMA integrity_check").fetchone()
+                    if not integrity or str(integrity[0]).lower() != "ok":
+                        raise RuntimeError(f"SQLite backup integrity check failed: {integrity}")
+                    dst.commit()
+                finally:
+                    dst.close()
+    finally:
+        src.close()
+    # Rotacia len denných kopii; mesacne a rocne archivy sa neprepisuju.
+    daily_files = sorted([os.path.join(BACKUP_DIR, x) for x in os.listdir(BACKUP_DIR) if x.startswith("trade_history_daily_")])
+    for old in daily_files[:-30]:
+        try: os.remove(old)
+        except OSError: pass
+    return {"last_backup": datetime.fromtimestamp(os.path.getmtime(daily), timezone.utc).isoformat(),
+            "size_bytes": os.path.getsize(daily), "daily_file": daily}
+
+
+async def tax_sync_loop():
+    while True:
+        try:
+            await sync_recent_trade_fills()
+        except Exception as e:
+            log_event(f"Tax Records periodic sync chyba: {e}")
+        await asyncio.sleep(300)
+
+
+async def tax_backup_loop():
+    while True:
+        try:
+            create_trade_backup()
+        except Exception as e:
+            log_event(f"Tax Records: zaloha zlyhala: {e}")
+        await asyncio.sleep(24 * 3600)
+
+
+def _tax_auth_ok(request: Request) -> bool:
+    # Citlive daňové exporty a databáza sú dostupné len po nastavení samostatného tokenu v Render env.
+    return bool(TAX_ACCESS_TOKEN) and request.headers.get("X-APEX-TAX-TOKEN", "") == TAX_ACCESS_TOKEN
+
+
+def tax_summary() -> dict:
+    with _tax_db() as db:
+        fills = db.execute("SELECT COUNT(*) AS n, MAX(fill_time) AS last_fill FROM fills").fetchone()
+        orders = db.execute("SELECT COUNT(*) AS n FROM orders").fetchone()
+        months = db.execute("SELECT COUNT(DISTINCT substr(fill_time,1,6)) AS n FROM fills WHERE length(fill_time)>=6").fetchone()
+    backup_path = os.path.join(BACKUP_DIR, f"trade_history_daily_{get_sk_now():%Y-%m-%d}.sqlite3")
+    return {"orders": int(orders["n"] or 0), "fills": int(fills["n"] or 0),
+            "months": int(months["n"] or 0), "last_fill": fills["last_fill"],
+            "backup_exists": os.path.exists(backup_path),
+            "backup_size": os.path.getsize(backup_path) if os.path.exists(backup_path) else 0,
+            "backup_mtime": datetime.fromtimestamp(os.path.getmtime(backup_path), timezone.utc).isoformat() if os.path.exists(backup_path) else None,
+            "token_configured": bool(TAX_ACCESS_TOKEN)}
+
+
 # ==============================================================================
 # STRATEGIA (PINE SCRIPT RSI LONG ONLY + TREND MA PRO FILTER / STANDALONE + HA / NORMAL + 1% LOCK & TTP + SL + RSI SELL EXIT)
 # ==============================================================================
@@ -1343,7 +1560,9 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 ma_len=trend_ma_len,
                 ma_src=trend_ma_src,
                 slope_bars=trend_ma_slope_bars,
-                line_offset=trend_ma_offset,
+                # RSI crossover a HMA poistka sa vyhodnocuju na rovnakej sviecke.
+                # Offset samostatnej Trend MA nesmie posuvat RSI filter do minulosti.
+                line_offset=0,
                 require_price_pos=trend_ma_req_pos,
                 use_neutral_zone=True,
                 use_ha=use_ha,
@@ -1566,7 +1785,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
 
-        LAST_TRADE_TIME[coin_name] = now_ts
         free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
@@ -1611,6 +1829,10 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
             return
 
+        order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_sz, source)
+        if order_id:
+            asyncio.create_task(sync_order_fills(order_id, okx_symbol))
+        # Cooldown sa nastavi az po nacitani realneho BUY fillu v sync_order_fills().
         coin_amount = float(formatted_sz)
         actual_spent_usdc = coin_amount * current_price
         entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
@@ -1776,6 +1998,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 return
 
             sell_ok = True
+            order_id = tax_record_order(sell_res, symbol, "sell", fmt_sz, "EXIT")
+            if order_id:
+                asyncio.create_task(sync_order_fills(order_id, symbol))
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
             gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
@@ -2064,6 +2289,11 @@ async def top_symbols_updater_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_persistent_data()
+    init_trade_history_db()
+    try:
+        create_trade_backup()
+    except Exception as e:
+        log_event(f"Tax Records: uvodna zaloha zlyhala: {e}")
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
@@ -2072,12 +2302,14 @@ async def lifespan(app: FastAPI):
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
+    tax_backup_task = asyncio.create_task(tax_backup_loop())
+    tax_sync_task = asyncio.create_task(tax_sync_loop())
     send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!")
     try:
         yield
     finally:
         save_persistent_data()
-        for task in (monitor_task, scanner_task, updater_task):
+        for task in (monitor_task, scanner_task, updater_task, tax_backup_task, tax_sync_task):
             task.cancel()
         await asyncio.gather(monitor_task, scanner_task, updater_task, return_exceptions=True)
 
@@ -2088,6 +2320,92 @@ app = FastAPI(lifespan=lifespan)
 # ==============================================================================
 # API ENDPOINTY PRE OVLADANIE Z DASHBOARDU A TELEGRAMU
 # ==============================================================================
+
+@app.get("/api/tax/summary")
+async def api_tax_summary(request: Request):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error", "message": "Nastav APEX_TAX_ACCESS_TOKEN v Render a posli ho v hlavicke X-APEX-TAX-TOKEN."}, status_code=401)
+    return JSONResponse({"status": "success", "summary": tax_summary()})
+
+
+@app.get("/api/tax/months")
+async def api_tax_months(request: Request):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    with _tax_db() as db:
+        rows = db.execute("SELECT substr(fill_time,1,7) AS month, COUNT(*) AS fills, COUNT(DISTINCT ord_id) AS orders FROM fills WHERE length(fill_time)>=7 GROUP BY month ORDER BY month DESC").fetchall()
+    return JSONResponse({"status": "success", "months": [dict(r) for r in rows]})
+
+
+@app.get("/api/tax/fills")
+async def api_tax_fills(request: Request, month: str = ""):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    if month and (len(month) != 7 or month[4] != "-"):
+        return JSONResponse({"status": "error", "message": "Mesiac musi mat format YYYY-MM."}, status_code=400)
+    with _tax_db() as db:
+        if month:
+            rows = db.execute("SELECT * FROM fills WHERE substr(fill_time,1,7)=? ORDER BY fill_time DESC", (month,)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM fills ORDER BY fill_time DESC LIMIT 500",).fetchall()
+    return JSONResponse({"status": "success", "fills": [dict(r) for r in rows]})
+
+
+def _tax_csv_response(month: str = ""):
+    with _tax_db() as db:
+        if month:
+            rows = db.execute("SELECT trade_id,ord_id,inst_id,side,fill_sz,fill_px,fee,fee_ccy,fill_time,gross_quote,net_base,net_quote FROM fills WHERE substr(fill_time,1,7)=? ORDER BY fill_time", (month,)).fetchall()
+        else:
+            rows = db.execute("SELECT trade_id,ord_id,inst_id,side,fill_sz,fill_px,fee,fee_ccy,fill_time,gross_quote,net_base,net_quote FROM fills ORDER BY fill_time",).fetchall()
+    out = io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(["tradeId", "ordId", "instId", "side", "fillSz_gross", "fillPx", "fee", "feeCcy", "fillTime", "grossQuote", "netBase_after_base_fee", "netQuote_after_quote_fee"])
+    for row in rows:
+        writer.writerow([row[k] for k in row.keys()])
+    suffix = month if month else "all"
+    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="apex_trade_records_{suffix}.csv"'})
+
+
+@app.get("/api/tax/export.csv")
+async def api_tax_export_month(request: Request, month: str = ""):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    if not month or len(month) != 7 or month[4] != "-":
+        return JSONResponse({"status": "error", "message": "Zadaj mesiac YYYY-MM."}, status_code=400)
+    return _tax_csv_response(month)
+
+
+@app.get("/api/tax/export-all.csv")
+async def api_tax_export_all(request: Request):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    return _tax_csv_response()
+
+
+@app.post("/api/tax/backup")
+async def api_tax_backup(request: Request):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    try:
+        await sync_recent_trade_fills()
+        result = create_trade_backup()
+        return JSONResponse({"status": "success", "backup": result})
+    except Exception as e:
+        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+
+
+@app.get("/api/tax/backup-download")
+async def api_tax_backup_download(request: Request):
+    if not _tax_auth_ok(request):
+        return JSONResponse({"status": "error"}, status_code=401)
+    if not os.path.exists(TRADE_DB_PATH):
+        return JSONResponse({"status": "error", "message": "Databaza este neexistuje."}, status_code=404)
+    with open(TRADE_DB_PATH, "rb") as f:
+        payload = f.read()
+    return Response(content=payload, media_type="application/vnd.sqlite3",
+                    headers={"Content-Disposition": 'attachment; filename="apex_trade_history.sqlite3"'})
+
 
 @app.post("/api/telegram-webhook")
 async def telegram_webhook(request: Request):
@@ -3976,6 +4294,41 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         </footer>
     </div>
 
+    <!-- ================= TAX RECORDS / TRADE HISTORY ================= -->
+    <section class="panel-card" id="tax-records-panel" style="margin:18px 0;padding:18px;border:1px solid var(--border-dim);border-radius:14px;background:var(--panel-bg,#111118);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div><h2 style="margin:0;color:var(--text-white);font-size:1.15rem;">Daňové záznamy</h2>
+            <p style="margin:5px 0 0;color:var(--text-muted);font-size:.82rem;">Samostatná evidencia skutočných OKX fillov a poplatkov. Bez vplyvu na obchodnú stratégiu.</p></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn-ui" type="button" onclick="taxRefresh()">OBNOVIŤ</button>
+                <button class="btn-ui orange" type="button" onclick="taxBackupNow()">VYTVORIŤ ZÁLOHU TERAZ</button>
+                <a class="btn-ui" href="#" onclick="taxDownloadAll();return false;">STIAHNUŤ VŠETKY ZÁZNAMY CSV</a>
+                <a class="btn-ui" href="#" onclick="taxDownloadDb();return false;">STIAHNUŤ DB ZÁLOHU</a>
+            </div>
+        </div>
+        <div id="tax-auth-note" style="margin-top:12px;padding:10px;border-radius:8px;background:rgba(255,152,36,.10);color:var(--text-muted);font-size:.82rem;">Pre bezpečný prístup nastav v Render premennú APEX_TAX_ACCESS_TOKEN. Token sa zadáva iba v tomto prehliadači.</div>
+        <div id="tax-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0;">
+            <div class="cfg-section"><small>Objednávky</small><b id="tax-orders">—</b></div>
+            <div class="cfg-section"><small>Čiastkové fill-y</small><b id="tax-fills">—</b></div>
+            <div class="cfg-section"><small>Archivované mesiace</small><b id="tax-months-count">—</b></div>
+            <div class="cfg-section"><small>Posledný fill</small><b id="tax-last-fill">—</b></div>
+            <div class="cfg-section"><small>Posledná záloha</small><b id="tax-backup-time">—</b></div>
+            <div class="cfg-section"><small>Veľkosť zálohy</small><b id="tax-backup-size">—</b></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0;">
+            <label for="tax-month-select" style="color:var(--text-muted);font-size:.85rem;">Vybraný mesiac:</label>
+            <select id="tax-month-select" class="cfg-input" style="max-width:180px;" onchange="taxLoadFills()"><option value="">Všetky (posledných 500)</option></select>
+            <a class="btn-ui" href="#" onclick="taxDownloadMonth();return false;">STIAHNUŤ MESAČNÝ CSV REPORT</a>
+        </div>
+        <div style="overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:.78rem;min-width:760px;">
+                <thead><tr style="color:var(--orange);text-align:left;border-bottom:1px solid var(--border-dim);"><th style="padding:8px;">Čas</th><th>Trh</th><th>Strana</th><th>Fill množstvo</th><th>Cena</th><th>Poplatok</th><th>Fee mena</th><th>ordId / tradeId</th></tr></thead>
+                <tbody id="tax-fills-body"><tr><td colspan="8" style="padding:12px;color:var(--text-muted);">Zadaj prístupový token a obnov záznamy.</td></tr></tbody>
+            </table>
+        </div>
+        <p style="margin:12px 0 0;color:var(--text-muted);font-size:.75rem;">Hrubé množstvo fillu, poplatok a čisté množstvo sa ukladajú oddelene. CSV je surový export na kontrolu/import; nejde o hotové slovenské daňové priznanie.</p>
+    </section>
+
     <!-- ================= FULL SETTINGS & MANAGEMENT DRAWER ================= -->
     <div id="settings-drawer" class="drawer-overlay" onclick="if(event.target===this) closeSettingsDrawer()">
         <div class="drawer-box">
@@ -4755,6 +5108,66 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (logs.length) {
                 dLogs.innerHTML = logs.slice(0, 80).map(l => '<div>' + esc(l) + '</div>').join("");
             }
+        }
+
+        function taxToken() {
+            let token = localStorage.getItem("apex_tax_token") || "";
+            if (!token) {
+                token = prompt("Zadaj APEX_TAX_ACCESS_TOKEN z Render:") || "";
+                if (token) localStorage.setItem("apex_tax_token", token);
+            }
+            return token;
+        }
+        async function taxFetch(url, options = {}) {
+            const token = taxToken();
+            if (!token) throw new Error("Chýba prístupový token.");
+            options.headers = Object.assign({}, options.headers || {}, {"X-APEX-TAX-TOKEN": token});
+            const r = await fetch(url, options);
+            if (r.status === 401) { localStorage.removeItem("apex_tax_token"); throw new Error("Token nie je správny alebo nie je nastavený v Render."); }
+            if (!r.ok) throw new Error("Požiadavka zlyhala (" + r.status + ").");
+            return r;
+        }
+        async function taxRefresh() {
+            try {
+                const [sr, mr] = await Promise.all([taxFetch("/api/tax/summary"), taxFetch("/api/tax/months")]);
+                const sd = await sr.json(), md = await mr.json(), x = sd.summary || {};
+                document.getElementById("tax-orders").textContent = x.orders ?? 0;
+                document.getElementById("tax-fills").textContent = x.fills ?? 0;
+                document.getElementById("tax-months-count").textContent = x.months ?? 0;
+                document.getElementById("tax-last-fill").textContent = x.last_fill || "—";
+                document.getElementById("tax-backup-time").textContent = x.backup_mtime || "Zatiaľ bez zálohy";
+                document.getElementById("tax-backup-size").textContent = x.backup_size ? (x.backup_size/1024).toFixed(1)+" KB" : "—";
+                const sel = document.getElementById("tax-month-select"), old = sel.value;
+                sel.innerHTML = '<option value="">Všetky (posledných 500)</option>' + (md.months || []).map(m => '<option value="'+esc(m.month)+'">'+esc(m.month)+' · '+m.fills+' fillov</option>').join("");
+                if (old) sel.value = old;
+                document.getElementById("tax-auth-note").textContent = "Evidencia pripojená. Objednávky: " + x.orders + " · Fill-y: " + x.fills + ".";
+                await taxLoadFills();
+            } catch (e) { document.getElementById("tax-auth-note").textContent = e.message; }
+        }
+        async function taxLoadFills() {
+            try {
+                const month = document.getElementById("tax-month-select").value;
+                const r = await taxFetch("/api/tax/fills" + (month ? "?month="+encodeURIComponent(month) : ""));
+                const d = await r.json(), body = document.getElementById("tax-fills-body"), rows = d.fills || [];
+                body.innerHTML = rows.length ? rows.map(f => '<tr style="border-bottom:1px solid var(--border-dim);"><td style="padding:8px;white-space:nowrap;">'+esc(f.fill_time)+'</td><td>'+esc(f.inst_id)+'</td><td>'+esc(f.side)+'</td><td>'+esc(f.fill_sz)+'</td><td>'+esc(f.fill_px)+'</td><td>'+esc(f.fee)+'</td><td>'+esc(f.fee_ccy)+'</td><td title="'+esc(f.trade_id)+'">'+esc(f.ord_id)+' / '+esc(f.trade_id)+'</td></tr>').join("") : '<tr><td colspan="8" style="padding:12px;color:var(--text-muted);">Zatiaľ nie sú načítané žiadne fill-y.</td></tr>';
+            } catch (e) { document.getElementById("tax-fills-body").innerHTML = '<tr><td colspan="8" style="padding:12px;color:var(--text-muted);">'+esc(e.message)+'</td></tr>'; }
+        }
+        async function taxDownload(url, filename) {
+            try {
+                const r = await taxFetch(url), blob = await r.blob(), a = document.createElement("a"), u = URL.createObjectURL(blob);
+                a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u);
+            } catch(e) { alert(e.message); }
+        }
+        function taxDownloadAll() { taxDownload("/api/tax/export-all.csv", "apex_trade_records_all.csv"); }
+        function taxDownloadMonth() {
+            const m = document.getElementById("tax-month-select").value;
+            if (!m) { alert("Najskôr vyber mesiac."); return; }
+            taxDownload("/api/tax/export.csv?month="+encodeURIComponent(m), "apex_trade_records_"+m+".csv");
+        }
+        function taxDownloadDb() { taxDownload("/api/tax/backup-download", "apex_trade_history.sqlite3"); }
+        async function taxBackupNow() {
+            try { const r = await taxFetch("/api/tax/backup", {method:"POST"}), d = await r.json(); alert(d.status === "success" ? "Záloha bola vytvorená." : (d.message || "Záloha zlyhala.")); await taxRefresh(); }
+            catch(e) { alert(e.message); }
         }
 
         async function refreshStatus() {
