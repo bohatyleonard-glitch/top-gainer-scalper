@@ -2388,57 +2388,64 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-void: #070709;
-            --bg-card: #0e0e12;
-            --bg-card-elev: #14141a;
-            --bg-input: #181820;
-            --border-subtle: rgba(255, 136, 0, 0.22);
-            --border-strong: rgba(255, 136, 0, 0.55);
+            --bg-void: #060608;
+            --bg-card: #0c0c0f;
+            --bg-card-top: #121216;
+            --bg-card-bot: #09090c;
+            --border-orange: rgba(255, 138, 28, 0.34);
+            --border-orange-bright: rgba(255, 152, 42, 0.72);
             --border-dim: rgba(255, 255, 255, 0.08);
-            --glow-orange: 0 0 22px rgba(255, 123, 0, 0.14), inset 0 1px 0 rgba(255, 170, 80, 0.12);
-            --glow-orange-strong: 0 0 26px rgba(255, 123, 0, 0.35);
+            --card-shadow:
+                0 10px 30px rgba(0, 0, 0, 0.75),
+                0 0 24px rgba(255, 122, 0, 0.14),
+                inset 0 1px 0 rgba(255, 175, 85, 0.18);
 
             --text-white: #f8fafc;
             --text-soft: #cbd5e1;
             --text-muted: #7c8594;
 
             --orange: #ff7b00;
-            --orange-bright: #ff9524;
-            --orange-bg: rgba(255, 123, 0, 0.15);
+            --orange-bright: #ff9824;
 
             --green: #16c75a;
-            --green-bright: #22e56b;
-            --green-bg: rgba(22, 199, 90, 0.16);
-            --green-border: rgba(34, 229, 107, 0.45);
+            --green-bright: #24ea6f;
+            --green-border: rgba(36, 234, 111, 0.55);
 
             --red: #ef4444;
-            --red-bg: rgba(239, 68, 68, 0.16);
-
             --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
             --font-mono: "JetBrains Mono", monospace;
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
-        body {
+        html, body {
+            width: 100%;
+            min-height: 100vh;
+            overflow-x: hidden;
             background-color: var(--bg-void);
             background-image:
-                radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 123, 0, 0.16) 0%, transparent 65%),
-                radial-gradient(ellipse 60% 35% at 50% 105%, rgba(255, 123, 0, 0.10) 0%, transparent 60%);
+                radial-gradient(ellipse 75% 40% at 50% -8%, rgba(255, 123, 0, 0.18) 0%, transparent 62%),
+                radial-gradient(ellipse 65% 35% at 50% 106%, rgba(255, 123, 0, 0.13) 0%, transparent 58%);
             color: var(--text-white);
             font-family: var(--font-sans);
-            min-height: 100vh;
-            padding: 16px 20px 36px;
             -webkit-font-smoothing: antialiased;
             font-variant-numeric: tabular-nums;
         }
 
+        body {
+            padding: 16px 24px 24px;
+            display: flex;
+            flex-direction: column;
+        }
+
         .container {
-            max-width: 1380px;
+            width: 100%;
+            max-width: 1560px;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
             gap: 14px;
+            flex: 1;
         }
 
         /* ================= TOP BAR ================= */
@@ -2447,192 +2454,197 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 12px;
-            padding: 6px 4px;
+            gap: 14px;
+            padding: 4px 2px 6px;
         }
 
         .brand-area {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 13px;
         }
 
         .brand-logo {
-            width: 44px;
-            height: 44px;
-            border-radius: 10px;
-            background: linear-gradient(145deg, rgba(255, 123, 0, 0.22), rgba(255, 123, 0, 0.04));
-            border: 1px solid var(--border-strong);
+            width: 46px;
+            height: 46px;
+            border-radius: 11px;
+            background: linear-gradient(155deg, rgba(255, 136, 0, 0.22), rgba(255, 107, 0, 0.04));
+            border: 1px solid rgba(255, 145, 36, 0.45);
             display: flex;
             align-items: center;
             justify-content: center;
-            box-shadow: var(--glow-orange);
+            box-shadow: 0 0 20px rgba(255, 123, 0, 0.18);
             color: var(--orange-bright);
+            flex-shrink: 0;
         }
 
         .brand-text h1 {
-            font-size: 1.45rem;
+            font-size: 1.55rem;
             font-weight: 800;
-            letter-spacing: -0.02em;
-            line-height: 1.15;
+            letter-spacing: -0.025em;
+            line-height: 1.1;
             color: var(--text-white);
         }
 
         .brand-text p {
-            font-size: 0.78rem;
+            font-size: 0.8rem;
             color: var(--text-soft);
             font-weight: 500;
+            margin-top: 2px;
         }
 
         .topbar-status-group {
             display: flex;
             align-items: center;
-            gap: 14px;
+            gap: 16px;
             flex-wrap: wrap;
         }
 
         .bot-status-pill {
             display: inline-flex;
             align-items: center;
-            gap: 9px;
-            padding: 7px 16px;
+            gap: 10px;
+            padding: 8px 18px;
             border-radius: 999px;
-            background: rgba(22, 199, 90, 0.14);
+            background: linear-gradient(180deg, rgba(22, 199, 90, 0.18) 0%, rgba(12, 85, 40, 0.22) 100%);
             border: 1px solid var(--green-border);
             color: var(--text-white);
-            font-size: 0.85rem;
-            font-weight: 600;
-            box-shadow: 0 0 18px rgba(34, 229, 107, 0.16);
+            font-size: 0.86rem;
+            font-weight: 700;
+            box-shadow: 0 0 22px rgba(36, 234, 111, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
         }
 
         .bot-status-pill.paused {
-            background: rgba(239, 68, 68, 0.14);
-            border-color: rgba(239, 68, 68, 0.45);
-            box-shadow: 0 0 18px rgba(239, 68, 68, 0.15);
+            background: linear-gradient(180deg, rgba(239, 68, 68, 0.18) 0%, rgba(110, 20, 20, 0.22) 100%);
+            border-color: rgba(239, 68, 68, 0.55);
+            box-shadow: 0 0 22px rgba(239, 68, 68, 0.2);
         }
 
         .status-led {
-            width: 11px;
-            height: 11px;
+            width: 12px;
+            height: 12px;
             border-radius: 50%;
             background: var(--green-bright);
-            box-shadow: 0 0 10px var(--green-bright);
+            box-shadow: 0 0 12px var(--green-bright);
         }
 
         .bot-status-pill.paused .status-led {
             background: var(--red);
-            box-shadow: 0 0 10px var(--red);
+            box-shadow: 0 0 12px var(--red);
         }
 
         .top-meta-item {
             display: inline-flex;
             align-items: center;
-            gap: 7px;
-            font-size: 0.82rem;
+            gap: 8px;
+            font-size: 0.84rem;
             color: var(--text-soft);
-            padding: 0 10px;
-            border-left: 1px solid var(--border-dim);
+            padding-left: 16px;
+            border-left: 1px solid rgba(255, 255, 255, 0.12);
         }
 
         .top-meta-item b {
             color: var(--text-white);
             font-family: var(--font-mono);
-            font-size: 0.82rem;
+            font-size: 0.84rem;
         }
 
         .topbar-right {
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
         }
 
         .mode-chip {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 8px 14px;
-            border-radius: 10px;
-            background: var(--bg-card);
-            border: 1px solid var(--border-dim);
+            gap: 9px;
+            padding: 9px 15px;
+            border-radius: 11px;
+            background: linear-gradient(180deg, #16161c 0%, #0d0d11 100%);
+            border: 1px solid rgba(255, 255, 255, 0.12);
             color: var(--text-white);
-            font-size: 0.82rem;
+            font-size: 0.83rem;
             font-weight: 600;
             cursor: pointer;
-            transition: border-color 0.15s;
+            transition: border-color 0.15s, box-shadow 0.15s;
         }
 
         .mode-chip:hover {
-            border-color: var(--border-strong);
+            border-color: var(--border-orange-bright);
+            box-shadow: 0 0 14px rgba(255, 123, 0, 0.2);
         }
 
         .btn-stop-main {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 9px 20px;
-            border-radius: 10px;
-            border: none;
-            background: linear-gradient(180deg, #ff9924 0%, #ff6b00 100%);
+            gap: 9px;
+            padding: 10px 22px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 195, 120, 0.55);
+            background: linear-gradient(180deg, #ffa02e 0%, #ff6b00 100%);
             color: #ffffff;
-            font-size: 0.88rem;
+            font-size: 0.9rem;
             font-weight: 800;
             letter-spacing: 0.04em;
             cursor: pointer;
-            box-shadow: 0 0 24px rgba(255, 115, 0, 0.45);
+            box-shadow: 0 0 28px rgba(255, 115, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.35);
             transition: transform 0.12s, filter 0.15s;
         }
 
         .btn-stop-main:hover {
-            filter: brightness(1.08);
+            filter: brightness(1.07);
             transform: translateY(-1px);
         }
 
         .btn-stop-main.is-paused {
-            background: linear-gradient(180deg, #22e56b 0%, #12a849 100%);
-            color: #04170b;
-            box-shadow: 0 0 24px rgba(34, 229, 107, 0.4);
+            border-color: rgba(140, 255, 180, 0.55);
+            background: linear-gradient(180deg, #28ec72 0%, #13a94b 100%);
+            color: #03180b;
+            box-shadow: 0 0 28px rgba(36, 234, 111, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
         }
 
         /* ================= 4 KPI CARDS ================= */
         .kpi-row {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 14px;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 15px;
         }
 
         .kpi-card {
-            background: linear-gradient(180deg, #131318 0%, #0b0b0e 100%);
-            border: 1px solid var(--border-subtle);
-            border-radius: 14px;
-            padding: 15px 18px;
+            background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%);
+            border: 1px solid var(--border-orange);
+            border-radius: 15px;
+            padding: 16px 20px;
             display: flex;
             align-items: center;
-            gap: 15px;
-            box-shadow: var(--glow-orange);
+            gap: 16px;
+            box-shadow: var(--card-shadow);
             position: relative;
             overflow: hidden;
         }
 
-        .kpi-card::after {
+        .kpi-card::before {
             content: "";
             position: absolute;
             top: 0;
-            left: 16px;
-            right: 16px;
-            height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(255, 145, 36, 0.6), transparent);
+            left: 18px;
+            right: 18px;
+            height: 1.5px;
+            background: linear-gradient(90deg, transparent, rgba(255, 152, 42, 0.85), transparent);
         }
 
         .kpi-icon-box {
-            width: 44px;
-            height: 44px;
-            border-radius: 11px;
-            background: rgba(255, 123, 0, 0.12);
-            border: 1px solid rgba(255, 123, 0, 0.35);
+            width: 48px;
+            height: 48px;
+            border-radius: 12px;
+            background: radial-gradient(circle at 30% 25%, rgba(255, 145, 36, 0.22), rgba(255, 107, 0, 0.05));
+            border: 1px solid rgba(255, 145, 36, 0.42);
             display: flex;
             align-items: center;
             justify-content: center;
             color: var(--orange-bright);
+            box-shadow: 0 0 16px rgba(255, 123, 0, 0.16);
             flex-shrink: 0;
         }
 
@@ -2643,17 +2655,17 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .kpi-title {
-            font-size: 0.78rem;
+            font-size: 0.8rem;
             color: var(--text-soft);
             font-weight: 500;
         }
 
         .kpi-main {
             font-family: var(--font-mono);
-            font-size: 1.32rem;
+            font-size: 1.42rem;
             font-weight: 700;
             color: var(--text-white);
-            line-height: 1.25;
+            line-height: 1.22;
             margin-top: 2px;
             white-space: nowrap;
             overflow: hidden;
@@ -2662,10 +2674,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .kpi-sub {
             font-family: var(--font-mono);
-            font-size: 0.76rem;
-            font-weight: 600;
+            font-size: 0.78rem;
+            font-weight: 700;
             color: var(--orange-bright);
-            margin-top: 2px;
+            margin-top: 3px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .kpi-sub.green { color: var(--green-bright); }
@@ -2674,28 +2689,29 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         /* ================= NUMBERED CARDS (1-4) ================= */
         .grid-2col {
             display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 14px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 15px;
         }
 
         .grid-main-bottom {
             display: grid;
-            grid-template-columns: 1.55fr 1fr;
-            gap: 14px;
+            grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+            gap: 15px;
             align-items: stretch;
         }
 
         .apex-card {
-            background: linear-gradient(180deg, #121217 0%, #0b0b0e 100%);
-            border: 1px solid var(--border-subtle);
-            border-radius: 15px;
-            padding: 16px 20px;
-            box-shadow: var(--glow-orange);
+            background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%);
+            border: 1px solid var(--border-orange);
+            border-radius: 16px;
+            padding: 17px 22px;
+            box-shadow: var(--card-shadow);
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            gap: 12px;
+            gap: 13px;
             position: relative;
+            min-width: 0;
         }
 
         .apex-card::before {
@@ -2704,8 +2720,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             top: 0;
             left: 24px;
             right: 24px;
-            height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(255, 145, 36, 0.5), transparent);
+            height: 1.5px;
+            background: linear-gradient(90deg, transparent, rgba(255, 152, 42, 0.78), transparent);
         }
 
         .card-head {
@@ -2719,26 +2735,26 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .card-head-left {
             display: flex;
             align-items: center;
-            gap: 11px;
+            gap: 12px;
         }
 
         .step-badge {
-            width: 28px;
-            height: 28px;
+            width: 30px;
+            height: 30px;
             border-radius: 50%;
-            background: linear-gradient(180deg, #ff9924 0%, #ff6b00 100%);
-            color: #0b0b0e;
+            background: linear-gradient(180deg, #ffa02e 0%, #ff6b00 100%);
+            color: #09090c;
             font-weight: 800;
-            font-size: 0.88rem;
+            font-size: 0.92rem;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            box-shadow: 0 0 12px rgba(255, 123, 0, 0.45);
+            box-shadow: 0 0 14px rgba(255, 123, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.4);
             flex-shrink: 0;
         }
 
         .card-head h2 {
-            font-size: 1.05rem;
+            font-size: 1.08rem;
             font-weight: 700;
             color: var(--text-white);
             letter-spacing: -0.01em;
@@ -2749,12 +2765,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            min-width: 48px;
-            height: 25px;
-            padding: 0 11px;
+            min-width: 50px;
+            height: 26px;
+            padding: 0 12px;
             border-radius: 999px;
             font-family: var(--font-mono);
-            font-size: 0.72rem;
+            font-size: 0.74rem;
             font-weight: 800;
             letter-spacing: 0.04em;
             border: 1px solid rgba(255, 255, 255, 0.14);
@@ -2763,29 +2779,30 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             cursor: pointer;
             transition: all 0.15s ease;
             user-select: none;
+            flex-shrink: 0;
         }
 
         .pill-toggle.on {
-            background: linear-gradient(180deg, #2be873 0%, #16b853 100%);
-            border-color: rgba(43, 232, 115, 0.65);
+            background: linear-gradient(180deg, #32f07a 0%, #17b954 100%);
+            border-color: rgba(85, 255, 145, 0.72);
             color: #03170a;
-            box-shadow: 0 0 14px rgba(34, 229, 107, 0.35);
+            box-shadow: 0 0 15px rgba(36, 234, 111, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.35);
         }
 
         /* ================= CARD 1: RSI STRATEGY ================= */
         .rsi-split {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 18px;
+            gap: 20px;
             align-items: center;
         }
 
         .rsi-col-left {
             display: flex;
             flex-direction: column;
-            gap: 9px;
-            padding-right: 16px;
-            border-right: 1px solid var(--border-dim);
+            gap: 10px;
+            padding-right: 18px;
+            border-right: 1px solid rgba(255, 255, 255, 0.1);
         }
 
         .rsi-row {
@@ -2793,7 +2810,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            font-size: 0.88rem;
+            font-size: 0.9rem;
             font-weight: 600;
             color: var(--text-white);
         }
@@ -2801,18 +2818,18 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .rsi-row-label {
             display: inline-flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
         }
 
         .inline-val-input {
             background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.14);
             color: var(--text-soft);
             font-family: var(--font-mono);
-            font-size: 0.8rem;
+            font-size: 0.82rem;
             font-weight: 700;
-            width: 52px;
-            padding: 2px 5px;
+            width: 50px;
+            padding: 2px 4px;
             border-radius: 6px;
             text-align: center;
             transition: border-color 0.15s, color 0.15s;
@@ -2828,7 +2845,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .rsi-col-right {
             display: flex;
             flex-direction: column;
-            gap: 8px;
+            gap: 9px;
         }
 
         .hma-header-row {
@@ -2836,12 +2853,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            font-size: 0.94rem;
+            font-size: 0.96rem;
             font-weight: 700;
         }
 
         .hma-subtext {
-            font-size: 0.8rem;
+            font-size: 0.82rem;
             color: var(--text-soft);
         }
 
@@ -2857,23 +2874,23 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            padding: 7px 11px;
-            border-radius: 10px;
+            padding: 8px 12px;
+            border-radius: 11px;
             border: 1px solid transparent;
             transition: all 0.15s;
         }
 
         .prot-row.highlighted {
-            border-color: rgba(255, 136, 0, 0.65);
-            background: rgba(255, 123, 0, 0.06);
-            box-shadow: 0 0 16px rgba(255, 123, 0, 0.14);
+            border-color: rgba(255, 148, 38, 0.78);
+            background: linear-gradient(90deg, rgba(255, 123, 0, 0.11) 0%, rgba(255, 123, 0, 0.04) 100%);
+            box-shadow: 0 0 18px rgba(255, 123, 0, 0.18), inset 0 0 12px rgba(255, 123, 0, 0.08);
         }
 
         .prot-left {
             display: flex;
             align-items: center;
-            gap: 10px;
-            font-size: 0.88rem;
+            gap: 11px;
+            font-size: 0.9rem;
             font-weight: 600;
             color: var(--text-white);
         }
@@ -2889,7 +2906,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .prot-right {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 14px;
         }
 
         .pct-input-wrap {
@@ -2897,7 +2914,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             gap: 3px;
             font-family: var(--font-mono);
-            font-size: 0.88rem;
+            font-size: 0.9rem;
             font-weight: 700;
             color: var(--text-white);
         }
@@ -2908,7 +2925,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             border-bottom: 1px dashed rgba(255, 255, 255, 0.22);
             color: var(--text-white);
             font-family: var(--font-mono);
-            font-size: 0.88rem;
+            font-size: 0.9rem;
             font-weight: 700;
             width: 58px;
             text-align: right;
@@ -2925,21 +2942,21 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .card-foot-note {
             display: flex;
             align-items: center;
-            gap: 8px;
-            font-size: 0.77rem;
+            gap: 9px;
+            font-size: 0.78rem;
             color: var(--text-soft);
-            padding-top: 6px;
-            border-top: 1px solid var(--border-dim);
+            padding-top: 8px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
         }
 
         .info-i {
-            width: 17px;
-            height: 17px;
+            width: 18px;
+            height: 18px;
             border-radius: 50%;
-            background: rgba(255, 123, 0, 0.2);
-            border: 1px solid var(--orange);
+            background: rgba(255, 123, 0, 0.22);
+            border: 1px solid var(--orange-bright);
             color: var(--orange-bright);
-            font-size: 0.68rem;
+            font-size: 0.7rem;
             font-weight: 800;
             display: inline-flex;
             align-items: center;
@@ -2951,19 +2968,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .scanner-meta {
             display: flex;
             align-items: center;
-            gap: 10px;
-            font-size: 0.78rem;
+            gap: 12px;
+            font-size: 0.8rem;
             color: var(--text-soft);
         }
 
         .badge-top20 {
-            padding: 3px 10px;
-            border-radius: 7px;
-            border: 1px solid var(--border-strong);
-            background: rgba(255, 123, 0, 0.14);
+            padding: 4px 11px;
+            border-radius: 8px;
+            border: 1px solid var(--border-orange-bright);
+            background: rgba(255, 123, 0, 0.16);
             color: var(--orange-bright);
             font-weight: 700;
-            font-size: 0.75rem;
+            font-size: 0.76rem;
         }
 
         .table-wrap {
@@ -2974,23 +2991,25 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .apex-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 0.83rem;
+            font-size: 0.85rem;
         }
 
         .apex-table th {
             text-align: left;
-            font-size: 0.75rem;
+            font-size: 0.76rem;
             font-weight: 600;
             color: var(--text-muted);
             padding: 8px 10px;
-            border-bottom: 1px solid var(--border-dim);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            white-space: nowrap;
         }
 
         .apex-table td {
-            padding: 9px 10px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            padding: 10px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.055);
             color: var(--text-white);
             vertical-align: middle;
+            white-space: nowrap;
         }
 
         .apex-table tr:last-child td {
@@ -3004,19 +3023,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .token-cell {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
+            gap: 9px;
             font-weight: 700;
         }
 
         .token-avatar {
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             border-radius: 50%;
-            background: rgba(255, 123, 0, 0.16);
-            border: 1px solid rgba(255, 123, 0, 0.4);
+            background: rgba(255, 123, 0, 0.18);
+            border: 1px solid rgba(255, 145, 36, 0.45);
             color: var(--orange-bright);
             font-family: var(--font-mono);
-            font-size: 0.65rem;
+            font-size: 0.66rem;
             font-weight: 800;
             display: inline-flex;
             align-items: center;
@@ -3026,7 +3045,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .mono-val {
             font-family: var(--font-mono);
-            font-size: 0.82rem;
+            font-size: 0.84rem;
         }
 
         .hma-dot {
@@ -3034,7 +3053,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            margin-right: 6px;
+            margin-right: 7px;
         }
 
         .hma-dot.green { background: var(--green-bright); box-shadow: 0 0 8px var(--green-bright); }
@@ -3043,40 +3062,41 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .pos-pill {
             display: inline-block;
-            padding: 2px 9px;
+            padding: 2px 10px;
             border-radius: 999px;
-            border: 1px solid rgba(56, 189, 248, 0.5);
-            background: rgba(56, 189, 248, 0.12);
+            border: 1px solid rgba(56, 189, 248, 0.55);
+            background: rgba(56, 189, 248, 0.14);
             color: #7dd3fc;
             font-family: var(--font-mono);
-            font-size: 0.7rem;
+            font-size: 0.72rem;
             font-weight: 700;
         }
 
         .stav-badge {
             display: inline-block;
-            padding: 3px 11px;
+            padding: 4px 12px;
             border-radius: 999px;
-            font-size: 0.72rem;
+            font-size: 0.73rem;
             font-weight: 700;
             white-space: nowrap;
         }
 
         .stav-green {
             background: rgba(22, 199, 90, 0.16);
-            border: 1px solid rgba(34, 229, 107, 0.5);
+            border: 1px solid rgba(36, 234, 111, 0.55);
             color: var(--green-bright);
         }
 
         .stav-orange {
             background: linear-gradient(180deg, #ff9924 0%, #e56200 100%);
             color: #ffffff;
+            box-shadow: 0 0 12px rgba(255, 123, 0, 0.35);
         }
 
         .stav-outline {
-            background: rgba(255, 123, 0, 0.1);
-            border: 1px solid rgba(255, 123, 0, 0.55);
-            color: #ffd0a1;
+            background: rgba(255, 123, 0, 0.11);
+            border: 1px solid rgba(255, 145, 36, 0.58);
+            color: #ffd4a8;
         }
 
         .stav-red {
@@ -3088,9 +3108,9 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .link-orange {
             display: inline-flex;
             align-items: center;
-            gap: 7px;
+            gap: 8px;
             color: var(--orange-bright);
-            font-size: 0.8rem;
+            font-size: 0.82rem;
             font-weight: 600;
             background: none;
             border: none;
@@ -3106,13 +3126,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .right-stack {
             display: flex;
             flex-direction: column;
-            gap: 14px;
+            gap: 15px;
+            min-width: 0;
         }
 
         .status-rows {
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 11px;
         }
 
         .s-row {
@@ -3120,44 +3141,50 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            font-size: 0.84rem;
+            font-size: 0.86rem;
         }
 
         .s-row-left {
             display: flex;
             align-items: center;
-            gap: 9px;
+            gap: 10px;
             color: var(--text-soft);
+            flex-shrink: 0;
         }
 
         .s-row-right {
             font-weight: 700;
             color: var(--text-white);
             font-family: var(--font-mono);
-            font-size: 0.8rem;
+            font-size: 0.82rem;
+            text-align: right;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .state-pill-outline {
-            padding: 4px 12px;
-            border-radius: 8px;
+            padding: 5px 13px;
+            border-radius: 9px;
             border: 1px solid var(--green-border);
-            background: rgba(22, 199, 90, 0.1);
+            background: rgba(22, 199, 90, 0.12);
             color: var(--green-bright);
-            font-size: 0.78rem;
+            font-size: 0.8rem;
             font-weight: 700;
+            box-shadow: 0 0 14px rgba(36, 234, 111, 0.16);
         }
 
         .events-list {
             display: flex;
             flex-direction: column;
-            gap: 7px;
-            font-size: 0.79rem;
+            gap: 8px;
+            font-size: 0.8rem;
         }
 
         .event-item {
             display: flex;
             align-items: center;
-            gap: 9px;
+            gap: 10px;
             color: var(--text-soft);
             white-space: nowrap;
             overflow: hidden;
@@ -3174,59 +3201,81 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         .ev-time {
             font-family: var(--font-mono);
             color: var(--text-muted);
-            font-size: 0.76rem;
+            font-size: 0.78rem;
+            flex-shrink: 0;
         }
 
         /* ================= BOTTOM BAR ================= */
         .bottom-bar {
-            background: linear-gradient(180deg, #131318 0%, #0b0b0e 100%);
-            border: 1px solid var(--border-subtle);
-            border-radius: 15px;
-            padding: 12px 18px;
+            background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%);
+            border: 1px solid var(--border-orange);
+            border-radius: 16px;
+            padding: 13px 20px;
             display: flex;
             align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 14px;
-            box-shadow: var(--glow-orange);
+            gap: 16px;
+            box-shadow: var(--card-shadow);
+            position: relative;
+        }
+
+        .bottom-bar::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 24px;
+            right: 24px;
+            height: 1.5px;
+            background: linear-gradient(90deg, transparent, rgba(255, 152, 42, 0.72), transparent);
         }
 
         .health-box {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 13px;
+            min-width: 0;
+            flex: 1 1 260px;
         }
 
         .health-check {
-            width: 38px;
-            height: 38px;
+            width: 40px;
+            height: 40px;
             border-radius: 50%;
-            background: linear-gradient(180deg, #2be873 0%, #14a84b 100%);
+            background: linear-gradient(180deg, #32f07a 0%, #14a84b 100%);
             color: #03170a;
             display: flex;
             align-items: center;
             justify-content: center;
-            box-shadow: 0 0 18px rgba(34, 229, 107, 0.4);
+            box-shadow: 0 0 20px rgba(36, 234, 111, 0.45);
             flex-shrink: 0;
+        }
+
+        .health-text {
+            min-width: 0;
         }
 
         .health-text strong {
             display: block;
-            font-size: 0.88rem;
+            font-size: 0.9rem;
             color: var(--green-bright);
         }
 
         .health-text span {
-            font-size: 0.76rem;
+            display: block;
+            font-size: 0.78rem;
             color: var(--text-soft);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .bottom-metric {
             display: flex;
             align-items: center;
-            gap: 10px;
-            padding-left: 16px;
-            border-left: 1px solid var(--border-dim);
+            gap: 11px;
+            padding-left: 18px;
+            border-left: 1px solid rgba(255, 255, 255, 0.1);
         }
 
         .bottom-metric-icon {
@@ -3237,35 +3286,35 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         .bottom-metric small {
             display: block;
-            font-size: 0.72rem;
+            font-size: 0.74rem;
             color: var(--text-muted);
         }
 
         .bottom-metric b {
             font-family: var(--font-mono);
-            font-size: 0.92rem;
+            font-size: 0.95rem;
             color: var(--text-white);
         }
 
         .btn-settings-drawer {
             display: inline-flex;
             align-items: center;
-            gap: 9px;
-            padding: 10px 18px;
-            border-radius: 11px;
-            border: 1px solid var(--border-strong);
-            background: linear-gradient(180deg, rgba(255, 136, 0, 0.22) 0%, rgba(255, 107, 0, 0.1) 100%);
+            gap: 10px;
+            padding: 11px 20px;
+            border-radius: 12px;
+            border: 1px solid var(--border-orange-bright);
+            background: linear-gradient(180deg, rgba(255, 145, 36, 0.24) 0%, rgba(255, 107, 0, 0.1) 100%);
             color: var(--text-white);
-            font-size: 0.85rem;
+            font-size: 0.88rem;
             font-weight: 700;
             cursor: pointer;
-            box-shadow: 0 0 18px rgba(255, 123, 0, 0.2);
+            box-shadow: 0 0 20px rgba(255, 123, 0, 0.24);
             transition: all 0.15s;
         }
 
         .btn-settings-drawer:hover {
-            background: linear-gradient(180deg, rgba(255, 136, 0, 0.34) 0%, rgba(255, 107, 0, 0.18) 100%);
-            border-color: var(--orange-bright);
+            background: linear-gradient(180deg, rgba(255, 145, 36, 0.36) 0%, rgba(255, 107, 0, 0.18) 100%);
+            border-color: #ffb057;
         }
 
         /* ================= EXPANDABLE SETTINGS & MANAGEMENT PANEL ================= */
@@ -3273,7 +3322,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             display: none;
             position: fixed;
             inset: 0;
-            background: rgba(3, 3, 6, 0.82);
+            background: rgba(3, 3, 6, 0.84);
             backdrop-filter: blur(6px);
             z-index: 900;
             overflow-y: auto;
@@ -3285,13 +3334,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .drawer-box {
-            max-width: 1160px;
+            max-width: 1180px;
             margin: 0 auto;
             background: #0f0f14;
-            border: 1px solid var(--border-strong);
+            border: 1px solid var(--border-orange-bright);
             border-radius: 16px;
             padding: 22px;
-            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85), var(--glow-orange);
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.88), var(--card-shadow);
             display: flex;
             flex-direction: column;
             gap: 18px;
@@ -3340,7 +3389,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         .btn-ui:hover {
-            border-color: var(--border-strong);
+            border-color: var(--border-orange-bright);
             background: #20202d;
         }
 
@@ -3514,13 +3563,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         @media (max-width: 1080px) {
-            .kpi-row { grid-template-columns: repeat(2, 1fr); }
+            body { padding: 12px; }
+            .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .grid-2col, .grid-main-bottom, .cfg-grid { grid-template-columns: 1fr; }
         }
         @media (max-width: 640px) {
             .kpi-row { grid-template-columns: 1fr; }
             .rsi-split { grid-template-columns: 1fr; }
             .rsi-col-left { border-right: none; padding-right: 0; border-bottom: 1px solid var(--border-dim); padding-bottom: 10px; }
+            .bottom-metric { border-left: none; padding-left: 0; }
         }
     </style>
 </head>
@@ -3530,10 +3581,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <header class="topbar">
             <div class="brand-area">
                 <div class="brand-logo">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>
-                        <rect x="4" y="15" width="3" height="5" rx="0.5" fill="currentColor" opacity="0.5"/>
-                        <rect x="10" y="12" width="3" height="8" rx="0.5" fill="currentColor" opacity="0.7"/>
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 16l5-5 4 4 8-8"/><path d="M16 7h4v4"/>
+                        <rect x="4" y="15" width="3" height="5" rx="0.5" fill="currentColor" opacity="0.55"/>
+                        <rect x="10" y="12" width="3" height="8" rx="0.5" fill="currentColor" opacity="0.75"/>
                         <rect x="16" y="9" width="3" height="11" rx="0.5" fill="currentColor"/>
                     </svg>
                 </div>
@@ -3550,19 +3601,19 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="top-meta-item">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                     <span>Čas: <b id="top-clock">--:--:--</b> (SK)</span>
                 </div>
 
                 <div class="top-meta-item" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu Timeframe">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="8" width="4" height="12" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ff9824" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="8" width="4" height="12" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg>
                     <span>Timeframe: <b id="top-tf-val">{{ CURRENT_TIMEFRAME|lower }}</b></span>
                 </div>
             </div>
 
             <div class="topbar-right">
                 <button class="mode-chip" onclick="openSettingsDrawer('general')" title="Otvoriť nastavenia účtu a stratégie">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ff9824" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
                     <span>OKX Demo</span>
                     <span style="opacity:0.7;">⌄</span>
                 </button>
@@ -3578,7 +3629,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <section class="kpi-row">
             <div class="kpi-card">
                 <div class="kpi-icon-box">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
                 </div>
                 <div class="kpi-info">
                     <span class="kpi-title">Zostatok</span>
@@ -3589,10 +3640,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="kpi-card">
                 <div class="kpi-icon-box">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
                 </div>
                 <div class="kpi-info">
-                    <span class="kpi-title">Aktuálny zisk / Strata</span>
+                    <span class="kpi-title">Aktuálny zisk/Strata</span>
                     <div class="kpi-main" id="kpi-pnl">+0.00 USDC</div>
                     <div class="kpi-sub green" id="kpi-pnl-pct">+0.00 %</div>
                 </div>
@@ -3600,18 +3651,18 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="kpi-card" style="cursor:pointer;" onclick="openSettingsDrawer('positions')" title="Klikni pre správu otvorených pozícií">
                 <div class="kpi-icon-box">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 10l5-5 5 5"/><path d="M17 14l-5 5-5-5"/></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 10l5-5 5 5"/><path d="M17 14l-5 5-5-5"/></svg>
                 </div>
                 <div class="kpi-info">
                     <span class="kpi-title">Otvorené pozície</span>
                     <div class="kpi-main" id="kpi-positions">0 / {{ SETTINGS.max_parallel }} LONG</div>
-                    <div class="kpi-sub" id="kpi-positions-sub">(Žiadna aktívna pozícia)</div>
+                    <div class="kpi-sub" id="kpi-positions-sub">(Žiadna otvorená pozícia)</div>
                 </div>
             </div>
 
             <div class="kpi-card">
                 <div class="kpi-icon-box">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
                 </div>
                 <div class="kpi-info">
                     <span class="kpi-title">Ochranná cena</span>
@@ -3695,7 +3746,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="prot-row">
                         <div class="prot-left">
                             <span class="prot-icon">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                             </span>
                             <span>Stop Loss (SL)</span>
                         </div>
@@ -3713,7 +3764,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="prot-row {% if SETTINGS.be_enabled %}highlighted{% endif %}" id="be-highlight-row">
                         <div class="prot-left">
                             <span class="prot-icon">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v18"/><path d="M3 7h18"/><path d="M6 7l-3 6h6l-3-6z"/><path d="M18 7l-3 6h6l-3-6z"/></svg>
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v18"/><path d="M3 7h18"/><path d="M6 7l-3 6h6l-3-6z"/><path d="M18 7l-3 6h6l-3-6z"/></svg>
                             </span>
                             <span>Break Even (BE)</span>
                         </div>
@@ -3732,7 +3783,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="prot-row">
                         <div class="prot-left">
                             <span class="prot-icon">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2c.5 4.5-3 6.5-3 10a5 5 0 0 0 10 0c0-3.5-3.5-5.5-3-10-1 2-2.5 3-4 0z"/></svg>
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2c.5 4.5-3 6.5-3 10a5 5 0 0 0 10 0c0-3.5-3.5-5.5-3-10-1 2-2.5 3-4 0z"/></svg>
                             </span>
                             <span>Trailing Take Profit (TTP)</span>
                         </div>
@@ -3836,13 +3887,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <div class="state-pill-outline" id="status-current-pill">Čaká na ďalší signál</div>
                         </div>
 
-                        <div class="s-row" style="padding-top:8px;border-top:1px solid var(--border-dim);">
+                        <div class="s-row" style="padding-top:9px;border-top:1px solid rgba(255,255,255,0.08);">
                             <div class="s-row-left">
                                 <span style="color:#38bdf8;">✈</span>
                                 <span>Telegram</span>
                             </div>
-                            <div class="s-row-right" style="color:var(--green-bright);display:inline-flex;align-items:center;gap:6px;">
-                                <span style="width:8px;height:8px;border-radius:50%;background:var(--green-bright);display:inline-block;"></span>
+                            <div class="s-row-right" style="color:var(--green-bright);display:inline-flex;align-items:center;gap:7px;">
+                                <span style="width:9px;height:9px;border-radius:50%;background:var(--green-bright);box-shadow:0 0 8px var(--green-bright);display:inline-block;"></span>
                                 <span>Pripojený</span>
                             </div>
                         </div>
@@ -3851,8 +3902,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
                 <div class="apex-card" style="flex:1;">
                     <div class="card-head">
-                        <h2 style="font-size:0.92rem;">Posledné udalosti</h2>
-                        <button type="button" class="link-orange" style="font-size:0.76rem;" onclick="openSettingsDrawer('logs')">Zobraziť všetky</button>
+                        <h2 style="font-size:0.96rem;">Posledné udalosti</h2>
+                        <button type="button" class="link-orange" style="font-size:0.78rem;" onclick="openSettingsDrawer('logs')">Zobraziť všetky</button>
                     </div>
                     <div class="events-list" id="recent-events-list">
                         <div class="event-item"><span class="ev-dot" style="background:var(--green-bright);"></span><span>Čakám na prvé udalosti motora...</span></div>
@@ -3865,7 +3916,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         <footer class="bottom-bar">
             <div class="health-box">
                 <div class="health-check">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
                 </div>
                 <div class="health-text">
                     <strong id="bottom-health-title">{% if IS_BOT_ACTIVE %}Všetko funguje správne{% else %}Bot je pozastavený{% endif %}</strong>
@@ -3875,7 +3926,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu rozpočtu">
                 <div class="bottom-metric-icon">
-                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="17" y="3" width="4" height="17" rx="1"/></svg>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="17" y="3" width="4" height="17" rx="1"/></svg>
                 </div>
                 <div>
                     <small>Rozpočet na obchod:</small>
@@ -3885,7 +3936,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu pauzy">
                 <div class="bottom-metric-icon">
-                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
                 </div>
                 <div>
                     <small>Cooldown po obchode:</small>
@@ -3894,7 +3945,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
 
             <div class="bottom-metric" style="cursor:pointer;" onclick="openSettingsDrawer('general')" title="Klikni pre zmenu poplatkov">
-                <div class="bottom-metric-icon" style="font-family:var(--font-mono);font-weight:800;font-size:1.1rem;">%</div>
+                <div class="bottom-metric-icon" style="font-family:var(--font-mono);font-weight:800;font-size:1.15rem;">%</div>
                 <div>
                     <small>Poplatky (taker):</small>
                     <b id="bottom-fee">{{ '%.2f'|format(SETTINGS.taker_fee_pct) }} %</b>
@@ -3902,7 +3953,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
 
             <button type="button" class="btn-settings-drawer" onclick="openSettingsDrawer('general')">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9524" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ff9824" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 <span>Nastavenia</span>
                 <span style="opacity:0.75;">⌄</span>
             </button>
@@ -4520,7 +4571,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 document.getElementById("kpi-stop-price").textContent = "Čaká na vstup";
             }
 
-            // Card 1 & 2 toggles & inputs (avoid overwriting focused inputs)
+            // Card 1 & 2 toggles & inputs
             const setPill = (id, state) => {
                 const el = document.getElementById(id);
                 if (!el) return;
@@ -4607,8 +4658,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             // Card 4: Bot Status + Recent Events
             const sigLog = logs.find(l => l.toUpperCase().includes("BUY") || l.toUpperCase().includes("SIGNAL") || l.toUpperCase().includes("NAKUP"));
             const tradeLog = logs.find(l => l.toUpperCase().includes("NAKUP") || l.toUpperCase().includes("UZAVRETA"));
-            document.getElementById("status-last-signal").textContent = sigLog ? sigLog.slice(0, 32) : "Čaká sa";
-            document.getElementById("status-last-trade").textContent = tradeLog ? tradeLog.slice(0, 32) : (hist[0] ? hist[0].symbol + " (" + hist[0].time + ")" : "Žiadny obchod");
+            document.getElementById("status-last-signal").textContent = sigLog ? sigLog.slice(0, 34) : "Čaká sa";
+            document.getElementById("status-last-trade").textContent = tradeLog ? tradeLog.slice(0, 34) : (hist[0] ? hist[0].symbol + " (" + hist[0].time + ")" : "Žiadny obchod");
             document.getElementById("status-current-pill").textContent = active
                 ? (actKeys.length > 0 ? "Sleduje " + actKeys.length + " pozície" : "Čaká na ďalší signál")
                 : "Bot pozastavený";
