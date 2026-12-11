@@ -136,6 +136,7 @@ SETTINGS = {
     "trend_ma_len": 65,
     "trend_ma_src": "close",
     "trend_ma_slope_bars": 1,
+    "trend_ma_offset": 0,
     "trend_ma_require_price_pos": True,
     "trend_ma_use_neutral": False,
     "operator_notes": "",
@@ -283,6 +284,7 @@ def load_persistent_data():
             if str(SETTINGS.get("trend_ma_src", "close")).lower() not in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
                 SETTINGS["trend_ma_src"] = "close"
             SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
+            SETTINGS["trend_ma_offset"] = max(-20, min(20, int(safe_float(SETTINGS.get("trend_ma_offset"), 0))))
             SETTINGS["trend_ma_require_price_pos"] = bool(SETTINGS.get("trend_ma_require_price_pos", True))
             SETTINGS["trend_ma_use_neutral"] = bool(SETTINGS.get("trend_ma_use_neutral", False))
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
@@ -987,6 +989,7 @@ def compute_trend_ma_pro_series(
     ma_len: int = 65,
     ma_src: str = "close",
     slope_bars: int = 1,
+    line_offset: int = 0,
     require_price_pos: bool = True,
     use_neutral_zone: bool = False,
     use_ha: bool = False,
@@ -1009,6 +1012,7 @@ def compute_trend_ma_pro_series(
     m_type = str(ma_type or "HMA").upper().strip()
     m_len = max(2, min(500, int(ma_len)))
     s_bars = max(1, min(10, int(slope_bars)))
+    l_off = max(-20, min(20, int(line_offset)))
 
     if m_type == "SMA":
         ma_series = _ma_sma(src_vals, m_len)
@@ -1050,9 +1054,17 @@ def compute_trend_ma_pro_series(
                 curr_state = 0
         trend_states[i] = curr_state
 
-    last_ma = ma_series[-1]
-    last_state = trend_states[-1]
-    prev_state = trend_states[-2] if n >= 2 else 0
+    # Posun ciary (offset) ako v Pine Scripte:
+    # l_off < 0 posuva ciaru dolava (na poslednej sviecke grafu je hodnota spred |l_off| sviecok)
+    # l_off > 0 posuva ciaru doprava
+    eval_idx = (n - 1) - abs(l_off) if l_off != 0 else (n - 1)
+    if eval_idx < 0:
+        eval_idx = 0
+    prev_idx = eval_idx - 1
+
+    last_ma = ma_series[eval_idx] if n > 0 else None
+    last_state = trend_states[eval_idx] if n > 0 else 0
+    prev_state = trend_states[prev_idx] if prev_idx >= 0 else 0
     bull_flip = (last_state == 1) and (prev_state != 1)
     bear_flip = (last_state == -1) and (prev_state != -1)
 
@@ -1265,11 +1277,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     trend_ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
     trend_ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
     trend_ma_slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
+    trend_ma_offset = max(-20, min(20, int(safe_float(SETTINGS.get("trend_ma_offset"), 0))))
     trend_ma_req_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
     trend_ma_use_neutral = bool(SETTINGS.get("trend_ma_use_neutral", False))
 
     try:
-        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + 15) if trend_ma_needed else 35)
+        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + abs(trend_ma_offset) + 15) if trend_ma_needed else 35)
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf_norm}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -1312,6 +1325,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 ma_len=trend_ma_len,
                 ma_src=trend_ma_src,
                 slope_bars=trend_ma_slope_bars,
+                line_offset=trend_ma_offset,
                 require_price_pos=trend_ma_req_pos,
                 use_neutral_zone=trend_ma_use_neutral,
                 use_ha=use_ha,
@@ -1329,6 +1343,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 ma_len=trend_ma_len,
                 ma_src=trend_ma_src,
                 slope_bars=trend_ma_slope_bars,
+                line_offset=trend_ma_offset,
                 require_price_pos=trend_ma_req_pos,
                 use_neutral_zone=True,
                 use_ha=use_ha,
@@ -2193,6 +2208,7 @@ async def update_engine_settings(request: Request):
         if req_tma_src in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
             SETTINGS["trend_ma_src"] = req_tma_src
         SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(p.get("trend_ma_slope_bars", SETTINGS.get("trend_ma_slope_bars", 1)))))
+        SETTINGS["trend_ma_offset"] = max(-20, min(20, int(p.get("trend_ma_offset", SETTINGS.get("trend_ma_offset", 0)))))
         SETTINGS["trend_ma_require_price_pos"] = bool(p.get("trend_ma_require_price_pos", SETTINGS.get("trend_ma_require_price_pos", True)))
         SETTINGS["trend_ma_use_neutral"] = bool(p.get("trend_ma_use_neutral", SETTINGS.get("trend_ma_use_neutral", False)))
 
@@ -4124,6 +4140,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                                 <input type="number" id="d-tma-slope" class="cfg-input" min="1" max="10" value="{{ SETTINGS.trend_ma_slope_bars }}">
                             </label>
                             <label class="cfg-field">
+                                Posun čiary (offset):
+                                <input type="number" id="d-tma-offset" class="cfg-input" min="-20" max="20" value="{{ SETTINGS.trend_ma_offset }}">
+                            </label>
+                            <label class="cfg-field">
                                 <input type="checkbox" id="d-tma-req-pos" {% if SETTINGS.trend_ma_require_price_pos %}checked{% endif %}>
                                 Cena nad/pod čiarou
                             </label>
@@ -4317,6 +4337,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 trend_ma_len: parseInt(document.getElementById("d-tma-len").value || 65, 10),
                 trend_ma_src: document.getElementById("d-tma-src").value || "close",
                 trend_ma_slope_bars: parseInt(document.getElementById("d-tma-slope").value || 1, 10),
+                trend_ma_offset: parseInt(document.getElementById("d-tma-offset").value || 0, 10),
                 trend_ma_require_price_pos: document.getElementById("d-tma-req-pos").checked,
                 trend_ma_use_neutral: document.getElementById("d-tma-neutral").checked,
                 operator_notes: document.getElementById("d-notes").value || "",
