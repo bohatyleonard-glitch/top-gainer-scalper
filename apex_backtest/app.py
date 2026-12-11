@@ -3,24 +3,15 @@ from __future__ import annotations
 import csv
 import io
 import json
-import os
-import hmac
 import threading
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backtest import execute_backtest, DEFAULT_SYMBOLS
 
 app = FastAPI(title="APEX-BACKTEST", version="1.0.0")
-
-def _require_token(token: str | None):
-    expected = os.getenv("APEX_BACKTEST_TOKEN", "").strip()
-    if not expected:
-        raise HTTPException(status_code=503, detail="V Renderi najskôr nastav APEX_BACKTEST_TOKEN.")
-    if not token or not hmac.compare_digest(token, expected):
-        raise HTTPException(status_code=401, detail="Nesprávny prístupový token.")
 _lock = threading.Lock()
 _last_result: dict | None = None
 
@@ -33,7 +24,7 @@ PAGE = r"""<!doctype html>
 :root{color-scheme:dark;--bg:#101010;--panel:#1a1a1a;--line:#333;--orange:#ff8a00;--white:#f5f5f5;--muted:#aaa;--green:#32c875;--red:#ff5d5d}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--white);font:15px Arial,sans-serif}
 main{max-width:1180px;margin:0 auto;padding:28px 18px 60px}.top{border-bottom:2px solid var(--orange);padding-bottom:18px;margin-bottom:22px}
-h1{font-size:30px;margin:0 0 7px;letter-spacing:1px}h1 span{color:var(--orange)}p{color:var(--muted);line-height:1.5}
+h1{font-size:30px;margin:0 0 7px;letter-spacing:1px}h1 span{color:var(--orange)}h2{font-size:18px;margin:0 0 14px;color:var(--orange)}p{color:var(--muted);line-height:1.5}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:13px}
 label{display:block;color:var(--muted);font-size:12px;margin-bottom:7px}
@@ -41,8 +32,7 @@ input,textarea{width:100%;background:#101010;color:white;border:1px solid #444;b
 textarea{min-height:75px;resize:vertical}.btn{background:var(--orange);color:#111;font-weight:bold;border:0;border-radius:8px;padding:13px 20px;cursor:pointer;margin-top:14px}
 .btn:disabled{opacity:.5;cursor:wait}.muted{color:var(--muted);font-size:12px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
 .kpi{background:#111;border:1px solid var(--line);padding:13px;border-radius:9px}.kpi b{display:block;font-size:22px;margin-top:7px}.kpi small{color:var(--muted)}
-h2{font-size:18px;margin:0 0 14px;color:var(--orange)}table{width:100%;border-collapse:collapse;font-size:13px;min-width:780px}
-th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--orange)}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:780px}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--orange)}
 .scroll{overflow:auto}.green{color:var(--green)}.red{color:var(--red)}.status{margin-top:12px;color:var(--muted);white-space:pre-wrap}
 a{color:var(--orange)}.warning{border-left:3px solid var(--orange);padding:9px 12px;background:#21190f;color:#ddd;font-size:13px}
 </style></head>
@@ -87,7 +77,7 @@ async function runTest(){
  document.getElementById("results").style.display="none";
  const payload={days:Number(document.getElementById("days").value),initial_capital:Number(document.getElementById("capital").value),fee_pct:Number(document.getElementById("fee").value),slippage_pct:Number(document.getElementById("slip").value),symbols:document.getElementById("symbols").value.split(",").map(x=>x.trim()).filter(Boolean)};
  try{
-  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json","X-APEX-BACKTEST-TOKEN":token},body:JSON.stringify(payload)});
+  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
   const d=await res.json();if(!res.ok)throw new Error(d.detail||"Backtest zlyhal");
   const a=d.baseline,b=d.break_even;
   document.getElementById("summary").innerHTML=
@@ -125,7 +115,7 @@ def health():
     return {"status": "ok", "service": "APEX-BACKTEST", "mode": "public-market-data-only"}
 
 @app.post("/api/backtest")
-def start_backtest(request: BacktestRequest, x_apex_backtest_token: str | None = Header(default=None)):\n    _require_token(x_apex_backtest_token)
+def start_backtest(request: BacktestRequest):
     global _last_result
     if not _lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Backtest už prebieha. Počkaj na dokončenie.")
