@@ -3,15 +3,24 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import hmac
 import threading
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backtest import execute_backtest, DEFAULT_SYMBOLS
 
 app = FastAPI(title="APEX-BACKTEST", version="1.0.0")
+
+def _require_token(token: str | None):
+    expected = os.getenv("APEX_BACKTEST_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="V Renderi najskôr nastav APEX_BACKTEST_TOKEN.")
+    if not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="Nesprávny prístupový token.")
 _lock = threading.Lock()
 _last_result: dict | None = None
 
@@ -78,7 +87,7 @@ async function runTest(){
  document.getElementById("results").style.display="none";
  const payload={days:Number(document.getElementById("days").value),initial_capital:Number(document.getElementById("capital").value),fee_pct:Number(document.getElementById("fee").value),slippage_pct:Number(document.getElementById("slip").value),symbols:document.getElementById("symbols").value.split(",").map(x=>x.trim()).filter(Boolean)};
  try{
-  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json","X-APEX-BACKTEST-TOKEN":token},body:JSON.stringify(payload)});
   const d=await res.json();if(!res.ok)throw new Error(d.detail||"Backtest zlyhal");
   const a=d.baseline,b=d.break_even;
   document.getElementById("summary").innerHTML=
@@ -116,7 +125,7 @@ def health():
     return {"status": "ok", "service": "APEX-BACKTEST", "mode": "public-market-data-only"}
 
 @app.post("/api/backtest")
-def start_backtest(request: BacktestRequest):
+def start_backtest(request: BacktestRequest, x_apex_backtest_token: str | None = Header(default=None)):\n    _require_token(x_apex_backtest_token)
     global _last_result
     if not _lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Backtest už prebieha. Počkaj na dokončenie.")
