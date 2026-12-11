@@ -16,7 +16,7 @@ Create a second **Web Service** from the same GitHub repository:
 - Build Command: `pip install -r requirements.txt`
 - Start Command: `uvicorn app:app --host 0.0.0.0 --port $PORT`
 
-No secret environment variables are required.
+Set the Render environment variable `APEX_BACKTEST_TOKEN` to a long random secret (at least 32 characters). The dashboard asks for this token before starting a test; the API and CSV export reject requests without it.
 
 ## First-pass assumptions
 - Timeframe: 15m; only completed candles create signals.
