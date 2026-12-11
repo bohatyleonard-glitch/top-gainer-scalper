@@ -131,6 +131,7 @@ SETTINGS = {
     "rsi_smooth_type": "EMA",
     "rsi_smooth_len": 3,
     "trend_ma_enabled": False,
+    "hma_rsi_filter_enabled": True,
     "trend_ma_type": "HMA",
     "trend_ma_len": 65,
     "trend_ma_src": "close",
@@ -273,6 +274,7 @@ def load_persistent_data():
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
             SETTINGS["trend_ma_enabled"] = bool(SETTINGS.get("trend_ma_enabled", False))
+            SETTINGS["hma_rsi_filter_enabled"] = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
             if str(SETTINGS.get("trend_ma_type", "HMA")).upper() not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
                 SETTINGS["trend_ma_type"] = "HMA"
             SETTINGS["trend_ma_len"] = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
@@ -1253,6 +1255,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     candle_mode_tag = "HA" if use_ha else "NORM"
 
     trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
+    hma_rsi_filter_enabled = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
+    trend_ma_needed = trend_ma_enabled or (rsi_enabled and hma_rsi_filter_enabled)
     trend_ma_type = str(SETTINGS.get("trend_ma_type", "HMA")).upper().strip()
     trend_ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
     trend_ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
@@ -1261,7 +1265,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     trend_ma_use_neutral = bool(SETTINGS.get("trend_ma_use_neutral", False))
 
     try:
-        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + 15) if trend_ma_enabled else 35)
+        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + 15) if trend_ma_needed else 35)
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf_norm}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -1293,7 +1297,10 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         signal_candle_ts = str(eval_candles[-1][0]) if eval_candles else ""
 
         trend_info = None
+        hma_filter_info = None
         trend_tag = ""
+
+        # Samostatna Trend MA strategia pouziva typ z nastaveni.
         if trend_ma_enabled:
             trend_info = compute_trend_ma_pro_series(
                 eval_candles,
@@ -1305,10 +1312,30 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 use_neutral_zone=trend_ma_use_neutral,
                 use_ha=use_ha,
             )
-            t_col = trend_info.get("color_label", "NEUTRAL")
-            t_val = trend_info.get("ma_val")
+
+        # RSI poistka je vzdy skutocna HMA, nezavisla od Trend MA strategie a jej typu.
+        if rsi_enabled and hma_rsi_filter_enabled:
+            if trend_ma_enabled and trend_ma_type == "HMA":
+                hma_filter_info = trend_info
+            else:
+                hma_filter_info = compute_trend_ma_pro_series(
+                    eval_candles,
+                    ma_type="HMA",
+                    ma_len=trend_ma_len,
+                    ma_src=trend_ma_src,
+                    slope_bars=trend_ma_slope_bars,
+                    require_price_pos=trend_ma_req_pos,
+                    use_neutral_zone=trend_ma_use_neutral,
+                    use_ha=use_ha,
+                )
+
+        display_trend_info = trend_info or hma_filter_info
+        if display_trend_info is not None:
+            display_type = trend_ma_type if trend_info is not None else "HMA"
+            t_col = display_trend_info.get("color_label", "NEUTRAL")
+            t_val = display_trend_info.get("ma_val")
             t_val_s = f" ({t_val:.4f})" if isinstance(t_val, (int, float)) else ""
-            trend_tag = f" | {trend_ma_type}({trend_ma_len}): {t_col}{t_val_s}"
+            trend_tag = f" | {display_type}({trend_ma_len}): {t_col}{t_val_s}"
 
         buy_signal = False
         matched_buy_zone = ""
@@ -1393,9 +1420,9 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             elif not active_buy_zones:
                 block_reason = "Vsetky 3 BUY hladiny su vypnute"
             elif crossover_buy:
-                if trend_ma_enabled and trend_info is not None and int(trend_info.get("trend_state", 0)) != 1:
-                    t_col = trend_info.get("color_label", "CERVENA")
-                    block_reason = f"{trend_ma_type}({trend_ma_len}) je {t_col} (nakup len na ZELENEJ)"
+                if hma_rsi_filter_enabled and (hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1):
+                    t_col = hma_filter_info.get("color_label", "NEUTRAL") if hma_filter_info else "NEDOSTUPNA"
+                    block_reason = f"HMA poistka: HMA({trend_ma_len}) je {t_col} (RSI LONG nakup len na ZELENEJ)"
                 elif coin_key in ACTIVE_TRADES:
                     block_reason = "Token uz je nakupeny"
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
@@ -2103,6 +2130,7 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
 
         SETTINGS["trend_ma_enabled"] = bool(p.get("trend_ma_enabled", SETTINGS.get("trend_ma_enabled", False)))
+        SETTINGS["hma_rsi_filter_enabled"] = bool(p.get("hma_rsi_filter_enabled", SETTINGS.get("hma_rsi_filter_enabled", True)))
         req_tma_type = str(p.get("trend_ma_type", SETTINGS.get("trend_ma_type", "HMA"))).upper().strip()
         if req_tma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
             SETTINGS["trend_ma_type"] = req_tma_type
@@ -3010,7 +3038,11 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-trend-ma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
-                            <b>Trend MA Aktivny</b>
+                            <b>Trend MA stratégia Aktivna</b>
+                        </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-rsi-filter-enabled" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
+                            <b>HMA poistka pre RSI LONG nákupy</b>
                         </label>
                         <label class="field">
                             Typ čiary:
@@ -3380,6 +3412,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
                 rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
                 trend_ma_enabled: document.getElementById("s-trend-ma-enabled").checked,
+                hma_rsi_filter_enabled: document.getElementById("s-hma-rsi-filter-enabled").checked,
                 trend_ma_type: document.getElementById("s-trend-ma-type").value,
                 trend_ma_len: parseInt(document.getElementById("s-trend-ma-len").value, 10),
                 trend_ma_src: document.getElementById("s-trend-ma-src").value,
