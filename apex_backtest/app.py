@@ -3,9 +3,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import hmac
 import threading
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -14,6 +16,13 @@ from backtest import execute_backtest, DEFAULT_SYMBOLS
 app = FastAPI(title="APEX-BACKTEST", version="1.0.0")
 _lock = threading.Lock()
 _last_result: dict | None = None
+
+def _require_token(token: str | None):
+    expected = os.getenv("APEX_BACKTEST_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="V Renderi najskôr nastav APEX_BACKTEST_TOKEN.")
+    if not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="Nesprávny prístupový token.")
 
 PAGE = r"""<!doctype html>
 <html lang="sk">
@@ -54,7 +63,7 @@ a{color:var(--orange)}.warning{border-left:3px solid var(--orange);padding:9px 1
 <div class="panel"><h2>POROVNANIE STRATÉGIÍ</h2><div class="grid" id="summary"></div></div>
 <div class="panel"><h2>DETAIL OBCHODOV — BE VYPNUTÉ</h2><div class="scroll"><table id="baseTrades"></table></div></div>
 <div class="panel"><h2>DETAIL OBCHODOV — BE +0,60 % / STOP +0,45 %</h2><div class="scroll"><table id="beTrades"></table></div></div>
-<div class="panel"><button class="btn" onclick="location.href='/api/export/trades.csv'">STIAHNUŤ CSV OBCHODOV</button></div>
+<div class="panel"><button class="btn" onclick="downloadCsv()">STIAHNUŤ CSV OBCHODOV</button></div>
 </div>
 <div class="panel"><h2>ČO TEST SIMULUJE</h2>
 <p>RSI(14), BUY 30/40/50, SELL 60, HMA(65) filter, SL 1,20 %, TTP aktivácia +1,00 % a trailing 0,35 %, max. 4 pozície, cooldown 15 minút, poplatky a sklz.</p>
@@ -70,14 +79,25 @@ function renderTrades(id, trades){
  const cols=[["symbol","Token"],["entry_time","Vstup"],["exit_time","Výstup"],["buy_zone","BUY"],["entry_price","Cena nákupu"],["exit_price","Cena predaja"],["exit_reason","Dôvod"],["net_pnl","Čistý P/L"],["net_pct","P/L %"]];
  el.innerHTML="<thead><tr>"+cols.map(c=>"<th>"+c[1]+"</th>").join("")+"</tr></thead><tbody>"+trades.map(t=>"<tr>"+cols.map(c=>{let v=t[c[0]];if(c[0]==="net_pnl"||c[0]==="net_pct")return '<td class="'+(Number(v)>=0?"green":"red")+'">'+fmt(v)+(c[0]==="net_pct"?" %":"")+"</td>";return "<td>"+String(v??"—")+"</td>"}).join("")+"</tr>").join("")+"</tbody>";
 }
+async function downloadCsv(){
+ const token=sessionStorage.getItem("apex_backtest_token")||"";
+ try{
+  const r=await fetch("/api/export/trades.csv",{headers:{"X-APEX-BACKTEST-TOKEN":token}});
+  if(!r.ok){const d=await r.json();throw new Error(d.detail||"Export zlyhal");}
+  const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");
+  a.href=url;a.download="apex_backtest_trades.csv";a.click();URL.revokeObjectURL(url);
+ }catch(e){document.getElementById("status").textContent="CHYBA EXPORTU: "+e.message;}
+}
 function summaryCard(label,v){return '<div class="kpi"><small>'+label+'</small><b>'+v+'</b></div>'}
 async function runTest(){
+ let token=sessionStorage.getItem("apex_backtest_token")||"";
+ if(!token){token=prompt("Zadaj prístupový token APEX-BACKTEST z Render:")||"";if(!token)return;sessionStorage.setItem("apex_backtest_token",token);}
  const btn=document.getElementById("run"), status=document.getElementById("status");
  btn.disabled=true;status.textContent="Načítavam historické sviečky z OKX a počítam oba varianty…";
  document.getElementById("results").style.display="none";
  const payload={days:Number(document.getElementById("days").value),initial_capital:Number(document.getElementById("capital").value),fee_pct:Number(document.getElementById("fee").value),slippage_pct:Number(document.getElementById("slip").value),symbols:document.getElementById("symbols").value.split(",").map(x=>x.trim()).filter(Boolean)};
  try{
-  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  const res=await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json","X-APEX-BACKTEST-TOKEN":token},body:JSON.stringify(payload)});
   const d=await res.json();if(!res.ok)throw new Error(d.detail||"Backtest zlyhal");
   const a=d.baseline,b=d.break_even;
   document.getElementById("summary").innerHTML=
@@ -115,7 +135,8 @@ def health():
     return {"status": "ok", "service": "APEX-BACKTEST", "mode": "public-market-data-only"}
 
 @app.post("/api/backtest")
-def start_backtest(request: BacktestRequest):
+def start_backtest(request: BacktestRequest, x_apex_backtest_token: str | None = Header(default=None)):
+    _require_token(x_apex_backtest_token)
     global _last_result
     if not _lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Backtest už prebieha. Počkaj na dokončenie.")
@@ -134,7 +155,8 @@ def start_backtest(request: BacktestRequest):
         _lock.release()
 
 @app.get("/api/export/trades.csv")
-def export_trades():
+def export_trades(x_apex_backtest_token: str | None = Header(default=None)):
+    _require_token(x_apex_backtest_token)
     if not _last_result:
         raise HTTPException(status_code=404, detail="Najskôr spusti backtest.")
     output = io.StringIO()
