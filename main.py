@@ -4377,6 +4377,59 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             .rsi-col-left { border-right: none; padding-right: 0; border-bottom: 1px solid var(--border-dim); padding-bottom: 10px; }
             .bottom-metric { border-left: none; padding-left: 0; }
         }
+
+        /* APEX compact trading terminal layout: visual-only; all existing IDs and handlers remain intact. */
+        @media (min-width: 1280px) {
+            body { padding: 10px 12px 14px; }
+            .container {
+                max-width: 1900px;
+                display: grid;
+                grid-template-columns: minmax(0, 2.15fr) minmax(360px, 1fr);
+                grid-template-areas:
+                    "header header"
+                    "chart kpis"
+                    "strategy scanner"
+                    "conditions events"
+                    "tax tax";
+                align-content: start;
+                align-items: stretch;
+                gap: 9px;
+            }
+            .topbar { grid-area: header; min-height: 58px; padding: 2px 6px 7px; border-bottom: 1px solid var(--border-dim); }
+            #apex-market-chart-card { grid-area: chart; min-width: 0; padding: 11px; border-radius: 12px; }
+            .kpi-row { grid-area: kpis; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; }
+            .kpi-card { min-height: 105px; padding: 12px; border-radius: 11px; gap: 10px; }
+            .kpi-icon-box { width: 38px; height: 38px; }
+            .kpi-main { font-size: clamp(1rem, 1.15vw, 1.35rem); }
+            .grid-2col { grid-area: strategy; grid-template-columns: 1fr 1fr; gap: 9px; align-items: stretch; }
+            .grid-main-bottom { display: contents; }
+            .grid-main-bottom > .apex-card:first-child { grid-area: scanner; min-width: 0; max-height: 520px; overflow: auto; padding: 12px; }
+            .right-stack { grid-area: events; min-width: 0; display: grid; grid-template-columns: 1fr 1.35fr; gap: 9px; }
+            #strategy-conditions-panel { grid-area: conditions; margin: 0 !important; padding: 13px !important; }
+            #tax-records-panel { grid-area: tax; margin: 0 !important; }
+            .market-chart-head { margin-bottom: 8px; }
+            #apex-price-chart { height: min(39vh, 390px); min-height: 280px; }
+            #apex-rsi-chart { height: 115px; }
+            .apex-card { padding: 12px 14px; border-radius: 12px; gap: 9px; }
+            .card-head { gap: 8px; }
+            .table-wrap { overflow: auto; }
+            .apex-table { font-size: .76rem; }
+            .apex-table th, .apex-table td { padding: 7px 6px; }
+            .right-stack .apex-card { min-height: 180px; }
+            .right-stack .events-list { max-height: 260px; overflow: auto; }
+        }
+        @media (min-width: 1280px) and (max-width: 1450px) {
+            .container { grid-template-columns: minmax(0, 1.8fr) minmax(330px, 1fr); }
+            .grid-2col { grid-template-columns: 1fr; }
+            .right-stack { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 1279px) {
+            .container { max-width: 100%; }
+            .market-chart-card { order: 1; }
+            .kpi-row { order: 2; }
+            .grid-2col { order: 3; }
+            .grid-main-bottom { order: 4; }
+        }
     </style>
 </head>
 <body>
