@@ -179,7 +179,6 @@ SETTINGS = {
     "be_enabled": True,
     "be_activation_pct": 0.6,
     "be_reserve_pct": 0.1,
-    "max_buy_slippage_pct": 0.30,
 }
 
 
@@ -1676,19 +1675,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if current_price <= 0:
             return
 
-        # Execution-only protection: RSI signal remains unchanged. Compare live quote
-        # with the raw close of the candle that generated the signal.
-        max_slippage_pct = max(0.0, safe_float(SETTINGS.get("max_buy_slippage_pct"), 0.30))
-        reference_price = safe_float(signal_reference_price, 0.0)
-        if source == "AUTO" and reference_price > 0 and max_slippage_pct > 0:
-            slippage_pct = (current_price / reference_price - 1.0) * 100.0
-            if slippage_pct > max_slippage_pct:
-                log_event(
-                    f"BUY BLOKOVANÝ – cenový skok {okx_symbol}: live {current_price:.8f} vs. signál {reference_price:.8f} "
-                    f"(+{slippage_pct:.3f}%), limit {max_slippage_pct:.3f}%. RSI signál sa nemení."
-                , persist=True)
-                return
-
         raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
@@ -1836,18 +1822,29 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         )
 
 
-async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
+async def fetch_coin_balance_snapshot(coin_ccy: str) -> dict | None:
+    """Return OKX spot balance fields; None means the exchange state is unknown."""
     try:
         res = await okx_request("GET", f"/api/v5/account/balance?ccy={coin_ccy.upper()}")
         if res.get("code") == "0":
             for acc in res.get("data", []):
                 for item in acc.get("details", []):
                     if str(item.get("ccy", "")).upper() == coin_ccy.upper():
-                        return safe_float(item.get("availBal"), 0.0)
-            return 0.0
+                        return {
+                            "avail": safe_float(item.get("availBal"), 0.0),
+                            "frozen": safe_float(item.get("frozenBal"), 0.0),
+                            "order_frozen": safe_float(item.get("ordFrozen"), 0.0),
+                            "cash": safe_float(item.get("cashBal"), 0.0),
+                        }
+            return {"avail": 0.0, "frozen": 0.0, "order_frozen": 0.0, "cash": 0.0}
     except Exception:
         pass
     return None
+
+
+async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
+    snapshot = await fetch_coin_balance_snapshot(coin_ccy)
+    return snapshot.get("avail", 0.0) if snapshot is not None else None
 
 
 async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = ""):
@@ -1873,7 +1870,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                     return
                 pending_state = str(pending_res["data"][0].get("state", "")).lower()
                 if pending_state in {"live", "partially_filled"}:
-                    trade["sell_retry_after"] = time.time() + 15.0
+                    trade["sell_retry_after"] = time.time() + 5.0
                     log_event(f"SELL {symbol}: predchádzajúci ordId={pending_ord_id} je stále aktívny; čakám bez novej objednávky.", persist=True)
                     return
                 trade.pop("pending_sell_ord_id", None)
@@ -1890,15 +1887,32 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             min_sz = trade.get("min_sz", 0.01)
             sell_amount = safe_float(trade.get("net_base_qty", trade["amount"]), 0.0)
 
-            real_avail = await fetch_coin_available_balance(coin)
-            if real_avail is not None:
+            balance_snapshot = await fetch_coin_balance_snapshot(coin)
+            if balance_snapshot is not None:
+                real_avail = balance_snapshot["avail"]
+                total_spot_balance = max(
+                    balance_snapshot["cash"],
+                    balance_snapshot["avail"] + balance_snapshot["frozen"],
+                    balance_snapshot["avail"] + balance_snapshot["order_frozen"],
+                )
+                # Ručný predaj na OKX zosúlaď len vtedy, keď burza potvrdí nulový
+                # celkový spot zostatok (nie iba nulový voľný zostatok).
+                if (total_spot_balance < max(min_sz * 0.01, 1e-12)
+                        and not trade.get("pending_sell_ord_id")):
+                    log_event(
+                        f"POZÍCIA ZOSÚLADENÁ {symbol}: OKX potvrdilo nulový spot zostatok; "
+                        f"lokálnu pozíciu odstraňujem (pravdepodobne ručný predaj alebo prevod).",
+                        persist=True,
+                    )
+                    ACTIVE_TRADES.pop(coin, None)
+                    save_persistent_data()
+                    return
                 if real_avail < min_sz:
-                    # availBal môže byť nulový aj pri uzamknutých tokenoch / otvorenom ordere.
-                    # Bez potvrdenia celkového zostatku a otvorených objednávok pozíciu nemažeme.
                     trade["sell_retry_after"] = now_ts + 60.0
                     log_event(
-                        f"SELL POZASTAVENÝ {symbol}: voľný zostatok {real_avail:.10f} je pod minSz {min_sz}. "
-                        f"Lokálnu pozíciu ponechávam; skontroluj uzamknuté tokeny alebo otvorené objednávky.",
+                        f"SELL POZASTAVENÝ {symbol}: voľný zostatok {real_avail:.10f} je pod minSz {min_sz}, "
+                        f"ale celkový/uzamknutý zostatok je {total_spot_balance:.10f}. "
+                        f"Lokálnu pozíciu ponechávam; čakám na uvoľnenie tokenov.",
                         persist=True,
                     )
                     return
@@ -1954,7 +1968,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 cancel_res = await okx_request("POST", "/api/v5/trade/cancel-order", cancel_body)
                 if cancel_res.get("code") != "0":
                     trade["pending_sell_ord_id"] = ord_id
-                    trade["sell_retry_after"] = time.time() + 15.0
+                    trade["sell_retry_after"] = time.time() + 5.0
                     save_persistent_data()
                     log_event(
                         f"SELL {symbol} ordId={ord_id}: čiastočne vyplnený order sa nepodarilo zrušiť ({cancel_res.get('msg')}). "
@@ -1964,14 +1978,14 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 details_res = await fetch_order_execution_details(symbol, ord_id, retries=4)
                 if details_res.get("code") != "0" or not details_res.get("data"):
                     trade["pending_sell_ord_id"] = ord_id
-                    trade["sell_retry_after"] = time.time() + 15.0
+                    trade["sell_retry_after"] = time.time() + 5.0
                     save_persistent_data()
                     log_event(f"SELL {symbol} ordId={ord_id}: po zrušení sa nepodarilo potvrdiť konečný stav; ďalší SELL pozastavený.", persist=True)
                     return
                 order_detail = details_res["data"][0]
                 if str(order_detail.get("state", "")).lower() in {"live", "partially_filled"}:
                     trade["pending_sell_ord_id"] = ord_id
-                    trade["sell_retry_after"] = time.time() + 15.0
+                    trade["sell_retry_after"] = time.time() + 5.0
                     save_persistent_data()
                     log_event(f"SELL {symbol} ordId={ord_id}: OKX stále hlási aktívny order; ďalší SELL pozastavený.", persist=True)
                     return
