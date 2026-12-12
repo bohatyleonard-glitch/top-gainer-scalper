@@ -121,6 +121,7 @@ LAST_EXECUTED_SIGNAL_CANDLE_TS: dict[str, str] = {}
 LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
 AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
 RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
+HMA_WAS_RED_AFTER_EXIT: dict[str, bool] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
@@ -159,7 +160,6 @@ SETTINGS = {
     "trend_ma_len": 65,
     "trend_ma_src": "close",
     "trend_ma_slope_bars": 1,
-    "trend_ma_offset": 0,
     "trend_ma_require_price_pos": True,
     "trend_ma_use_neutral": False,
     "operator_notes": "",
@@ -264,6 +264,7 @@ def save_persistent_data():
             "last_sell_signal_ts": LAST_EXECUTED_SELL_CANDLE_TS,
             "awaiting_fresh_buy_after_exit": AWAITING_FRESH_BUY_AFTER_EXIT,
             "rsi_was_below_buy_level": RSI_WAS_BELOW_BUY_LEVEL,
+            "hma_was_red_after_exit": HMA_WAS_RED_AFTER_EXIT,
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
@@ -278,7 +279,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, HMA_WAS_RED_AFTER_EXIT, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -300,14 +301,14 @@ def load_persistent_data():
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
             SETTINGS["trend_ma_enabled"] = bool(SETTINGS.get("trend_ma_enabled", False))
-            SETTINGS["hma_rsi_filter_enabled"] = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
+            # RSI nákupná HMA poistka je podľa dohodnutej stratégie povinná.
+            SETTINGS["hma_rsi_filter_enabled"] = True
             if str(SETTINGS.get("trend_ma_type", "HMA")).upper() not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
                 SETTINGS["trend_ma_type"] = "HMA"
             SETTINGS["trend_ma_len"] = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
             if str(SETTINGS.get("trend_ma_src", "close")).lower() not in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
                 SETTINGS["trend_ma_src"] = "close"
             SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
-            SETTINGS["trend_ma_offset"] = max(-20, min(20, int(safe_float(SETTINGS.get("trend_ma_offset"), 0))))
             SETTINGS["trend_ma_require_price_pos"] = bool(SETTINGS.get("trend_ma_require_price_pos", True))
             SETTINGS["trend_ma_use_neutral"] = bool(SETTINGS.get("trend_ma_use_neutral", False))
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
@@ -341,6 +342,10 @@ def load_persistent_data():
         if isinstance(saved_below_buy, dict):
             RSI_WAS_BELOW_BUY_LEVEL.clear()
             RSI_WAS_BELOW_BUY_LEVEL.update({str(k): bool(v) for k, v in saved_below_buy.items()})
+        saved_hma_red = payload.get("hma_was_red_after_exit")
+        if isinstance(saved_hma_red, dict):
+            HMA_WAS_RED_AFTER_EXIT.clear()
+            HMA_WAS_RED_AFTER_EXIT.update({str(k): bool(v) for k, v in saved_hma_red.items()})
         saved_history = payload.get("history")
         if isinstance(saved_history, list):
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
@@ -1012,7 +1017,6 @@ def compute_trend_ma_pro_series(
     ma_len: int = 65,
     ma_src: str = "close",
     slope_bars: int = 1,
-    line_offset: int = 0,
     require_price_pos: bool = True,
     use_neutral_zone: bool = False,
     use_ha: bool = False,
@@ -1035,7 +1039,6 @@ def compute_trend_ma_pro_series(
     m_type = str(ma_type or "HMA").upper().strip()
     m_len = max(2, min(500, int(ma_len)))
     s_bars = max(1, min(10, int(slope_bars)))
-    l_off = max(-20, min(20, int(line_offset)))
 
     if m_type == "SMA":
         ma_series = _ma_sma(src_vals, m_len)
@@ -1077,12 +1080,8 @@ def compute_trend_ma_pro_series(
                 curr_state = 0
         trend_states[i] = curr_state
 
-    # Posun ciary (offset) ako v Pine Scripte:
-    # l_off < 0 posuva ciaru dolava (na poslednej sviecke grafu je hodnota spred |l_off| sviecok)
-    # l_off > 0 posuva ciaru doprava
-    eval_idx = (n - 1) - abs(l_off) if l_off != 0 else (n - 1)
-    if eval_idx < 0:
-        eval_idx = 0
+    # HMA/MA sa vzdy vyhodnocuje na poslednej realnej sviecke; bez offsetu.
+    eval_idx = n - 1
     prev_idx = eval_idx - 1
 
     last_ma = ma_series[eval_idx] if n > 0 else None
@@ -1273,6 +1272,52 @@ def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_
         return False, f"15M RSI {rsi_15m_live:.1f} < {buy_level:.0f}"
 
     return True, f"15M RSI {rsi_15m_live:.1f} >= {buy_level:.0f}"
+
+
+def _check_15m_hma_green_filter(
+    symbol: str,
+    ma_len: int,
+    ma_src: str,
+    slope_bars: int,
+    require_price_pos: bool,
+    use_ha: bool,
+    only_confirmed: bool,
+) -> tuple[bool, str]:
+    """Nákupná poistka pre 3m/5m: 15m HMA musí byť aktuálne zelená."""
+    min_needed = max(35, int(ma_len) + int(slope_bars) + 15)
+    res = okx_public_request_sync(
+        f"/api/v5/market/candles?instId={symbol}&bar=15m&limit=300"
+    )
+    if res.get("code") != "0" or not res.get("data"):
+        return False, "Chýbajú 15M sviečky pre HMA poistku"
+
+    candles_15m = list(reversed(res["data"]))
+    if only_confirmed:
+        eval_candles = [c for c in candles_15m[:-1] if len(c) <= 8 or str(c[8]) == "1"]
+        if len(eval_candles) < min_needed:
+            eval_candles = candles_15m[:-1]
+    else:
+        eval_candles = candles_15m
+
+    if len(eval_candles) < min_needed:
+        return False, "Nedostatok uzavretých 15M sviečok pre HMA poistku"
+
+    info = compute_trend_ma_pro_series(
+        eval_candles,
+        ma_type="HMA",
+        ma_len=ma_len,
+        ma_src=ma_src,
+        slope_bars=slope_bars,
+        require_price_pos=require_price_pos,
+        use_neutral_zone=True,
+        use_ha=use_ha,
+    )
+    color = str(info.get("color_label", "NEUTRAL"))
+    value = info.get("ma_val")
+    value_text = f" ({value:.6f})" if isinstance(value, (int, float)) else ""
+    if int(info.get("trend_state", 0)) != 1:
+        return False, f"15M HMA je {color}{value_text} – nákup zablokovaný"
+    return True, f"15M HMA ZELENÁ{value_text}"
 
 
 # ============================================================================== 
@@ -1488,18 +1533,18 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     candle_mode_tag = "HA" if use_ha else "NORM"
 
     trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
-    hma_rsi_filter_enabled = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
-    trend_ma_needed = trend_ma_enabled or (rsi_enabled and hma_rsi_filter_enabled)
+    # HMA poistka je povinná pre každý RSI nákup; UI ju nemôže vypnúť.
+    hma_rsi_filter_enabled = True
+    trend_ma_needed = trend_ma_enabled or rsi_enabled
     trend_ma_type = str(SETTINGS.get("trend_ma_type", "HMA")).upper().strip()
     trend_ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
     trend_ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
     trend_ma_slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
-    trend_ma_offset = max(-20, min(20, int(safe_float(SETTINGS.get("trend_ma_offset"), 0))))
     trend_ma_req_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
     trend_ma_use_neutral = bool(SETTINGS.get("trend_ma_use_neutral", False))
 
     try:
-        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + abs(trend_ma_offset) + 15) if trend_ma_needed else 35)
+        min_needed = max(35, rsi_len + 20, (trend_ma_len + trend_ma_slope_bars + 15) if trend_ma_needed else 35)
         res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf_norm}&limit=300")
         if res.get("code") != "0" or not res.get("data") or len(res["data"]) < min_needed:
             MARKET_SCANNER_CACHE[coin_key] = {
@@ -1542,7 +1587,6 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 ma_len=trend_ma_len,
                 ma_src=trend_ma_src,
                 slope_bars=trend_ma_slope_bars,
-                line_offset=trend_ma_offset,
                 require_price_pos=trend_ma_req_pos,
                 use_neutral_zone=trend_ma_use_neutral,
                 use_ha=use_ha,
@@ -1553,16 +1597,13 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         # ani typ ciary nemenili spravanie RSI poistky.
         # Neutralny stav je pre poistku skutocne NEUTRAL (nie drzany predchadzajuci trend),
         # a preto pri zapnutej poistke nepovoli novy RSI LONG nakup.
-        if rsi_enabled and hma_rsi_filter_enabled:
+        if rsi_enabled:
             hma_filter_info = compute_trend_ma_pro_series(
                 eval_candles,
                 ma_type="HMA",
                 ma_len=trend_ma_len,
                 ma_src=trend_ma_src,
                 slope_bars=trend_ma_slope_bars,
-                # RSI crossover a HMA poistka sa vyhodnocuju na rovnakej sviecke.
-                # Offset samostatnej Trend MA nesmie posuvat RSI filter do minulosti.
-                line_offset=0,
                 require_price_pos=trend_ma_req_pos,
                 use_neutral_zone=True,
                 use_ha=use_ha,
@@ -1586,6 +1627,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         require_fresh_after_exit = bool(SETTINGS.get("require_fresh_buy_after_exit", True))
         cooldown_sec = max(0.0, safe_float(SETTINGS.get("reentry_cooldown_sec"), 900.0))
         sec_since_last_trade = time.time() - safe_float(LAST_TRADE_TIME.get(coin_key), 0.0) if coin_key in LAST_TRADE_TIME else 999999.0
+
+        # Po predaji musí HMA najskôr aspoň raz prejsť do červenej. Až potom
+        # sa povoľuje nový RSI BUY crossover pri opätovne zelenej HMA.
+        if AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False):
+            if hma_filter_info is not None and int(hma_filter_info.get("trend_state", 0)) == -1:
+                if not HMA_WAS_RED_AFTER_EXIT.get(coin_key, False):
+                    HMA_WAS_RED_AFTER_EXIT[coin_key] = True
+                    save_persistent_data()
 
         filter_15m_info = ""
         zones_summary = "/".join(f"{lvl:.0f}" for _, lvl in active_buy_zones) if active_buy_zones else "OFF"
@@ -1659,7 +1708,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             elif not active_buy_zones:
                 block_reason = "Vsetky 3 BUY hladiny su vypnute"
             elif crossover_buy:
-                if hma_rsi_filter_enabled and (hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1):
+                if hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1:
                     t_col = hma_filter_info.get("color_label", "NEUTRAL") if hma_filter_info else "NEDOSTUPNA"
                     block_reason = f"HMA poistka: HMA({trend_ma_len}) je {t_col} (RSI LONG nakup len na ZELENEJ)"
                 elif coin_key in ACTIVE_TRADES:
@@ -1667,16 +1716,19 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Cakam na novy RSI BUY signal po predaji"
                 elif require_fresh_after_exit and AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False):
-                    if RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False) and sec_since_last_trade >= cooldown_sec:
+                    if not HMA_WAS_RED_AFTER_EXIT.get(coin_key, False):
+                        block_reason = "Po predaji čakám na ČERVENÚ HMA a následnú zmenu na ZELENÚ"
+                    elif hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1:
+                        hma_color = hma_filter_info.get("color_label", "NEDOSTUPNÁ") if hma_filter_info else "NEDOSTUPNÁ"
+                        block_reason = f"Po predaji čakám na ZELENÚ HMA (aktuálne {hma_color})"
+                    elif sec_since_last_trade >= cooldown_sec:
                         AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
+                        HMA_WAS_RED_AFTER_EXIT[coin_key] = False
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
                     else:
                         rem = max(0, int(cooldown_sec - sec_since_last_trade))
-                        if not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
-                            block_reason = f"Po predaji cakam na pokles RSI <= {matched_buy_level:.0f} a novy BUY"
-                        else:
-                            block_reason = f"Pauza po predaji ({rem}s) pred novym BUY"
+                        block_reason = f"Pauza po predaji ({rem}s) pred novým BUY"
                 else:
                     if sec_since_last_trade < cooldown_sec:
                         rem = max(0, int(cooldown_sec - sec_since_last_trade))
@@ -1685,9 +1737,25 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
 
+                if buy_signal and tf_norm in {"3m", "5m"}:
+                    ok_15m_hma, msg_15m_hma = _check_15m_hma_green_filter(
+                        symbol,
+                        ma_len=trend_ma_len,
+                        ma_src=trend_ma_src,
+                        slope_bars=trend_ma_slope_bars,
+                require_price_pos=trend_ma_req_pos,
+                        use_ha=use_ha,
+                        only_confirmed=only_conf,
+                    )
+                    filter_15m_info = f" | {msg_15m_hma}"
+                    if not ok_15m_hma:
+                        buy_signal = False
+                        block_reason = msg_15m_hma
+
+                # Zachovávame pôvodnú 15M RSI poistku pre všetky pod-15M TF.
                 if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
                     ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, matched_buy_level, use_ha)
-                    filter_15m_info = f" | {msg_15m}"
+                    filter_15m_info += f" | {msg_15m}"
                     if not ok_15m:
                         buy_signal = False
                         block_reason = msg_15m
@@ -1870,6 +1938,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
+        HMA_WAS_RED_AFTER_EXIT[coin_name] = False
 
         zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
@@ -2025,6 +2094,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             LAST_TRADE_TIME[coin] = time.time()
             AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
             RSI_WAS_BELOW_BUY_LEVEL[coin] = False
+            HMA_WAS_RED_AFTER_EXIT[coin] = False
             log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
                 "\n".join([
@@ -2517,7 +2587,8 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
 
         SETTINGS["trend_ma_enabled"] = bool(p.get("trend_ma_enabled", SETTINGS.get("trend_ma_enabled", False)))
-        SETTINGS["hma_rsi_filter_enabled"] = bool(p.get("hma_rsi_filter_enabled", SETTINGS.get("hma_rsi_filter_enabled", True)))
+        # Povinná poistka: RSI BUY je možný iba pri zelenej HMA.
+        SETTINGS["hma_rsi_filter_enabled"] = True
         req_tma_type = str(p.get("trend_ma_type", SETTINGS.get("trend_ma_type", "HMA"))).upper().strip()
         if req_tma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
             SETTINGS["trend_ma_type"] = req_tma_type
@@ -2526,7 +2597,6 @@ async def update_engine_settings(request: Request):
         if req_tma_src in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
             SETTINGS["trend_ma_src"] = req_tma_src
         SETTINGS["trend_ma_slope_bars"] = max(1, min(10, int(p.get("trend_ma_slope_bars", SETTINGS.get("trend_ma_slope_bars", 1)))))
-        SETTINGS["trend_ma_offset"] = max(-20, min(20, int(p.get("trend_ma_offset", SETTINGS.get("trend_ma_offset", 0)))))
         SETTINGS["trend_ma_require_price_pos"] = bool(p.get("trend_ma_require_price_pos", SETTINGS.get("trend_ma_require_price_pos", True)))
         SETTINGS["trend_ma_use_neutral"] = bool(p.get("trend_ma_use_neutral", SETTINGS.get("trend_ma_use_neutral", False)))
 
@@ -4493,10 +4563,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                                 <input type="number" id="d-tma-slope" class="cfg-input" min="1" max="10" value="{{ SETTINGS.trend_ma_slope_bars }}">
                             </label>
                             <label class="cfg-field">
-                                Posun čiary (offset):
-                                <input type="number" id="d-tma-offset" class="cfg-input" min="-20" max="20" value="{{ SETTINGS.trend_ma_offset }}">
-                            </label>
-                            <label class="cfg-field">
                                 <input type="checkbox" id="d-tma-req-pos" {% if SETTINGS.trend_ma_require_price_pos %}checked{% endif %}>
                                 Cena nad/pod čiarou
                             </label>
@@ -4690,7 +4756,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 trend_ma_len: parseInt(document.getElementById("d-tma-len").value || 65, 10),
                 trend_ma_src: document.getElementById("d-tma-src").value || "close",
                 trend_ma_slope_bars: parseInt(document.getElementById("d-tma-slope").value || 1, 10),
-                trend_ma_offset: parseInt(document.getElementById("d-tma-offset").value || 0, 10),
                 trend_ma_require_price_pos: document.getElementById("d-tma-req-pos").checked,
                 trend_ma_use_neutral: document.getElementById("d-tma-neutral").checked,
                 operator_notes: document.getElementById("d-notes").value || "",
