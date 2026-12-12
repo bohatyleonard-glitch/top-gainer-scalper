@@ -594,12 +594,16 @@ def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -
                     item_ccy = str(item.get("ccy", "")).upper()
                     if not item_ccy:
                         continue
-                    avail = safe_float(item.get("availBal"), 0.0)
-                    cash = safe_float(item.get("cashBal"), 0.0)
-                    eq = safe_float(item.get("eq"), 0.0)
-                    best_val = max(avail, cash, eq)
-                    if best_val > balances_by_ccy.get(item_ccy, 0.0):
-                        balances_by_ccy[item_ccy] = best_val
+                    # For order sizing use spendable funds, not total equity or locked cash.
+                    # Fall back only when OKX omits availBal entirely.
+                    if "availBal" in item and item.get("availBal") not in (None, ""):
+                        spendable = safe_float(item.get("availBal"), 0.0)
+                    elif "cashBal" in item and item.get("cashBal") not in (None, ""):
+                        spendable = safe_float(item.get("cashBal"), 0.0)
+                    else:
+                        spendable = safe_float(item.get("eq"), 0.0)
+                    if spendable > balances_by_ccy.get(item_ccy, 0.0):
+                        balances_by_ccy[item_ccy] = spendable
 
             if balances_by_ccy.get(preferred, 0.0) > 0:
                 ACTIVE_BALANCE_CCY = preferred
@@ -1212,12 +1216,14 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event("Nakup pozastaveny: existuje nevyjasneny OKX prikaz.", persist=True)
             return
 
-        free_capital = await fetch_account_capital("USDC")
+        free_capital = await fetch_account_capital("USDC", force_refresh=True)
         budget_cap = max(0.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
-        allocated_capital_base = free_capital / max(1, max_allowed)
-        # The configured cap is a hard per-order ceiling even when compounding is enabled.
-        # Keep a 2% reserve for fees/rounding; the order size itself is sent in quote currency.
-        safe_budget = min(allocated_capital_base * 0.98, budget_cap * 0.98)
+        # max_parallel limits the number of open positions; it must not divide
+        # the configured per-order budget. Use the full configured cap whenever
+        # the spendable USDC balance can also cover a small fee/rounding reserve.
+        fee_reserve_rate = 0.002
+        affordable_budget = free_capital / (1.0 + fee_reserve_rate)
+        safe_budget = min(budget_cap, affordable_budget)
         if safe_budget < 5.0:
             log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
