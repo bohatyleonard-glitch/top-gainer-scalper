@@ -64,6 +64,31 @@ def _resolve_state_file_path() -> str:
 
 
 STATE_FILE = _resolve_state_file_path()
+
+
+def _resolve_tax_archive_dir() -> str:
+    """Persistent monthly tax archive directory (overrideable for the host volume)."""
+    configured = os.getenv("APEX_TAX_ARCHIVE_DIR", "").strip()
+    candidates = [configured] if configured else ["/var/data/apex_tax_archive"]
+    # If /var/data is not mounted/writable, keep archives beside the state file.
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(STATE_FILE)), "apex_tax_archive"))
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            probe = os.path.join(candidate, ".write_test")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+            return candidate
+        except Exception:
+            continue
+    # Return intended persistent location; archive writes will report a visible error.
+    return candidates[0] if candidates and candidates[0] else "/var/data/apex_tax_archive"
+
+
+TAX_ARCHIVE_DIR = _resolve_tax_archive_dir()
 LOG_RETENTION_SEC = 2 * 3600
 LOG_24H_RETENTION_SEC = 24 * 3600
 BALANCE_CACHE_TTL_SEC = 15.0
@@ -235,6 +260,152 @@ def _ensure_parent_dir(file_path: str):
         os.makedirs(parent, exist_ok=True)
 
 
+def _accounting_row_key(row: dict) -> tuple[str, str, str, str, str]:
+    return (
+        str(row.get("side", "")).upper(),
+        str(row.get("symbol", "")),
+        str(row.get("OKX_Order_ID", "")),
+        str(row.get("Client_Order_ID", "")),
+        str(row.get("UTC_Time", "")),
+    )
+
+
+def _tax_month_for_row(row: dict) -> str:
+    raw = str(row.get("UTC_Time", "") or "")
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        dt = datetime.now(timezone.utc)
+    return dt.strftime("%Y-%m")
+
+
+def _build_tax_csv_content(rows: list[dict]) -> str:
+    output = io.StringIO(newline="")
+    fieldnames = [
+        "Date (UTC)", "Integration Name", "Label",
+        "Outgoing Asset", "Outgoing Amount",
+        "Incoming Asset", "Incoming Amount",
+        "Fee Asset", "Fee Amount", "Trx. ID", "Comments",
+        "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time",
+        "Quantity", "Net_Base_Qty", "Price", "Fee", "Fee_Currency",
+        "Quote_Fee", "Quote_Value", "Account_Mode", "Source", "Reason",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for item in rows:
+        side = str(item.get("side", "")).upper()
+        symbol = str(item.get("symbol", ""))
+        base_ccy, quote_ccy = (symbol.split("-", 1) + [""])[:2]
+        qty = safe_float(item.get("quantity"), 0.0)
+        price = safe_float(item.get("price"), 0.0)
+        gross_quote = safe_float(item.get("gross_quote_value"), qty * price)
+        fee = safe_float(item.get("fee"), 0.0)
+        fee_ccy = str(item.get("fee_ccy", ""))
+        utc_time = str(item.get("UTC_Time", ""))
+        try:
+            dt_utc = datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(timezone.utc)
+            blockpit_date = dt_utc.strftime("%d.%m.%Y %H:%M:%S")
+        except (TypeError, ValueError):
+            blockpit_date = ""
+        if side == "BUY":
+            outgoing_asset, outgoing_amount = quote_ccy, gross_quote
+            incoming_asset, incoming_amount = base_ccy, qty
+        else:
+            outgoing_asset, outgoing_amount = base_ccy, qty
+            incoming_asset, incoming_amount = quote_ccy, gross_quote
+        writer.writerow({
+            "Date (UTC)": blockpit_date,
+            "Integration Name": BLOCKPIT_INTEGRATION_NAME,
+            "Label": "Trade",
+            "Outgoing Asset": outgoing_asset,
+            "Outgoing Amount": outgoing_amount,
+            "Incoming Asset": incoming_asset,
+            "Incoming Amount": incoming_amount,
+            "Fee Asset": fee_ccy,
+            "Fee Amount": abs(fee),
+            "Trx. ID": item.get("OKX_Order_ID", ""),
+            "Comments": f"Client_Order_ID={item.get('Client_Order_ID', '')}; Account={item.get('account_mode', OKX_ACCOUNT_MODE)}; Source={item.get('source', '')}; Reason={item.get('reason', '')}",
+            "Type": side,
+            "Asset": symbol,
+            "OKX_Order_ID": item.get("OKX_Order_ID", ""),
+            "Client_Order_ID": item.get("Client_Order_ID", ""),
+            "UTC_Time": utc_time,
+            "Quantity": qty,
+            "Net_Base_Qty": item.get("net_base_qty", 0.0),
+            "Price": price,
+            "Fee": fee,
+            "Fee_Currency": fee_ccy,
+            "Quote_Fee": item.get("quote_fee", 0.0),
+            "Quote_Value": item.get("quote_value", 0.0),
+            "Account_Mode": item.get("account_mode", OKX_ACCOUNT_MODE),
+            "Source": item.get("source", ""),
+            "Reason": item.get("reason", ""),
+        })
+    return "\ufeff" + output.getvalue()
+
+
+def _atomic_write_text(path: str, content: str):
+    _ensure_parent_dir(path)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def _write_monthly_tax_archive(row: dict):
+    """Persist the complete month's ledger as JSON and CSV after every confirmed fill."""
+    month = _tax_month_for_row(row)
+    os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+    json_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.json")
+    csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.csv")
+    month_rows = []
+    if os.path.exists(json_path):
+        with open(json_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        if isinstance(existing, dict) and isinstance(existing.get("trades"), list):
+            month_rows = existing["trades"]
+    known = {_accounting_row_key(x) for x in month_rows if isinstance(x, dict)}
+    if _accounting_row_key(row) not in known:
+        month_rows.append(row)
+    month_rows.sort(key=lambda x: str(x.get("UTC_Time", "")))
+    payload = {
+        "archive": "APEX OKX monthly accounting",
+        "month_utc": month,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "trade_count": len(month_rows),
+        "trades": month_rows,
+    }
+    _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    _atomic_write_text(csv_path, _build_tax_csv_content(month_rows))
+
+
+def _load_tax_archives_into_ledger():
+    """Restore monthly archived fills after restart and merge without duplicates."""
+    try:
+        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+        existing = {_accounting_row_key(x) for x in ACCOUNTING_LEDGER if isinstance(x, dict)}
+        for name in sorted(os.listdir(TAX_ARCHIVE_DIR)):
+            if not (name.startswith("APEX_OKX_") and name.endswith(".json")):
+                continue
+            path = os.path.join(TAX_ARCHIVE_DIR, name)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+                rows = payload.get("trades", []) if isinstance(payload, dict) else []
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if isinstance(row, dict) and _accounting_row_key(row) not in existing:
+                        ACCOUNTING_LEDGER.append(row)
+                        existing.add(_accounting_row_key(row))
+            except Exception as exc:
+                log_event(f"CHYBA čítania daňového archívu {name}: {exc}")
+    except Exception as exc:
+        log_event(f"CHYBA obnovy daňového archívu: {exc}")
+
+
 def save_persistent_data():
     try:
         _ensure_parent_dir(STATE_FILE)
@@ -320,6 +491,14 @@ def load_persistent_data():
         saved_ledger = payload.get("accounting_ledger")
         if isinstance(saved_ledger, list):
             ACCOUNTING_LEDGER[:] = saved_ledger[-10000:]
+        _load_tax_archives_into_ledger()
+        # Backfill monthly archives from any older ledger rows saved before monthly archiving existed.
+        for archived_row in ACCOUNTING_LEDGER:
+            if isinstance(archived_row, dict):
+                try:
+                    _write_monthly_tax_archive(archived_row)
+                except Exception as exc:
+                    log_event(f"CHYBA DOPLNENIA MESAČNÉHO ARCHÍVU: {exc}")
         saved_log_24h = payload.get("log_entries_24h")
         if isinstance(saved_log_24h, list):
             SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:2000]
@@ -681,6 +860,10 @@ def append_accounting_fill(side: str, symbol: str, execution: dict, client_order
     ACCOUNTING_LEDGER.append(row)
     if len(ACCOUNTING_LEDGER) > 10000:
         del ACCOUNTING_LEDGER[:-10000]
+    try:
+        _write_monthly_tax_archive(row)
+    except Exception as exc:
+        log_event(f"CHYBA ULOŽENIA MESAČNÉHO DAŇOVÉHO ARCHÍVU: {exc}", persist=True)
     return row
 
 
@@ -2031,72 +2214,45 @@ async def api_reset_page():
 
 @app.get("/api/export-tax-csv")
 async def export_tax_csv():
-    """Export BUY/SELL fill riadky s Blockpit stĺpcami aj OKX auditnými údajmi."""
-    output = io.StringIO(newline="")
-    fieldnames = [
-        "Date (UTC)", "Integration Name", "Label",
-        "Outgoing Asset", "Outgoing Amount",
-        "Incoming Asset", "Incoming Amount",
-        "Fee Asset", "Fee Amount", "Trx. ID", "Comments",
-        "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time",
-        "Quantity", "Net_Base_Qty", "Price", "Fee", "Fee_Currency",
-        "Quote_Fee", "Quote_Value", "Account_Mode", "Source", "Reason",
-    ]
-    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
-    for item in ACCOUNTING_LEDGER:
-        side = str(item.get("side", "")).upper()
-        symbol = str(item.get("symbol", ""))
-        base_ccy, quote_ccy = (symbol.split("-", 1) + [""])[:2]
-        qty = safe_float(item.get("quantity"), 0.0)
-        price = safe_float(item.get("price"), 0.0)
-        gross_quote = safe_float(item.get("gross_quote_value"), qty * price)
-        fee = safe_float(item.get("fee"), 0.0)
-        fee_ccy = str(item.get("fee_ccy", ""))
-        utc_time = str(item.get("UTC_Time", ""))
-        try:
-            dt_utc = datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(timezone.utc)
-            blockpit_date = dt_utc.strftime("%d.%m.%Y %H:%M:%S")
-        except (TypeError, ValueError):
-            blockpit_date = ""
-        if side == "BUY":
-            outgoing_asset, outgoing_amount = quote_ccy, gross_quote
-            incoming_asset, incoming_amount = base_ccy, qty
-        else:
-            outgoing_asset, outgoing_amount = base_ccy, qty
-            incoming_asset, incoming_amount = quote_ccy, gross_quote
-        writer.writerow({
-            "Date (UTC)": blockpit_date,
-            "Integration Name": BLOCKPIT_INTEGRATION_NAME,
-            "Label": "Trade",
-            "Outgoing Asset": outgoing_asset,
-            "Outgoing Amount": outgoing_amount,
-            "Incoming Asset": incoming_asset,
-            "Incoming Amount": incoming_amount,
-            "Fee Asset": fee_ccy,
-            "Fee Amount": abs(fee),
-            "Trx. ID": item.get("OKX_Order_ID", ""),
-            "Comments": f"Client_Order_ID={item.get('Client_Order_ID', '')}; Account={item.get('account_mode', OKX_ACCOUNT_MODE)}; Source={item.get('source', '')}; Reason={item.get('reason', '')}",
-            "Type": side,
-            "Asset": symbol,
-            "OKX_Order_ID": item.get("OKX_Order_ID", ""),
-            "Client_Order_ID": item.get("Client_Order_ID", ""),
-            "UTC_Time": utc_time,
-            "Quantity": qty,
-            "Net_Base_Qty": item.get("net_base_qty", 0.0),
-            "Price": price,
-            "Fee": fee,
-            "Fee_Currency": fee_ccy,
-            "Quote_Fee": item.get("quote_fee", 0.0),
-            "Quote_Value": item.get("quote_value", 0.0),
-            "Account_Mode": item.get("account_mode", OKX_ACCOUNT_MODE),
-            "Source": item.get("source", ""),
-            "Reason": item.get("reason", ""),
-        })
-    csv_content = "\ufeff" + output.getvalue()
+    """Export all BUY/SELL fill rows with Blockpit columns and OKX audit fields."""
+    csv_content = _build_tax_csv_content(ACCOUNTING_LEDGER)
     filename = f"apex_blockpit_accounting_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}Z.csv"
     return PlainTextResponse(
         content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/tax-archives")
+async def list_tax_archives():
+    """List available monthly CSV archives stored on the persistent data volume."""
+    archives = []
+    try:
+        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+        for name in sorted(os.listdir(TAX_ARCHIVE_DIR), reverse=True):
+            if name.startswith("APEX_OKX_") and name.endswith(".csv"):
+                month = name[len("APEX_OKX_"):-len(".csv")]
+                path = os.path.join(TAX_ARCHIVE_DIR, name)
+                archives.append({"month": month, "filename": name, "size_bytes": os.path.getsize(path)})
+    except Exception as exc:
+        return JSONResponse({"status": "error", "message": str(exc), "archives": []}, status_code=500)
+    return JSONResponse({"status": "success", "archive_dir": TAX_ARCHIVE_DIR, "archives": archives})
+
+
+@app.get("/api/tax-archives/{month}")
+async def download_monthly_tax_archive(month: str):
+    """Download a previously persisted monthly CSV archive."""
+    if len(month) != 7 or month[4] != "-" or not (month[:4] + month[5:]).isdigit():
+        return JSONResponse({"status": "error", "message": "Neplatný formát mesiaca YYYY-MM."}, status_code=400)
+    filename = f"APEX_OKX_{month}.csv"
+    path = os.path.join(TAX_ARCHIVE_DIR, filename)
+    if not os.path.isfile(path):
+        return JSONResponse({"status": "error", "message": "Mesačný archív neexistuje."}, status_code=404)
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    return PlainTextResponse(
+        content=content,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -2799,6 +2955,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </header>
 
+        <section class="section" id="tax-archive-section" style="margin-top:14px;">
+            <div class="section-head">
+                <div class="section-title"><span class="section-dot"></span>MESAČNÉ DAŇOVÉ ARCHÍVY</div>
+                <button class="btn btn-sm" onclick="loadTaxArchives()">OBNOVIŤ ZOZNAM</button>
+            </div>
+            <div class="panel" id="tax-archive-list" style="padding:12px;">
+                Načítavam uložené mesačné výpisy...
+            </div>
+        </section>
+
         <div class="ribbon">
             <div class="ribbon-group">
                 <span class="ribbon-label">TF</span>
@@ -3407,8 +3573,31 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
         }
 
+        async function loadTaxArchives() {
+            const box = document.getElementById("tax-archive-list");
+            if (!box) return;
+            try {
+                const response = await fetch("/api/tax-archives", { cache: "no-store" });
+                const data = await response.json();
+                if (!response.ok || data.status !== "success") throw new Error(data.message || "Archív sa nepodarilo načítať.");
+                if (!data.archives || !data.archives.length) {
+                    box.innerHTML = '<span class="text-muted">Zatiaľ nie sú uložené žiadne mesačné výpisy. Prvý sa vytvorí po potvrdenom BUY alebo SELL vykonaní na OKX.</span>';
+                    return;
+                }
+                box.innerHTML = data.archives.map((a) =>
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);">' +
+                    '<div><b>' + escapeHtml(a.month) + '</b><div class="text-muted" style="font-size:12px;">' + (Number(a.size_bytes || 0) / 1024).toFixed(1) + ' KB · CSV + JSON archív na serveri</div></div>' +
+                    '<a class="btn btn-orange btn-sm" href="/api/tax-archives/' + encodeURIComponent(a.month) + '" download>STIAHNUŤ CSV</a>' +
+                    '</div>'
+                ).join("");
+            } catch (err) {
+                box.textContent = "Chyba načítania mesačných archívov: " + err.message;
+            }
+        }
+
         applySavedTheme();
         syncControlHighlights();
+        loadTaxArchives();
         refreshStatus();
         setInterval(refreshStatus, 4000);
     </script>
