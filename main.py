@@ -1,8 +1,5 @@
 import asyncio
 import base64
-import csv
-import io
-import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -31,21 +28,12 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
-# Súkromné požiadavky idú na účet určený OKX_SIMULATED.
-# Predvolené je DEMO; LIVE vyžaduje explicitné OKX_SIMULATED=0.
-OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
-OKX_ACCOUNT_MODE = "DEMO" if OKX_SIMULATED == "1" else "LIVE"
-if OKX_ACCOUNT_MODE == "DEMO":
-    _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
-    OKX_PRIVATE_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
-else:
-    OKX_PRIVATE_BASE_URL = (
-        os.getenv("OKX_LIVE_BASE_URL", "https://www.okx.com").strip().rstrip("/")
-        or "https://www.okx.com"
-    )
-# Verejné trhové dáta zostávajú na OKX Live.
+# Sukromne poziadavky (zostatok, nakup, predaj) -> OKX Demo EEA (x-simulated-trading: 1)
+_env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
+OKX_DEMO_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
+# Verejne trhove data (live sviecky ako v TradingView, tickery, instrumenty) -> OKX Live
 OKX_PUBLIC_URL = os.getenv("OKX_PUBLIC_URL", "https://www.okx.com").strip().rstrip("/")
-BLOCKPIT_INTEGRATION_NAME = os.getenv("BLOCKPIT_INTEGRATION_NAME", "OKX").strip() or "OKX"
+OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
 
 
 def _resolve_state_file_path() -> str:
@@ -64,31 +52,6 @@ def _resolve_state_file_path() -> str:
 
 
 STATE_FILE = _resolve_state_file_path()
-
-
-def _resolve_tax_archive_dir() -> str:
-    """Persistent monthly tax archive directory (overrideable for the host volume)."""
-    configured = os.getenv("APEX_TAX_ARCHIVE_DIR", "").strip()
-    candidates = [configured] if configured else ["/var/data/apex_tax_archive"]
-    # If /var/data is not mounted/writable, keep archives beside the state file.
-    candidates.append(os.path.join(os.path.dirname(os.path.abspath(STATE_FILE)), "apex_tax_archive"))
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            os.makedirs(candidate, exist_ok=True)
-            probe = os.path.join(candidate, ".write_test")
-            with open(probe, "w", encoding="utf-8") as f:
-                f.write("ok")
-            os.remove(probe)
-            return candidate
-        except Exception:
-            continue
-    # Return intended persistent location; archive writes will report a visible error.
-    return candidates[0] if candidates and candidates[0] else "/var/data/apex_tax_archive"
-
-
-TAX_ARCHIVE_DIR = _resolve_tax_archive_dir()
 LOG_RETENTION_SEC = 2 * 3600
 LOG_24H_RETENTION_SEC = 24 * 3600
 BALANCE_CACHE_TTL_SEC = 15.0
@@ -113,7 +76,7 @@ DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
 CURRENT_TIMEFRAME = "15M"
-CURRENT_STAGE = f"STAV: RSI Long Engine pripraveny (Live OKX sviecky + {OKX_ACCOUNT_MODE} exekucia)..."
+CURRENT_STAGE = "STAV: RSI Long Engine pripraveny (Live OKX sviecky + Demo exekucia)..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
 LAST_BLOCK_LOG_TS: dict[str, float] = {}
 ACTIVE_BALANCE_CCY = "USDC"
@@ -136,7 +99,6 @@ LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
 AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
 RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
-ACCOUNTING_LEDGER: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
 SYSTEM_LOG_24H_ENTRIES: list[dict] = []
@@ -176,9 +138,6 @@ SETTINGS = {
     "ttp_enabled": True,
     "ttp_lock_pct": 1.0,
     "ttp_trail_pct": 0.35,
-    "be_enabled": True,
-    "be_activation_pct": 0.6,
-    "be_reserve_pct": 0.1,
 }
 
 
@@ -260,169 +219,6 @@ def _ensure_parent_dir(file_path: str):
         os.makedirs(parent, exist_ok=True)
 
 
-def _accounting_row_key(row: dict) -> tuple[str, str, str, str, str, str]:
-    trade_id = str(row.get("OKX_Trade_ID", row.get("tradeId", "")) or "")
-    if trade_id:
-        return (
-            "FILL", trade_id, str(row.get("side", "")).upper(),
-            str(row.get("symbol", "")), str(row.get("OKX_Order_ID", "")), "",
-        )
-    # Backward compatibility for legacy order-summary rows without tradeId.
-    return (
-        "ORDER", str(row.get("side", "")).upper(), str(row.get("symbol", "")),
-        str(row.get("OKX_Order_ID", "")), str(row.get("Client_Order_ID", "")),
-        str(row.get("UTC_Time", "")),
-    )
-
-
-def _tax_month_for_row(row: dict) -> str:
-    raw = str(row.get("UTC_Time", "") or "")
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(timezone.utc)
-    except (TypeError, ValueError):
-        dt = datetime.now(timezone.utc)
-    return dt.strftime("%Y-%m")
-
-
-def _build_tax_csv_content(rows: list[dict]) -> str:
-    output = io.StringIO(newline="")
-    fieldnames = [
-        "Date (UTC)", "Integration Name", "Label",
-        "Outgoing Asset", "Outgoing Amount",
-        "Incoming Asset", "Incoming Amount",
-        "Fee Asset", "Fee Amount", "Trx. ID", "Comments",
-        "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time",
-        "Quantity", "Net_Base_Qty", "Price", "Fee", "Fee_Currency",
-        "Quote_Fee", "Quote_Value", "Account_Mode", "Source", "Reason",
-        "OKX_Trade_ID", "OKX_Bill_ID", "Exec_Type", "Fee_Rate",
-        "Trade_Quote_Currency", "Fill_Time_Ms", "OKX_Sub_Type",
-        "Fee_Valuation_Status", "Accounting_Status",
-    ]
-    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
-    for item in rows:
-        side = str(item.get("side", "")).upper()
-        symbol = str(item.get("symbol", ""))
-        base_ccy, quote_ccy = (symbol.split("-", 1) + [""])[:2]
-        qty = safe_float(item.get("quantity"), 0.0)
-        price = safe_float(item.get("price"), 0.0)
-        gross_quote = safe_float(item.get("gross_quote_value"), qty * price)
-        fee = safe_float(item.get("fee"), 0.0)
-        fee_ccy = str(item.get("fee_ccy", ""))
-        utc_time = str(item.get("UTC_Time", ""))
-        try:
-            dt_utc = datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(timezone.utc)
-            blockpit_date = dt_utc.strftime("%d.%m.%Y %H:%M:%S")
-        except (TypeError, ValueError):
-            blockpit_date = ""
-        if side == "BUY":
-            outgoing_asset, outgoing_amount = quote_ccy, gross_quote
-            incoming_asset, incoming_amount = base_ccy, qty
-        else:
-            outgoing_asset, outgoing_amount = base_ccy, qty
-            incoming_asset, incoming_amount = quote_ccy, gross_quote
-        writer.writerow({
-            "Date (UTC)": blockpit_date,
-            "Integration Name": BLOCKPIT_INTEGRATION_NAME,
-            "Label": "Trade",
-            "Outgoing Asset": outgoing_asset,
-            "Outgoing Amount": outgoing_amount,
-            "Incoming Asset": incoming_asset,
-            "Incoming Amount": incoming_amount,
-            "Fee Asset": fee_ccy,
-            "Fee Amount": abs(fee),
-            "Trx. ID": item.get("OKX_Trade_ID") or item.get("OKX_Order_ID", ""),
-            "Comments": f"OKX_Order_ID={item.get('OKX_Order_ID', '')}; Client_Order_ID={item.get('Client_Order_ID', '')}; Account={item.get('account_mode', OKX_ACCOUNT_MODE)}; Source={item.get('source', '')}; Reason={item.get('reason', '')}",
-            "Type": side,
-            "Asset": symbol,
-            "OKX_Order_ID": item.get("OKX_Order_ID", ""),
-            "Client_Order_ID": item.get("Client_Order_ID", ""),
-            "UTC_Time": utc_time,
-            "Quantity": qty,
-            "Net_Base_Qty": item.get("net_base_qty", 0.0),
-            "Price": price,
-            "Fee": fee,
-            "Fee_Currency": fee_ccy,
-            "Quote_Fee": item.get("quote_fee", 0.0),
-            "Quote_Value": item.get("quote_value", 0.0),
-            "Account_Mode": item.get("account_mode", OKX_ACCOUNT_MODE),
-            "Source": item.get("source", ""),
-            "Reason": item.get("reason", ""),
-            "OKX_Trade_ID": item.get("OKX_Trade_ID", ""),
-            "OKX_Bill_ID": item.get("OKX_Bill_ID", ""),
-            "Exec_Type": item.get("exec_type", ""),
-            "Fee_Rate": item.get("fee_rate", ""),
-            "Trade_Quote_Currency": item.get("trade_quote_ccy", quote_ccy),
-            "Fill_Time_Ms": item.get("fillTime", ""),
-            "OKX_Sub_Type": item.get("sub_type", ""),
-            "Fee_Valuation_Status": item.get("fee_valuation_status", ""),
-            "Accounting_Status": item.get("accounting_status", "CONFIRMED_OKX_FILL" if item.get("OKX_Trade_ID") else "LEGACY_ORDER_SUMMARY"),
-        })
-    return "\ufeff" + output.getvalue()
-
-
-def _atomic_write_text(path: str, content: str):
-    _ensure_parent_dir(path)
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8", newline="") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, path)
-
-
-def _write_monthly_tax_archive(row: dict):
-    """Persist the complete month's ledger as JSON and CSV after every confirmed fill."""
-    month = _tax_month_for_row(row)
-    os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
-    json_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.json")
-    csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.csv")
-    month_rows = []
-    if os.path.exists(json_path):
-        with open(json_path, "r", encoding="utf-8") as f:
-            existing = json.load(f)
-        if isinstance(existing, dict) and isinstance(existing.get("trades"), list):
-            month_rows = existing["trades"]
-    known = {_accounting_row_key(x) for x in month_rows if isinstance(x, dict)}
-    if _accounting_row_key(row) not in known:
-        month_rows.append(row)
-    month_rows.sort(key=lambda x: str(x.get("UTC_Time", "")))
-    payload = {
-        "archive": "APEX OKX monthly accounting",
-        "month_utc": month,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "trade_count": len(month_rows),
-        "trades": month_rows,
-    }
-    _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
-    _atomic_write_text(csv_path, _build_tax_csv_content(month_rows))
-
-
-def _load_tax_archives_into_ledger():
-    """Restore monthly archived fills after restart and merge without duplicates."""
-    try:
-        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
-        existing = {_accounting_row_key(x) for x in ACCOUNTING_LEDGER if isinstance(x, dict)}
-        for name in sorted(os.listdir(TAX_ARCHIVE_DIR)):
-            if not (name.startswith("APEX_OKX_") and name.endswith(".json")):
-                continue
-            path = os.path.join(TAX_ARCHIVE_DIR, name)
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    payload = json.load(f)
-                rows = payload.get("trades", []) if isinstance(payload, dict) else []
-                if not isinstance(rows, list):
-                    continue
-                for row in rows:
-                    if isinstance(row, dict) and _accounting_row_key(row) not in existing:
-                        ACCOUNTING_LEDGER.append(row)
-                        existing.add(_accounting_row_key(row))
-            except Exception as exc:
-                log_event(f"CHYBA čítania daňového archívu {name}: {exc}")
-    except Exception as exc:
-        log_event(f"CHYBA obnovy daňového archívu: {exc}")
-
-
 def save_persistent_data():
     try:
         _ensure_parent_dir(STATE_FILE)
@@ -435,7 +231,6 @@ def save_persistent_data():
             "awaiting_fresh_buy_after_exit": AWAITING_FRESH_BUY_AFTER_EXIT,
             "rsi_was_below_buy_level": RSI_WAS_BELOW_BUY_LEVEL,
             "history": CLOSED_TRADES_HISTORY[:100],
-            "accounting_ledger": ACCOUNTING_LEDGER[-10000:],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
             "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:800],
@@ -449,7 +244,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -479,9 +274,6 @@ def load_persistent_data():
             SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
             SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
-            SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", True))
-            SETTINGS["be_activation_pct"] = max(0.05, min(50.0, safe_float(SETTINGS.get("be_activation_pct"), 0.6)))
-            SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.1)))
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -505,17 +297,6 @@ def load_persistent_data():
         saved_history = payload.get("history")
         if isinstance(saved_history, list):
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
-        saved_ledger = payload.get("accounting_ledger")
-        if isinstance(saved_ledger, list):
-            ACCOUNTING_LEDGER[:] = saved_ledger[-10000:]
-        _load_tax_archives_into_ledger()
-        # Backfill monthly archives from any older ledger rows saved before monthly archiving existed.
-        for archived_row in ACCOUNTING_LEDGER:
-            if isinstance(archived_row, dict):
-                try:
-                    _write_monthly_tax_archive(archived_row)
-                except Exception as exc:
-                    log_event(f"CHYBA DOPLNENIA MESAČNÉHO ARCHÍVU: {exc}")
         saved_log_24h = payload.get("log_entries_24h")
         if isinstance(saved_log_24h, list):
             SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:2000]
@@ -764,7 +545,7 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     if not OKX_API_KEY or not OKX_SECRET or not OKX_PASSPHRASE:
         return {"code": "-1", "msg": "Chybaju OKX API kluce", "data": []}
 
-    primary_base = OKX_PRIVATE_BASE_URL
+    primary_base = OKX_DEMO_BASE_URL or "https://eea.okx.com"
     fallback_bases = [b for b in ["https://www.okx.com", "https://eea.okx.com"] if b.rstrip("/") != primary_base.rstrip("/")]
 
     first_res = _okx_single_base_request_sync(primary_base, method, request_path, body)
@@ -787,283 +568,6 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
 
 async def okx_request(method: str, request_path: str, body: str = "") -> dict:
     return await asyncio.to_thread(okx_request_sync, method, request_path, body)
-
-
-def make_client_order_id(side: str) -> str:
-    """OKX clOrdId: jedinečné ID s APEXB/APEXS prefixom, max. 32 znakov."""
-    prefix = "APEXB" if str(side).lower() == "buy" else "APEXS"
-    return prefix + uuid.uuid4().hex[:20].upper()
-
-
-def _okx_fill_time_utc(fill_time_ms: str | int | None) -> str:
-    try:
-        ms = int(str(fill_time_ms))
-        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    except (TypeError, ValueError, OSError):
-        return ""
-
-
-async def fetch_order_execution_details(inst_id: str, ord_id: str, retries: int = 8) -> dict:
-    """Načíta skutočné fill údaje z OKX order detail endpointu podľa ordId."""
-    if not inst_id or not ord_id:
-        return {"code": "-1", "msg": "Chýba instId alebo ordId", "data": []}
-    path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": inst_id, "ordId": ord_id})
-    last_res = {"code": "-1", "msg": "Exekúcia zatiaľ nie je dostupná", "data": []}
-    for attempt in range(max(1, retries)):
-        last_res = await okx_request("GET", path)
-        if last_res.get("code") == "0" and last_res.get("data"):
-            detail = last_res["data"][0]
-            filled = safe_float(detail.get("accFillSz"), 0.0)
-            state = str(detail.get("state", "")).lower()
-            if filled > 0 and (detail.get("fillTime") or state in {"filled", "partially_filled"}):
-                return {"code": "0", "msg": "", "data": [detail]}
-        if attempt + 1 < retries:
-            await asyncio.sleep(0.5)
-    return last_res
-
-
-def normalize_order_execution(detail: dict, side: str, inst_id: str) -> dict:
-    base_ccy, quote_ccy = (inst_id.split("-", 1) + [""])[:2]
-    filled_qty = safe_float(detail.get("accFillSz"), 0.0)
-    avg_px = safe_float(detail.get("avgPx"), 0.0)
-    fee_raw = safe_float(detail.get("fee"), 0.0)
-    fee_ccy = str(detail.get("feeCcy") or "")
-    fee_abs = abs(fee_raw)
-    base_fee = fee_abs if fee_ccy.upper() == base_ccy.upper() else 0.0
-    quote_fee = fee_abs if fee_ccy.upper() == quote_ccy.upper() else (fee_abs * avg_px if base_fee else 0.0)
-    if str(side).lower() == "buy":
-        net_base_qty = max(0.0, filled_qty - base_fee)
-        quote_cost = filled_qty * avg_px + quote_fee
-    else:
-        net_base_qty = filled_qty + base_fee
-        quote_cost = filled_qty * avg_px - quote_fee
-    fill_ms = str(detail.get("fillTime") or "")
-    return {
-        "accFillSz": filled_qty,
-        "avgPx": avg_px,
-        "fee": fee_raw,
-        "feeCcy": fee_ccy,
-        "fillTime": fill_ms,
-        "fill_time_utc": _okx_fill_time_utc(fill_ms),
-        "net_base_qty": net_base_qty,
-        "quote_fee": quote_fee,
-        "gross_quote_value": filled_qty * avg_px,
-        "quote_value": quote_cost,
-        "ordId": str(detail.get("ordId") or ""),
-        "clOrdId": str(detail.get("clOrdId") or ""),
-        "state": str(detail.get("state") or ""),
-    }
-
-
-def _okx_fill_to_accounting_row(fill: dict, source: str = "", reason: str = "", client_order_id_override: str = "") -> dict:
-    symbol = str(fill.get("instId") or "")
-    side = str(fill.get("side") or "").upper()
-    base_ccy, quote_ccy = (symbol.split("-", 1) + [""])[:2]
-    qty = safe_float(fill.get("fillSz"), 0.0)
-    price = safe_float(fill.get("fillPx"), 0.0)
-    fee = safe_float(fill.get("fee"), 0.0)  # OKX: negative=fee charged, positive=rebate.
-    fee_ccy = str(fill.get("feeCcy") or "")
-    gross_quote = qty * price
-    signed_fee_cost_quote = 0.0
-    if fee_ccy.upper() == quote_ccy.upper():
-        signed_fee_cost_quote = -fee
-    elif fee_ccy.upper() == base_ccy.upper():
-        signed_fee_cost_quote = -fee * price
-    if side == "BUY":
-        net_base_qty = qty + fee if fee_ccy.upper() == base_ccy.upper() else qty
-        quote_value = gross_quote + signed_fee_cost_quote
-    else:
-        net_base_qty = qty - fee if fee_ccy.upper() == base_ccy.upper() else qty
-        quote_value = gross_quote - signed_fee_cost_quote
-    fill_ms = str(fill.get("fillTime") or "")
-    return {
-        "side": side,
-        "symbol": symbol,
-        "OKX_Order_ID": str(fill.get("ordId") or ""),
-        "OKX_Trade_ID": str(fill.get("tradeId") or ""),
-        "OKX_Bill_ID": str(fill.get("billId") or ""),
-        "Client_Order_ID": str(fill.get("clOrdId") or client_order_id_override or ""),
-        "UTC_Time": _okx_fill_time_utc(fill_ms),
-        "fillTime": fill_ms,
-        "ts": str(fill.get("ts") or ""),
-        "quantity": qty,
-        "net_base_qty": max(0.0, net_base_qty),
-        "price": price,
-        "gross_quote_value": gross_quote,
-        "fee": fee,
-        "fee_ccy": fee_ccy,
-        "quote_fee": signed_fee_cost_quote,
-        "quote_value": quote_value,
-        "exec_type": str(fill.get("execType") or ""),
-        "fee_rate": str(fill.get("feeRate") or ""),
-        "trade_quote_ccy": str(fill.get("tradeQuoteCcy") or quote_ccy),
-        "sub_type": str(fill.get("subType") or ""),
-        "source": source,
-        "reason": reason,
-        "account_mode": OKX_ACCOUNT_MODE,
-        "accounting_status": "CONFIRMED_OKX_FILL",
-        "fee_valuation_status": "QUOTE_VALUED" if fee_ccy.upper() in {base_ccy.upper(), quote_ccy.upper()} else "RAW_FEE_CURRENCY_PRESERVED",
-    }
-
-
-def _remove_legacy_order_summary_rows(ord_id: str):
-    """Remove an older order-level summary once exact individual fills are available."""
-    if not ord_id:
-        return
-    ACCOUNTING_LEDGER[:] = [
-        row for row in ACCOUNTING_LEDGER
-        if not (str(row.get("OKX_Order_ID", "")) == ord_id and not row.get("OKX_Trade_ID"))
-    ]
-    try:
-        for name in os.listdir(TAX_ARCHIVE_DIR):
-            if not (name.startswith("APEX_OKX_") and name.endswith(".json")):
-                continue
-            json_path = os.path.join(TAX_ARCHIVE_DIR, name)
-            with open(json_path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            if not isinstance(payload, dict) or not isinstance(payload.get("trades"), list):
-                continue
-            before = len(payload["trades"])
-            payload["trades"] = [
-                row for row in payload["trades"]
-                if not (str(row.get("OKX_Order_ID", "")) == ord_id and not row.get("OKX_Trade_ID"))
-            ]
-            if len(payload["trades"]) != before:
-                payload["trade_count"] = len(payload["trades"])
-                _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
-                month = str(payload.get("month_utc") or name[len("APEX_OKX_"):-len(".json")])
-                csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.csv")
-                _atomic_write_text(csv_path, _build_tax_csv_content(payload["trades"]))
-    except Exception as exc:
-        log_event(f"Upozornenie pri nahradení starej súhrnnej evidencie ordId={ord_id}: {exc}")
-
-
-def append_accounting_fills(
-    fills: list[dict], source: str = "", reason: str = "",
-    client_order_id_override: str = "", replace_legacy_summaries: bool = True,
-) -> int:
-    """Store each OKX execution (tradeId) as its own immutable accounting row."""
-    if not fills:
-        return 0
-    if replace_legacy_summaries:
-        ord_ids = {str(x.get("ordId") or "") for x in fills if x.get("ordId")}
-        for ord_id in ord_ids:
-            _remove_legacy_order_summary_rows(ord_id)
-    existing = {_accounting_row_key(x) for x in ACCOUNTING_LEDGER if isinstance(x, dict)}
-    added = 0
-    for fill in sorted(fills, key=lambda x: (str(x.get("fillTime", "")), str(x.get("tradeId", "")))):
-        row = _okx_fill_to_accounting_row(fill, source=source, reason=reason, client_order_id_override=client_order_id_override)
-        if not row["OKX_Trade_ID"] or not row["OKX_Order_ID"] or row["quantity"] <= 0 or row["price"] <= 0:
-            continue
-        key = _accounting_row_key(row)
-        if key in existing:
-            continue
-        ACCOUNTING_LEDGER.append(row)
-        existing.add(key)
-        added += 1
-        try:
-            _write_monthly_tax_archive(row)
-        except Exception as exc:
-            log_event(f"CHYBA ULOŽENIA MESAČNÉHO DAŇOVÉHO ARCHÍVU: {exc}", persist=True)
-    if len(ACCOUNTING_LEDGER) > 10000:
-        del ACCOUNTING_LEDGER[:-10000]
-    return added
-
-
-async def fetch_order_fills_history(inst_id: str, ord_id: str, retries: int = 5) -> list[dict]:
-    """Fetch every individual SPOT fill for one order; return [] if pagination is incomplete."""
-    if not inst_id or not ord_id:
-        return []
-    all_fills: list[dict] = []
-    after = ""
-    for page in range(1000):
-        params = {"instType": "SPOT", "instId": inst_id, "ordId": ord_id, "limit": "100"}
-        if after:
-            params["after"] = after
-        path = "/api/v5/trade/fills-history?" + urllib.parse.urlencode(params)
-        response = {"code": "-1", "msg": "", "data": []}
-        for attempt in range(max(1, retries)):
-            response = await okx_request("GET", path)
-            if response.get("code") == "0":
-                break
-            if attempt + 1 < retries:
-                await asyncio.sleep(0.4)
-        if response.get("code") != "0":
-            log_event(f"OKX fills-history chyba pre {inst_id} ordId={ord_id}: {response.get('msg')}; opakovaná synchronizácia doplní záznamy.", persist=True)
-            return []
-        data = response.get("data") or []
-        all_fills.extend(x for x in data if str(x.get("ordId") or "") == ord_id)
-        if len(data) < 100:
-            break
-        next_after = str(data[-1].get("billId") or "")
-        if not next_after or next_after == after:
-            return []
-        after = next_after
-        await asyncio.sleep(0.22)
-    else:
-        log_event(f"OKX fills-history pre {inst_id} ordId={ord_id} prekročila bezpečný limit stránkovania; záznam sa zatiaľ neuzavrel.", persist=True)
-        return []
-    unique = {}
-    for fill in all_fills:
-        trade_id = str(fill.get("tradeId") or "")
-        if trade_id:
-            unique[trade_id] = fill
-    return list(unique.values())
-
-
-async def sync_recent_apex_fills(days_back: int = 90) -> int:
-    """Reconcile APEX-tagged SPOT fills from OKX, without importing an incomplete page set."""
-    if not (OKX_API_KEY and OKX_SECRET and OKX_PASSPHRASE):
-        return 0
-    begin_ms = str(int((time.time() - max(1, days_back) * 86400) * 1000))
-    after = ""
-    apex_rows: list[dict] = []
-    complete = False
-    for page in range(1000):
-        params = {"instType": "SPOT", "begin": begin_ms, "limit": "100"}
-        if after:
-            params["after"] = after
-        response = await okx_request("GET", "/api/v5/trade/fills-history?" + urllib.parse.urlencode(params))
-        if response.get("code") != "0":
-            log_event(f"OKX účtovná synchronizácia zlyhala: {response.get('msg')}; ďalší cyklus ju zopakuje.", persist=True)
-            return -1
-        rows = response.get("data") or []
-        apex_rows.extend(
-            row for row in rows
-            if str(row.get("clOrdId") or "").startswith(("APEXB", "APEXS"))
-            and str(row.get("instType") or "SPOT").upper() == "SPOT"
-        )
-        if len(rows) < 100:
-            complete = True
-            break
-        next_after = str(rows[-1].get("billId") or "")
-        if not next_after or next_after == after:
-            log_event("OKX účtovná synchronizácia: stránkovanie sa nedokončilo; tento cyklus sa nezapíše.", persist=True)
-            return -1
-        after = next_after
-        await asyncio.sleep(0.22)
-    if not complete:
-        log_event("OKX účtovná synchronizácia prekročila bezpečný limit stránkovania; ďalší cyklus ju zopakuje.", persist=True)
-        return -1
-    added_total = append_accounting_fills(apex_rows, source="OKX_RECONCILIATION", replace_legacy_summaries=True) if apex_rows else 0
-    # Persist also when a legacy order-summary was replaced but all individual tradeIds were already present.
-    if apex_rows:
-        save_persistent_data()
-    if added_total:
-        log_event(f"Účtovná synchronizácia OKX: doplnených {added_total} jednotlivých fill záznamov.", persist=True)
-    return added_total
-
-
-async def accounting_reconciliation_loop():
-    initial_sync_done = False
-    while True:
-        try:
-            result = await sync_recent_apex_fills(days_back=90 if not initial_sync_done else 7)
-            if result >= 0:
-                initial_sync_done = True
-        except Exception as exc:
-            log_event(f"Chyba pravidelnej OKX účtovnej synchronizácie: {exc}", persist=True)
-        await asyncio.sleep(900)
 
 
 def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -> float:
@@ -1598,10 +1102,6 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 exec_sig = f"TTP LOCK @ {stop_p:.4f}"
                 status_color = "green"
                 sig_code = "TTP"
-            elif bool(t_obj.get("be_active", False)):
-                exec_sig = f"BREAK-EVEN @ {stop_p:.4f}"
-                status_color = "orange"
-                sig_code = "BE"
             else:
                 exec_sig = f"V POZICII (SL {stop_p:.4f})" if stop_p > 0 else "V POZICII"
                 status_color = "orange"
@@ -1677,7 +1177,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             safe_budget = min(allocated_capital_base * 0.98, budget_cap)
 
         if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na {OKX_ACCOUNT_MODE} ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
+            log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
 
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
@@ -1696,45 +1196,25 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
-        client_order_id = make_client_order_id("buy")
         order_body = json.dumps({
             "instId": okx_symbol,
             "tdMode": "cash",
             "side": "buy",
             "ordType": "market",
             "sz": formatted_sz,
-            "tgtCcy": "base_ccy",
-            "clOrdId": client_order_id,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0" or not order_res.get("data"):
+        if order_res.get("code") != "0":
             err_msg = order_res.get("msg", "Neznama chyba OKX")
             rejected_at_ts = time.time()
             DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
             log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
             return
 
-        order_ack = order_res["data"][0]
-        ord_id = str(order_ack.get("ordId") or "")
-        if not ord_id:
-            log_event(f"OKX BUY {okx_symbol}: burza nevratila ordId; pozicia nebola lokalne vytvorena.", persist=True)
-            return
-
-        details_res = await fetch_order_execution_details(okx_symbol, ord_id)
-        if details_res.get("code") != "0" or not details_res.get("data"):
-            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: nepodarilo sa nacitat skutocnu exekuciu ({details_res.get('msg')}). Pozicia nebola lokalne vytvorena.", persist=True)
-            return
-
-        execution = normalize_order_execution(details_res["data"][0], "buy", okx_symbol)
-        coin_amount = safe_float(execution.get("net_base_qty"), 0.0)
-        current_price = safe_float(execution.get("avgPx"), 0.0)
-        actual_spent_usdc = safe_float(execution.get("quote_value"), 0.0)
-        if coin_amount < min_sz or current_price <= 0 or actual_spent_usdc <= 0:
-            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: exekvovane mnozstvo/cena je neplatna; pozicia nebola vytvorena.", persist=True)
-            return
-
-        entry_fee_usdc = safe_float(execution.get("quote_fee"), 0.0)
-        init_net_usdc = -entry_fee_usdc
+        coin_amount = float(formatted_sz)
+        actual_spent_usdc = coin_amount * current_price
+        entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
+        init_net_usdc = -total_fee_est
         init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
 
         use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
@@ -1775,25 +1255,17 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "current_price": current_price,
             "highest_price": current_price,
             "ttp_active": False,
-            "be_active": False,
             "candle_sl_active": candle_sl_active,
             "candle_sl_lookback": candle_sl_lookback,
             "active_stop_price": initial_stop,
             "amount": coin_amount,
-            "net_base_qty": coin_amount,
             "lot_sz": lot_sz,
             "min_sz": min_sz,
-            "bought_at": execution.get("fill_time_utc") or get_sk_time_str(),
-            "fill_time_utc": execution.get("fill_time_utc", ""),
+            "bought_at": get_sk_time_str(),
             "market_pair": okx_symbol,
             "invested_usdc": actual_spent_usdc,
-            "entry_fee_usdc": entry_fee_usdc,
-            "entry_fee": execution.get("fee", 0.0),
-            "entry_fee_ccy": execution.get("feeCcy", ""),
-            "entry_ord_id": ord_id,
-            "entry_cl_ord_id": client_order_id,
-            "entry_fill_sz": execution.get("accFillSz", 0.0),
-            "est_total_fee_usdc": entry_fee_usdc,
+            "entry_fee_usdc": entry_fee_est,
+            "est_total_fee_usdc": total_fee_est,
             "gross_pnl_pct": 0.0,
             "gross_pnl_usdc": 0.0,
             "live_pnl_pct": round(init_net_pct, 3),
@@ -1804,11 +1276,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "buy_zone": buy_zone,
             "signal_candle_ts": signal_candle_ts,
         }
-        buy_fills = await fetch_order_fills_history(okx_symbol, ord_id)
-        if buy_fills:
-            append_accounting_fills(buy_fills, source=source, reason=buy_zone, client_order_id_override=client_order_id)
-        else:
-            log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
         save_persistent_data()
 
         sl_info = ""
@@ -1818,20 +1285,16 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             sl_info = f" | SL: {initial_stop:.4f}"
 
         log_event(
-            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.8f} {ACTIVE_BALANCE_CCY} | "
-            f"Fill: {execution['accFillSz']:.8f} | Net base: {coin_amount:.8f} | Fee: {execution['fee']} {execution['feeCcy']} | "
-            f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}{sl_info}",
+            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
+            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_info}",
             persist=True,
         )
         send_telegram_msg(
             "\n".join([
-                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}] ({OKX_ACCOUNT_MODE})</b>",
+                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
                 f"<b>Par:</b> {okx_symbol}",
-                f"<b>Vstup:</b> {current_price:.8f}",
-                f"<b>Net množstvo:</b> {coin_amount:.8f}",
-                f"<b>Poplatok:</b> {execution['fee']} {execution['feeCcy']}",
-                f"<b>ordId:</b> {ord_id}",
-                f"<b>UTC:</b> {execution.get('fill_time_utc')}",
+                f"<b>Vstup:</b> {current_price:.4f}",
+                f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
             ])
         )
 
@@ -1872,7 +1335,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
 
             lot_sz = trade.get("lot_sz", 0.01)
             min_sz = trade.get("min_sz", 0.01)
-            sell_amount = safe_float(trade.get("net_base_qty", trade["amount"]), 0.0)
+            sell_amount = safe_float(trade["amount"], 0.0)
 
             real_avail = await fetch_coin_available_balance(coin)
             if real_avail is not None:
@@ -1886,20 +1349,17 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
 
             fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
             if not fmt_sz:
-                log_event(f"Predaj {symbol}: net množstvo {sell_amount} je pod minimom burzy.", persist=True)
-                return
+                fmt_sz = f"{sell_amount:.4f}"
 
-            client_order_id = make_client_order_id("sell")
             order_body = json.dumps({
                 "instId": symbol,
                 "tdMode": "cash",
                 "side": "sell",
                 "ordType": "market",
                 "sz": fmt_sz,
-                "clOrdId": client_order_id,
             })
             sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0" or not sell_res.get("data"):
+            if sell_res.get("code") != "0":
                 fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
                 trade["sell_fail_count"] = fail_cnt
                 trade["sell_retry_after"] = now_ts + 30.0
@@ -1912,56 +1372,16 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                     log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
                 return
 
-            ord_id = str(sell_res["data"][0].get("ordId") or "")
-            if not ord_id:
-                log_event(f"OKX SELL {symbol}: burza nevratila ordId; pozicia zostava otvorena.", persist=True)
-                return
-            details_res = await fetch_order_execution_details(symbol, ord_id)
-            if details_res.get("code") != "0" or not details_res.get("data"):
-                log_event(f"OKX SELL {symbol} ordId={ord_id}: nepodarilo sa nacitat skutocnu exekuciu ({details_res.get('msg')}); pozicia zostava otvorena.", persist=True)
-                return
-
-            execution = normalize_order_execution(details_res["data"][0], "sell", symbol)
-            filled_qty = safe_float(execution.get("accFillSz"), 0.0)
-            exit_price = safe_float(execution.get("avgPx"), 0.0)
-            if filled_qty <= 0 or exit_price <= 0:
-                log_event(f"OKX SELL {symbol} ordId={ord_id}: exekvovane mnozstvo/cena je neplatna; pozicia zostava otvorena.", persist=True)
-                return
-
-            sell_fills = await fetch_order_fills_history(symbol, ord_id)
-            if sell_fills:
-                append_accounting_fills(sell_fills, source=trade.get("source", ""), reason=reason, client_order_id_override=client_order_id)
-            else:
-                log_event(f"Účtovné fill detaily SELL {symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
+            sell_ok = True
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
-
-            # Ak burza vrátila čiastočný fill, ponechaj zvyšok pozície otvorený.
-            base_fee = abs(safe_float(execution.get("fee"), 0.0)) if str(execution.get("feeCcy", "")).upper() == coin.upper() else 0.0
-            remaining_qty = max(0.0, safe_float(trade.get("amount"), 0.0) - filled_qty - base_fee)
-            if remaining_qty >= min_sz:
-                previous_qty = max(safe_float(trade.get("amount"), 0.0), 1e-12)
-                remaining_ratio = min(1.0, remaining_qty / previous_qty)
-                trade["amount"] = remaining_qty
-                trade["net_base_qty"] = remaining_qty
-                trade["invested_usdc"] = safe_float(trade.get("invested_usdc"), 0.0) * remaining_ratio
-                trade["entry_fee_usdc"] = safe_float(trade.get("entry_fee_usdc"), 0.0) * remaining_ratio
-                trade["sell_retry_after"] = time.time() + 2.0
-                save_persistent_data()
-                log_event(f"Čiastočný SELL {symbol}: vyplnené {filled_qty:.8f}, zostáva {remaining_qty:.8f} | ordId={ord_id}", persist=True)
-                return
-
-            sell_ok = True
-            invested = safe_float(trade.get("invested_usdc"), safe_float(trade.get("amount"), 0.0) * safe_float(trade.get("entry_price"), 0.0))
-            entry_fee_quote = safe_float(trade.get("entry_fee_usdc"), 0.0)
-            sell_gross_quote = filled_qty * exit_price
-            sell_fee_quote = safe_float(execution.get("quote_fee"), 0.0)
-            sell_net_quote = max(0.0, sell_gross_quote - sell_fee_quote)
-            gross_pnl_usdc = sell_gross_quote - max(0.0, invested - entry_fee_quote)
-            pnl_usdc = sell_net_quote - invested
-            total_fee_usdc = entry_fee_quote + sell_fee_quote
+            gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
+            invested = safe_float(trade.get("invested_usdc"), trade["amount"] * trade["entry_price"])
+            gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
+            exit_val_usdc = max(0.0, invested + gross_pnl_usdc)
+            _, _, total_fee_usdc = calc_simulated_fee_metrics(invested, exit_val_usdc)
+            pnl_usdc = gross_pnl_usdc - total_fee_usdc
             pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
-            gross_pnl_pct = (gross_pnl_usdc / invested * 100.0) if invested > 0 else 0.0
             result_square = "🟩" if pnl_usdc >= 0 else "🟥"
 
             record_closed_trade(
@@ -1977,20 +1397,12 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             LAST_TRADE_TIME[coin] = time.time()
             AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
             RSI_WAS_BELOW_BUY_LEVEL[coin] = False
-            log_event(
-                f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.4f} USDC) | "
-                f"SELL fill: {filled_qty:.8f} @ {exit_price:.8f} | Fee: {execution['fee']} {execution['feeCcy']} | "
-                f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}",
-                persist=False,
-            )
+            log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
             send_telegram_msg(
                 "\n".join([
                     f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>",
                     f"<b>Par:</b> {symbol}",
-                    f"<b>Čistý PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.4f} USDC)",
-                    f"<b>SELL fee:</b> {execution['fee']} {execution['feeCcy']}",
-                    f"<b>ordId:</b> {ord_id}",
-                    f"<b>UTC:</b> {execution.get('fill_time_utc')}",
+                    f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)",
                 ])
             )
         except Exception as e:
@@ -2029,9 +1441,6 @@ async def positions_exit_monitor_loop():
             ttp_enabled = bool(SETTINGS.get("ttp_enabled", True))
             ttp_lock_pct = max(0.05, safe_float(SETTINGS.get("ttp_lock_pct"), 1.0))
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
-            be_enabled = bool(SETTINGS.get("be_enabled", True))
-            be_activation_pct = max(0.05, safe_float(SETTINGS.get("be_activation_pct"), 0.6))
-            be_reserve_pct = max(0.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.1))
             rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
 
             for coin in list(ACTIVE_TRADES.keys()):
@@ -2057,14 +1466,13 @@ async def positions_exit_monitor_loop():
 
                 gross_pnl_pct = ((current_price - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
                 invested = safe_float(trade.get("invested_usdc"), trade["amount"] * entry_p)
-                curr_val_usdc = max(0.0, safe_float(trade.get("net_base_qty", trade.get("amount")), 0.0) * current_price)
-                estimated_entry_fee_u, estimated_exit_fee_u, _ = calc_simulated_fee_metrics(invested, curr_val_usdc)
-                actual_entry_fee_u = safe_float(trade.get("entry_fee_usdc"), estimated_entry_fee_u)
-                gross_pnl_usdc = curr_val_usdc - max(0.0, invested - actual_entry_fee_u)
-                total_fee_u = actual_entry_fee_u + estimated_exit_fee_u
+                gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
+                curr_val_usdc = max(0.0, invested + gross_pnl_usdc)
+                entry_fee_u, _, total_fee_u = calc_simulated_fee_metrics(invested, curr_val_usdc)
                 pnl_usdc = gross_pnl_usdc - total_fee_u
                 pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
 
+                trade["entry_fee_usdc"] = entry_fee_u
                 trade["est_total_fee_usdc"] = total_fee_u
                 trade["gross_pnl_pct"] = gross_pnl_pct
                 trade["gross_pnl_usdc"] = gross_pnl_usdc
@@ -2072,21 +1480,7 @@ async def positions_exit_monitor_loop():
                 trade["live_pnl_usdc"] = pnl_usdc
 
                 ttp_active = bool(trade.get("ttp_active", False))
-                be_active = bool(trade.get("be_active", False))
                 state_changed = highest_p > prev_highest
-
-                if be_enabled and not be_active and entry_p > 0 and ((highest_p - entry_p) / entry_p * 100.0) >= be_activation_pct:
-                    be_active = True
-                    trade["be_active"] = True
-                    state_changed = True
-                    log_event(
-                        f"BREAK-EVEN AKTIVOVANY [{symbol}]: zisk dosiahol +{be_activation_pct:.2f}% -> stop {entry_p * (1.0 + be_reserve_pct / 100.0):.8f} (+{be_reserve_pct:.2f}%).",
-                        persist=False,
-                    )
-                elif not be_enabled and be_active:
-                    be_active = False
-                    trade["be_active"] = False
-                    state_changed = True
 
                 if ttp_enabled:
                     lock_trigger_price = entry_p * (1.0 + ttp_lock_pct / 100.0)
@@ -2110,8 +1504,6 @@ async def positions_exit_monitor_loop():
                     floor_price = entry_p * (1.0 + ttp_lock_pct / 100.0)
                     trail_price = highest_p * (1.0 - ttp_trail_pct / 100.0)
                     active_stop_price = max(floor_price, trail_price)
-                elif be_enabled and be_active:
-                    active_stop_price = entry_p * (1.0 + be_reserve_pct / 100.0)
                 elif candle_sl_enabled:
                     saved_stop = safe_float(trade.get("active_stop_price"), 0.0)
                     if bool(trade.get("candle_sl_active", False)) and 0 < saved_stop < entry_p:
@@ -2135,9 +1527,7 @@ async def positions_exit_monitor_loop():
                     continue
 
                 if not (ttp_enabled and ttp_active) and active_stop_price > 0 and current_price <= active_stop_price:
-                    if be_enabled and be_active:
-                        rsn = "Break-Even Exit"
-                    elif is_candle_sl:
+                    if is_candle_sl:
                         lb_used = int(safe_float(trade.get("candle_sl_lookback"), candle_sl_lookback))
                         rsn = f"Knot SL ({lb_used}sv {mode_lbl} @ {active_stop_price:.4f})"
                     elif sl_enabled:
@@ -2157,7 +1547,7 @@ async def positions_exit_monitor_loop():
                         await close_trade_position(coin, sell_rsn, sell_candle_ts=sig.get("signal_candle_ts", ""))
                         continue
 
-                ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | BE: {active_stop_price:.4f}" if (be_enabled and be_active) else (f" | SL: {active_stop_price:.4f}" if active_stop_price > 0 else ""))
+                ttp_tag = f" | TTP LOCK: {active_stop_price:.4f}" if (ttp_enabled and ttp_active) else (f" | SL: {active_stop_price:.4f}" if active_stop_price > 0 else "")
                 CURRENT_STAGE = f"STAV: Pozicii: {len(ACTIVE_TRADES)} | {symbol} ({pnl_pct:+.2f}%{ttp_tag})"
                 await asyncio.sleep(0.2)
         except Exception as e:
@@ -2168,7 +1558,7 @@ async def positions_exit_monitor_loop():
 async def autonomous_scanner_loop():
     await asyncio.sleep(3)
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
-    log_event(f"Autonomny RSI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov ({mode_lbl} sviecky · Live OKX -> {OKX_ACCOUNT_MODE} ucet).")
+    log_event(f"Autonomny RSI skener spusteny pre {len(TOP_LIQUID_SYMBOLS)} symbolov ({mode_lbl} sviecky · Live OKX -> Demo ucet).")
     while True:
         try:
             _prune_old_logs()
@@ -2225,20 +1615,18 @@ async def lifespan(app: FastAPI):
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
     await update_top_liquid_symbols()
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
-    log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live market data / {OKX_ACCOUNT_MODE} ucet) spusteny | Stav: {STATE_FILE}", persist=True)
+    log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live data / Demo ucet) spusteny | Stav: {STATE_FILE}", persist=True)
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
-    # Reconcile APEX-tagged OKX fills in the background; do not delay strategy startup.
-    accounting_sync_task = asyncio.create_task(accounting_reconciliation_loop())
     send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!")
     try:
         yield
     finally:
         save_persistent_data()
-        for task in (monitor_task, scanner_task, updater_task, accounting_sync_task):
+        for task in (monitor_task, scanner_task, updater_task):
             task.cancel()
-        await asyncio.gather(monitor_task, scanner_task, updater_task, accounting_sync_task, return_exceptions=True)
+        await asyncio.gather(monitor_task, scanner_task, updater_task, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -2366,9 +1754,6 @@ async def update_engine_settings(request: Request):
         SETTINGS["ttp_enabled"] = bool(p.get("ttp_enabled", SETTINGS["ttp_enabled"]))
         SETTINGS["ttp_lock_pct"] = max(0.05, min(50.0, float(p.get("ttp_lock_pct", SETTINGS["ttp_lock_pct"]))))
         SETTINGS["ttp_trail_pct"] = max(0.05, min(25.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
-        SETTINGS["be_enabled"] = bool(p.get("be_enabled", SETTINGS.get("be_enabled", True)))
-        SETTINGS["be_activation_pct"] = max(0.05, min(50.0, float(p.get("be_activation_pct", SETTINGS.get("be_activation_pct", 0.6)))))
-        SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, float(p.get("be_reserve_pct", SETTINGS.get("be_reserve_pct", 0.1)))))
 
         if prev_mode != SETTINGS["candle_type"]:
             MARKET_SCANNER_CACHE.clear()
@@ -2419,52 +1804,6 @@ async def api_reset_page():
         "balance": round(balance, 2),
         "balance_ccy": ACTIVE_BALANCE_CCY,
     })
-
-
-@app.get("/api/export-tax-csv")
-async def export_tax_csv():
-    """Export all BUY/SELL fill rows with Blockpit columns and OKX audit fields."""
-    csv_content = _build_tax_csv_content(ACCOUNTING_LEDGER)
-    filename = f"apex_blockpit_accounting_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}Z.csv"
-    return PlainTextResponse(
-        content=csv_content,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-@app.get("/api/tax-archives")
-async def list_tax_archives():
-    """List available monthly CSV archives stored on the persistent data volume."""
-    archives = []
-    try:
-        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
-        for name in sorted(os.listdir(TAX_ARCHIVE_DIR), reverse=True):
-            if name.startswith("APEX_OKX_") and name.endswith(".csv"):
-                month = name[len("APEX_OKX_"):-len(".csv")]
-                path = os.path.join(TAX_ARCHIVE_DIR, name)
-                archives.append({"month": month, "filename": name, "size_bytes": os.path.getsize(path)})
-    except Exception as exc:
-        return JSONResponse({"status": "error", "message": str(exc), "archives": []}, status_code=500)
-    return JSONResponse({"status": "success", "archive_dir": TAX_ARCHIVE_DIR, "archives": archives})
-
-
-@app.get("/api/tax-archives/{month}")
-async def download_monthly_tax_archive(month: str):
-    """Download a previously persisted monthly CSV archive."""
-    if len(month) != 7 or month[4] != "-" or not (month[:4] + month[5:]).isdigit():
-        return JSONResponse({"status": "error", "message": "Neplatný formát mesiaca YYYY-MM."}, status_code=400)
-    filename = f"APEX_OKX_{month}.csv"
-    path = os.path.join(TAX_ARCHIVE_DIR, filename)
-    if not os.path.isfile(path):
-        return JSONResponse({"status": "error", "message": "Mesačný archív neexistuje."}, status_code=404)
-    with open(path, "r", encoding="utf-8") as f:
-        content = f.read()
-    return PlainTextResponse(
-        content=content,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
 
 
 @app.get("/api/download-logs-24h")
@@ -3139,7 +2478,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <span class="brand-badge" id="header-candle-badge">{% if SETTINGS.candle_type == 'heikin_ashi' %}HEIKIN-ASHI{% else %}NORMÁLNE{% endif %}</span>
                 </div>
                 <div class="brand-sub">
-                    <span>ÚČET: <b id="header-account-mode">{{ "DEMO" if OKX_ACCOUNT_MODE == "DEMO" else "LIVE" }}</b></span>
                     <span>ZOSTATOK: <b id="header-balance">-- USDC</b></span>
                     <span>DATA: <b>OKX LIVE</b></span>
                     <span>TF: <b id="header-tf">{{ CURRENT_TIMEFRAME }}</b></span>
@@ -3151,8 +2489,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="actions">
                 <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
-                <button class="btn btn-orange" type="button" onclick="openTaxArchivePicker()">CSV ÚČTOVNÍCTVO</button>
-                <a class="btn" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
+                <a class="btn btn-orange" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
                     <input type="text" id="custom-coin" placeholder="SOL">
@@ -3163,16 +2500,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
             </div>
         </header>
-
-        <section class="section" id="tax-archive-section" style="margin-top:14px;">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>MESAČNÉ DAŇOVÉ ARCHÍVY</div>
-                <button class="btn btn-sm" onclick="loadTaxArchives()">OBNOVIŤ ZOZNAM</button>
-            </div>
-            <div class="panel" id="tax-archive-list" style="padding:12px;">
-                Načítavam uložené mesačné výpisy...
-            </div>
-        </section>
 
         <div class="ribbon">
             <div class="ribbon-group">
@@ -3307,7 +2634,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </div>
 
                 <div class="settings-row">
-                    <div class="settings-cat">02 / SL, BREAK-EVEN &amp; TTP</div>
+                    <div class="settings-cat">02 / SL, 1% LOCK &amp; TTP</div>
                     <div class="fields">
                         <label class="field">
                             <input type="checkbox" id="s-sl-enabled" {% if SETTINGS.sl_enabled %}checked{% endif %}>
@@ -3340,18 +2667,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <label class="field">
                             TTP odstup (%):
                             <input type="number" id="s-ttp-trail" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.ttp_trail_pct }}">
-                        </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-be-enabled" {% if SETTINGS.be_enabled %}checked{% endif %}>
-                            <b>Break-Even Aktívny</b>
-                        </label>
-                        <label class="field">
-                            BE aktivácia (%):
-                            <input type="number" id="s-be-activation" class="input-num" step="0.05" min="0.05" value="{{ SETTINGS.be_activation_pct }}">
-                        </label>
-                        <label class="field">
-                            BE rezerva (%):
-                            <input type="number" id="s-be-reserve" class="input-num" step="0.01" min="0" value="{{ SETTINGS.be_reserve_pct }}">
                         </label>
                     </div>
                 </div>
@@ -3648,9 +2963,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 ttp_enabled: document.getElementById("s-ttp-enabled").checked,
                 ttp_lock_pct: parseFloat(document.getElementById("s-ttp-lock").value),
                 ttp_trail_pct: parseFloat(document.getElementById("s-ttp-trail").value),
-                be_enabled: document.getElementById("s-be-enabled").checked,
-                be_activation_pct: parseFloat(document.getElementById("s-be-activation").value),
-                be_reserve_pct: parseFloat(document.getElementById("s-be-reserve").value),
             };
             const r = await fetch("/api/update-engine-settings", {
                 method: "POST",
@@ -3714,7 +3026,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 }
                 syncControlHighlights();
 
-                document.getElementById("header-account-mode").textContent = d.account_mode || "DEMO";
                 document.getElementById("header-balance").textContent = Number(d.balance || 0).toFixed(2) + " " + (d.balance_ccy || "USDC");
                 document.getElementById("current-stage").textContent = d.current_stage || "";
                 document.getElementById("last-update-tag").textContent = "Aktualizacia: " + (d.server_time || "--:--:--");
@@ -3744,7 +3055,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         const cls = u >= 0 ? "text-green" : "text-red";
                         const stopVal = Number(t.active_stop_price || 0);
                         const stopTxt = stopVal > 0
-                            ? (t.ttp_active ? '<span class="tag tag-green">TTP · ' + stopVal.toFixed(4) + '</span>' : (t.be_active ? '<span class="tag tag-orange">BE · ' + stopVal.toFixed(4) + '</span>' : '<span class="tag tag-red">SL · ' + stopVal.toFixed(4) + '</span>'))
+                            ? (t.ttp_active ? '<span class="tag tag-green">TTP · ' + stopVal.toFixed(4) + '</span>' : '<span class="tag tag-red">SL · ' + stopVal.toFixed(4) + '</span>')
                             : '<span class="tag tag-muted">OFF</span>';
                         return '<tr><td><b>' + escapeHtml(t.market_pair) + '</b></td><td>' + escapeHtml(t.bought_at || "--") + '</td><td>' + Number(t.entry_price).toFixed(4) + '</td><td>' + Number(t.current_price).toFixed(4) + '</td><td>' + Number(t.highest_price || t.current_price).toFixed(4) + '</td><td>' + stopTxt + '</td><td>' + Number(t.invested_usdc || 0).toFixed(2) + ' $</td><td class="' + cls + '">' + (u >= 0 ? "+" : "") + p.toFixed(2) + '% (' + (u >= 0 ? "+" : "") + u.toFixed(2) + ' $)</td><td><button class="btn btn-sm btn-red" onclick="sellSingleCoin(\'' + escapeHtml(c) + '\')">SELL</button></td></tr>';
                     }).join("");
@@ -3782,37 +3093,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             }
         }
 
-        function openTaxArchivePicker() {
-            const section = document.getElementById("tax-archive-section");
-            if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
-            loadTaxArchives();
-        }
-
-        async function loadTaxArchives() {
-            const box = document.getElementById("tax-archive-list");
-            if (!box) return;
-            try {
-                const response = await fetch("/api/tax-archives", { cache: "no-store" });
-                const data = await response.json();
-                if (!response.ok || data.status !== "success") throw new Error(data.message || "Archív sa nepodarilo načítať.");
-                if (!data.archives || !data.archives.length) {
-                    box.innerHTML = '<span class="text-muted">Zatiaľ nie sú uložené žiadne mesačné výpisy. Prvý sa vytvorí po potvrdenom BUY alebo SELL vykonaní na OKX.</span>';
-                    return;
-                }
-                box.innerHTML = data.archives.map((a) =>
-                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);">' +
-                    '<div><b>' + escapeHtml(a.month) + '</b><div class="text-muted" style="font-size:12px;">' + (Number(a.size_bytes || 0) / 1024).toFixed(1) + ' KB · CSV + JSON archív na serveri</div></div>' +
-                    '<a class="btn btn-orange btn-sm" href="/api/tax-archives/' + encodeURIComponent(a.month) + '" download>STIAHNUŤ CSV</a>' +
-                    '</div>'
-                ).join("");
-            } catch (err) {
-                box.textContent = "Chyba načítania mesačných archívov: " + err.message;
-            }
-        }
-
         applySavedTheme();
         syncControlHighlights();
-        loadTaxArchives();
         refreshStatus();
         setInterval(refreshStatus, 4000);
     </script>
@@ -3829,7 +3111,6 @@ async def dashboard():
         CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
         CURRENT_STAGE=CURRENT_STAGE,
         SETTINGS=SETTINGS,
-        OKX_ACCOUNT_MODE=OKX_ACCOUNT_MODE,
     )
     return HTMLResponse(
         content=rendered,
@@ -3843,7 +3124,6 @@ async def get_status():
     balance = await fetch_account_capital("USDC")
     return JSONResponse({
         "is_bot_active": IS_BOT_ACTIVE,
-        "account_mode": OKX_ACCOUNT_MODE,
         "tf": CURRENT_TIMEFRAME,
         "current_stage": CURRENT_STAGE,
         "balance": round(balance, 2),
