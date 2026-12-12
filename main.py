@@ -137,6 +137,7 @@ AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
 RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
 CLOSED_TRADES_HISTORY: list[dict] = []
 ACCOUNTING_LEDGER: list[dict] = []
+ACCOUNTING_MOVEMENTS: list[dict] = []  # deposits, withdrawals and internal transfers; not spot trades
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
 SYSTEM_LOG_24H_ENTRIES: list[dict] = []
@@ -423,6 +424,208 @@ def _load_tax_archives_into_ledger():
         log_event(f"CHYBA obnovy daňového archívu: {exc}")
 
 
+
+def _movement_row_key(row: dict) -> tuple[str, str]:
+    return (str(row.get("movement_type", "")), str(row.get("movement_id", "")))
+
+
+def _movement_time_utc(ts_value: str | int | None) -> str:
+    try:
+        raw = int(str(ts_value))
+        # OKX asset history timestamps are milliseconds.
+        return datetime.fromtimestamp(raw / 1000.0, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _write_monthly_movement_archive(row: dict):
+    """Keep non-trade balance movements separate from Blockpit trade-fill CSV."""
+    month = _tax_month_for_row({"UTC_Time": row.get("UTC_Time", "")})
+    os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+    json_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_MOVEMENTS_{month}.json")
+    csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_MOVEMENTS_{month}.csv")
+    rows = []
+    if os.path.isfile(json_path):
+        with open(json_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if isinstance(payload, dict) and isinstance(payload.get("movements"), list):
+            rows = payload["movements"]
+    known = {_movement_row_key(x) for x in rows if isinstance(x, dict)}
+    if _movement_row_key(row) not in known:
+        rows.append(row)
+    rows.sort(key=lambda x: str(x.get("UTC_Time", "")))
+    payload = {
+        "archive": "APEX OKX non-trade account movements",
+        "month_utc": month,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "movement_count": len(rows),
+        "movements": rows,
+    }
+    _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    out = io.StringIO(newline="")
+    fields = ["Date (UTC)", "Movement_Type", "Asset", "Amount", "Fee", "Fee_Asset", "Status", "Movement_ID", "Transaction_ID", "OKX_Type", "Account_Mode", "Source", "UTC_Time"]
+    writer = csv.DictWriter(out, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for item in rows:
+        try:
+            dt = datetime.fromisoformat(str(item.get("UTC_Time", "")).replace("Z", "+00:00")).astimezone(timezone.utc)
+            display_dt = dt.strftime("%d.%m.%Y %H:%M:%S")
+        except Exception:
+            display_dt = ""
+        writer.writerow({
+            "Date (UTC)": display_dt,
+            "Movement_Type": item.get("movement_type", ""),
+            "Asset": item.get("asset", ""),
+            "Amount": item.get("amount", ""),
+            "Fee": item.get("fee", ""),
+            "Fee_Asset": item.get("fee_asset", ""),
+            "Status": item.get("status", ""),
+            "Movement_ID": item.get("movement_id", ""),
+            "Transaction_ID": item.get("transaction_id", ""),
+            "OKX_Type": item.get("okx_type", ""),
+            "Account_Mode": item.get("account_mode", OKX_ACCOUNT_MODE),
+            "Source": item.get("source", "OKX_API"),
+            "UTC_Time": item.get("UTC_Time", ""),
+        })
+    _atomic_write_text(csv_path, "\ufeff" + out.getvalue())
+
+
+def append_accounting_movements(rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    existing = {_movement_row_key(x) for x in ACCOUNTING_MOVEMENTS if isinstance(x, dict)}
+    added = 0
+    for row in rows:
+        key = _movement_row_key(row)
+        if not key[1] or key in existing:
+            continue
+        ACCOUNTING_MOVEMENTS.append(row)
+        existing.add(key)
+        added += 1
+        try:
+            _write_monthly_movement_archive(row)
+        except Exception as exc:
+            log_event(f"CHYBA uloženia archívu pohybov OKX: {exc}", persist=True)
+    if len(ACCOUNTING_MOVEMENTS) > 20000:
+        del ACCOUNTING_MOVEMENTS[:-20000]
+    return added
+
+
+async def _fetch_asset_history(path: str, kind: str, days_back: int = 90) -> list[dict] | None:
+    """Fetch deposit/withdrawal history. None means incomplete/error; [] means complete empty."""
+    start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
+    after = ""
+    collected: list[dict] = []
+    for _ in range(100):
+        query_params = {"limit": "100"}
+        if after:
+            query_params["after"] = after
+        query = urllib.parse.urlencode(query_params)
+        response = await okx_request("GET", f"{path}?{query}")
+        if response.get("code") != "0":
+            log_event(f"OKX {kind}: načítanie histórie zlyhalo ({response.get('msg')}).", persist=True)
+            return None
+        data = response.get("data") or []
+        collected.extend(data)
+        if len(data) < 100:
+            break
+        oldest_ts = safe_float(data[-1].get("ts"), 0.0)
+        if oldest_ts and oldest_ts < start_ms:
+            break
+        next_after = str(data[-1].get("ts") or "")
+        if not next_after or next_after == after:
+            log_event(f"OKX {kind}: stránkovanie histórie sa nedokončilo; tento cyklus sa nezapíše.", persist=True)
+            return None
+        after = next_after
+        await asyncio.sleep(0.22)
+    else:
+        log_event(f"OKX {kind}: prekročený limit stránkovania; tento cyklus sa nezapíše.", persist=True)
+        return None
+    # API returns newest first. Keep only the requested window and unique IDs.
+    unique = {}
+    for item in collected:
+        ts = safe_float(item.get("ts"), 0.0)
+        if ts and ts < start_ms:
+            continue
+        ident = str(item.get("depId") or item.get("wdId") or item.get("id") or item.get("txId") or "")
+        if ident:
+            unique[ident] = item
+    return list(unique.values())
+
+
+async def sync_recent_account_movements(days_back: int = 90) -> int:
+    """Capture external deposits/withdrawals and internal transfers, separate from trades."""
+    if not (OKX_API_KEY and OKX_SECRET and OKX_PASSPHRASE):
+        return 0
+    deposits, withdrawals = await asyncio.gather(
+        _fetch_asset_history("/api/v5/asset/deposit-history", "vklady", days_back),
+        _fetch_asset_history("/api/v5/asset/withdrawal-history", "výbery", days_back),
+    )
+    if deposits is None or withdrawals is None:
+        return -1
+    rows: list[dict] = []
+    for item in deposits:
+        state = str(item.get("state", ""))
+        if state not in {"1", "2"}:
+            continue
+        typ = str(item.get("type", ""))
+        rows.append({
+            "movement_type": "INTERNAL_TRANSFER_IN" if typ == "3" else "DEPOSIT",
+            "movement_id": str(item.get("depId") or item.get("txId") or ""),
+            "asset": str(item.get("ccy") or ""),
+            "amount": safe_float(item.get("amt"), 0.0),
+            "fee": 0.0,
+            "fee_asset": str(item.get("ccy") or ""),
+            "status": state,
+            "transaction_id": str(item.get("txId") or ""),
+            "okx_type": typ,
+            "related_id": str(item.get("fromWdId") or ""),
+            "UTC_Time": _movement_time_utc(item.get("ts")),
+            "account_mode": OKX_ACCOUNT_MODE,
+            "source": "OKX_MANUAL_OR_EXTERNAL",
+        })
+    for item in withdrawals:
+        state = str(item.get("state", ""))
+        # Only completed withdrawals are movements; pending/rejected requests are not cash flows.
+        if state != "2":
+            continue
+        typ = str(item.get("type", ""))
+        rows.append({
+            "movement_type": "INTERNAL_TRANSFER_OUT" if typ == "3" else "WITHDRAWAL",
+            "movement_id": str(item.get("wdId") or item.get("txId") or ""),
+            "asset": str(item.get("ccy") or ""),
+            "amount": safe_float(item.get("amt"), 0.0),
+            "fee": safe_float(item.get("fee"), 0.0),
+            "fee_asset": str(item.get("feeCcy") or item.get("ccy") or ""),
+            "status": state,
+            "transaction_id": str(item.get("txId") or ""),
+            "okx_type": typ,
+            "related_id": str(item.get("clientId") or ""),
+            "UTC_Time": _movement_time_utc(item.get("ts")),
+            "account_mode": OKX_ACCOUNT_MODE,
+            "source": "OKX_MANUAL_OR_EXTERNAL",
+        })
+    return append_accounting_movements(rows)
+
+
+def _load_movement_archives():
+    try:
+        existing = {_movement_row_key(x) for x in ACCOUNTING_MOVEMENTS if isinstance(x, dict)}
+        if not os.path.isdir(TAX_ARCHIVE_DIR):
+            return
+        for name in sorted(os.listdir(TAX_ARCHIVE_DIR)):
+            if not (name.startswith("APEX_MOVEMENTS_") and name.endswith(".json")):
+                continue
+            with open(os.path.join(TAX_ARCHIVE_DIR, name), "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            for row in payload.get("movements", []) if isinstance(payload, dict) else []:
+                if isinstance(row, dict) and _movement_row_key(row) not in existing:
+                    ACCOUNTING_MOVEMENTS.append(row)
+                    existing.add(_movement_row_key(row))
+    except Exception as exc:
+        log_event(f"CHYBA obnovy archívu pohybov OKX: {exc}")
+
+
 def save_persistent_data():
     try:
         _ensure_parent_dir(STATE_FILE)
@@ -436,6 +639,7 @@ def save_persistent_data():
             "rsi_was_below_buy_level": RSI_WAS_BELOW_BUY_LEVEL,
             "history": CLOSED_TRADES_HISTORY[:100],
             "accounting_ledger": ACCOUNTING_LEDGER[-10000:],
+            "accounting_movements": ACCOUNTING_MOVEMENTS[-20000:],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
             "log_entries_24h": SYSTEM_LOG_24H_ENTRIES[:800],
@@ -449,7 +653,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, ACCOUNTING_MOVEMENTS, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -508,7 +712,11 @@ def load_persistent_data():
         saved_ledger = payload.get("accounting_ledger")
         if isinstance(saved_ledger, list):
             ACCOUNTING_LEDGER[:] = saved_ledger[-10000:]
+        saved_movements = payload.get("accounting_movements")
+        if isinstance(saved_movements, list):
+            ACCOUNTING_MOVEMENTS[:] = saved_movements[-20000:]
         _load_tax_archives_into_ledger()
+        _load_movement_archives()
         # Backfill monthly archives from any older ledger rows saved before monthly archiving existed.
         for archived_row in ACCOUNTING_LEDGER:
             if isinstance(archived_row, dict):
@@ -861,13 +1069,16 @@ def _okx_fill_to_accounting_row(fill: dict, source: str = "", reason: str = "", 
         net_base_qty = qty - fee if fee_ccy.upper() == base_ccy.upper() else qty
         quote_value = gross_quote - signed_fee_cost_quote
     fill_ms = str(fill.get("fillTime") or "")
+    cl_ord_id = str(fill.get("clOrdId") or client_order_id_override or "")
+    detected_source = ("APEX_AUTO" if cl_ord_id.startswith(("APEXB", "APEXS")) else "MANUAL_OKX")
+    final_source = detected_source
     return {
         "side": side,
         "symbol": symbol,
         "OKX_Order_ID": str(fill.get("ordId") or ""),
         "OKX_Trade_ID": str(fill.get("tradeId") or ""),
         "OKX_Bill_ID": str(fill.get("billId") or ""),
-        "Client_Order_ID": str(fill.get("clOrdId") or client_order_id_override or ""),
+        "Client_Order_ID": cl_ord_id,
         "UTC_Time": _okx_fill_time_utc(fill_ms),
         "fillTime": fill_ms,
         "ts": str(fill.get("ts") or ""),
@@ -883,7 +1094,7 @@ def _okx_fill_to_accounting_row(fill: dict, source: str = "", reason: str = "", 
         "fee_rate": str(fill.get("feeRate") or ""),
         "trade_quote_ccy": str(fill.get("tradeQuoteCcy") or quote_ccy),
         "sub_type": str(fill.get("subType") or ""),
-        "source": source,
+        "source": final_source,
         "reason": reason,
         "account_mode": OKX_ACCOUNT_MODE,
         "accounting_status": "CONFIRMED_OKX_FILL",
@@ -997,12 +1208,12 @@ async def fetch_order_fills_history(inst_id: str, ord_id: str, retries: int = 5)
 
 
 async def sync_recent_apex_fills(days_back: int = 90) -> int:
-    """Reconcile APEX-tagged SPOT fills from OKX, without importing an incomplete page set."""
+    """Reconcile ALL account SPOT fills (APEX and manual) from OKX, with complete paging."""
     if not (OKX_API_KEY and OKX_SECRET and OKX_PASSPHRASE):
         return 0
     begin_ms = str(int((time.time() - max(1, days_back) * 86400) * 1000))
     after = ""
-    apex_rows: list[dict] = []
+    all_rows: list[dict] = []
     complete = False
     for page in range(1000):
         params = {"instType": "SPOT", "begin": begin_ms, "limit": "100"}
@@ -1010,41 +1221,37 @@ async def sync_recent_apex_fills(days_back: int = 90) -> int:
             params["after"] = after
         response = await okx_request("GET", "/api/v5/trade/fills-history?" + urllib.parse.urlencode(params))
         if response.get("code") != "0":
-            log_event(f"OKX účtovná synchronizácia zlyhala: {response.get('msg')}; ďalší cyklus ju zopakuje.", persist=True)
+            log_event(f"OKX kompletná synchronizácia SPOT fillov zlyhala: {response.get('msg')}; ďalší cyklus ju zopakuje.", persist=True)
             return -1
         rows = response.get("data") or []
-        apex_rows.extend(
-            row for row in rows
-            if str(row.get("clOrdId") or "").startswith(("APEXB", "APEXS"))
-            and str(row.get("instType") or "SPOT").upper() == "SPOT"
-        )
+        all_rows.extend(row for row in rows if str(row.get("instType") or "SPOT").upper() == "SPOT")
         if len(rows) < 100:
             complete = True
             break
         next_after = str(rows[-1].get("billId") or "")
         if not next_after or next_after == after:
-            log_event("OKX účtovná synchronizácia: stránkovanie sa nedokončilo; tento cyklus sa nezapíše.", persist=True)
+            log_event("OKX SPOT fills: stránkovanie sa nedokončilo; tento cyklus sa nezapíše.", persist=True)
             return -1
         after = next_after
         await asyncio.sleep(0.22)
     if not complete:
-        log_event("OKX účtovná synchronizácia prekročila bezpečný limit stránkovania; ďalší cyklus ju zopakuje.", persist=True)
+        log_event("OKX SPOT fills: prekročený bezpečný limit stránkovania; tento cyklus sa nezapíše.", persist=True)
         return -1
-    added_total = append_accounting_fills(apex_rows, source="OKX_RECONCILIATION", replace_legacy_summaries=False) if apex_rows else 0
-    # Persist also when a legacy order-summary was replaced but all individual tradeIds were already present.
-    if apex_rows:
+    added_total = append_accounting_fills(all_rows, source="OKX_RECONCILIATION", replace_legacy_summaries=False) if all_rows else 0
+    if all_rows:
         save_persistent_data()
     if added_total:
-        log_event(f"Účtovná synchronizácia OKX: doplnených {added_total} jednotlivých fill záznamov.", persist=True)
+        log_event(f"OKX účtovníctvo: doplnených {added_total} SPOT fillov (APEX aj ručné obchody).", persist=True)
     return added_total
-
 
 async def accounting_reconciliation_loop():
     initial_sync_done = False
     while True:
         try:
-            result = await sync_recent_apex_fills(days_back=90 if not initial_sync_done else 7)
-            if result >= 0:
+            lookback = 90 if not initial_sync_done else 7
+            result = await sync_recent_apex_fills(days_back=lookback)
+            movement_result = await sync_recent_account_movements(days_back=lookback)
+            if result >= 0 and movement_result >= 0:
                 initial_sync_done = True
         except Exception as exc:
             log_event(f"Chyba pravidelnej OKX účtovnej synchronizácie: {exc}", persist=True)
@@ -2514,18 +2721,25 @@ async def list_tax_archives():
             if name.startswith("APEX_OKX_") and name.endswith(".csv"):
                 month = name[len("APEX_OKX_"):-len(".csv")]
                 path = os.path.join(TAX_ARCHIVE_DIR, name)
-                archives.append({"month": month, "filename": name, "size_bytes": os.path.getsize(path)})
+                archives.append({"month": month, "kind": "trades", "size_bytes": os.path.getsize(path)})
+            elif name.startswith("APEX_MOVEMENTS_") and name.endswith(".csv"):
+                month = name[len("APEX_MOVEMENTS_"):-len(".csv")]
+                path = os.path.join(TAX_ARCHIVE_DIR, name)
+                archives.append({"month": month, "kind": "movements", "size_bytes": os.path.getsize(path)})
     except Exception as exc:
         return JSONResponse({"status": "error", "message": str(exc), "archives": []}, status_code=500)
     return JSONResponse({"status": "success", "archive_dir": TAX_ARCHIVE_DIR, "archives": archives})
 
 
 @app.get("/api/tax-archives/{month}")
-async def download_monthly_tax_archive(month: str):
+async def download_monthly_tax_archive(month: str, kind: str = "trades"):
     """Download a previously persisted monthly CSV archive."""
     if len(month) != 7 or month[4] != "-" or not (month[:4] + month[5:]).isdigit():
         return JSONResponse({"status": "error", "message": "Neplatný formát mesiaca YYYY-MM."}, status_code=400)
-    filename = f"APEX_OKX_{month}.csv"
+    if kind == "movements":
+        filename = f"APEX_MOVEMENTS_{month}.csv"
+    else:
+        filename = f"APEX_OKX_{month}.csv"
     path = os.path.join(TAX_ARCHIVE_DIR, filename)
     if not os.path.isfile(path):
         return JSONResponse({"status": "error", "message": "Mesačný archív neexistuje."}, status_code=404)
@@ -2536,6 +2750,34 @@ async def download_monthly_tax_archive(month: str):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@app.get("/api/movement-archives")
+async def list_movement_archives():
+    archives = []
+    try:
+        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+        for name in sorted(os.listdir(TAX_ARCHIVE_DIR), reverse=True):
+            if name.startswith("APEX_MOVEMENTS_") and name.endswith(".csv"):
+                month = name[len("APEX_MOVEMENTS_"):-len(".csv")]
+                path = os.path.join(TAX_ARCHIVE_DIR, name)
+                archives.append({"month": month, "filename": name, "size_bytes": os.path.getsize(path)})
+    except Exception as exc:
+        return JSONResponse({"status": "error", "message": str(exc), "archives": []}, status_code=500)
+    return JSONResponse({"status": "success", "archives": archives})
+
+
+@app.get("/api/movement-archives/{month}")
+async def download_movement_archive(month: str):
+    if len(month) != 7 or month[4] != "-" or not (month[:4] + month[5:]).isdigit():
+        return JSONResponse({"status": "error", "message": "Neplatný formát mesiaca YYYY-MM."}, status_code=400)
+    filename = f"APEX_MOVEMENTS_{month}.csv"
+    path = os.path.join(TAX_ARCHIVE_DIR, filename)
+    if not os.path.isfile(path):
+        return JSONResponse({"status": "error", "message": "Archív pohybov neexistuje."}, status_code=404)
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    return PlainTextResponse(content=content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/download-logs-24h")
@@ -3872,8 +4114,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 }
                 box.innerHTML = data.archives.map((a) =>
                     '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);">' +
-                    '<div><b>' + escapeHtml(a.month) + '</b><div class="text-muted" style="font-size:12px;">' + (Number(a.size_bytes || 0) / 1024).toFixed(1) + ' KB · CSV + JSON archív na serveri</div></div>' +
-                    '<a class="btn btn-orange btn-sm" href="/api/tax-archives/' + encodeURIComponent(a.month) + '" download>STIAHNUŤ CSV</a>' +
+                    '<div><b>' + escapeHtml(a.month) + '</b><div class="text-muted" style="font-size:12px;">' + (a.kind === 'movements' ? 'Vklady, výbery a interné prevody' : 'Spot BUY/SELL fills') + ' · ' + (Number(a.size_bytes || 0) / 1024).toFixed(1) + ' KB · CSV + JSON</div></div>' +
+                    '<a class="btn btn-orange btn-sm" href="/api/tax-archives/' + encodeURIComponent(a.month) + (a.kind === 'movements' ? '?kind=movements' : '') + '" download>STIAHNUŤ CSV</a>' +
                     '</div>'
                 ).join("");
             } catch (err) {
