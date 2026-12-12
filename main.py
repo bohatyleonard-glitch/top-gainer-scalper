@@ -3158,6 +3158,7 @@ HTML_TEMPLATE_CONTENT = r"""<!doctype html>
 .positionside{border:1px solid #363636;border-radius:10px;background:#0d0d0d;display:flex;flex-direction:column;min-height:0}.sidetitle{font-weight:700;font-size:15px;padding:13px;border-bottom:1px solid #303030}.filters{display:flex;gap:5px;padding:9px}.filter{border:1px solid #333;background:#151515;color:#eee;border-radius:7px;padding:6px 9px;font-size:11px}.filter.active{background:#e8e8e8;color:#111}.mini-list{overflow:auto;padding:0 8px 8px;display:flex;flex-direction:column;gap:8px}.mini{border:1px solid #303030;border-radius:10px;padding:9px;background:#111;cursor:pointer}.mini.selected{border-color:#aaa;box-shadow:0 0 0 1px #555}.minihead{display:flex;justify-content:space-between;font-weight:700}.tag{background:#292929;border-radius:5px;padding:3px 7px;font-size:10px}.miniinfo{font:11px var(--mono);color:#ddd;margin:5px 0}.spark{height:74px;width:100%}.showall{margin:0 8px 8px;padding:9px;background:#171717;border:1px solid #333;color:#eee;border-radius:8px;cursor:pointer}
 .overview{border:1px solid #303030;border-radius:10px;background:#0d0d0d;padding:9px 10px}.overviewhead{display:flex;align-items:center;justify-content:space-between;padding:0 5px 8px}.overviewhead strong{font-size:15px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.poscard{border:1px solid #353535;border-radius:10px;padding:9px 11px;background:#101010;min-width:0}.poscardhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;font-weight:700}.poscard table{width:100%;border-collapse:collapse;font:11px var(--mono)}.poscard td{padding:2px 0;color:#ddd}.poscard td:last-child{text-align:right;color:#fff}.muted{color:var(--muted)}.orange{color:var(--orange)}.empty{color:#999;text-align:center;padding:30px}
 .fullscreen{position:fixed!important;inset:8px!important;z-index:99;background:#080808}
+.settings-overlay{display:none;position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.78);align-items:center;justify-content:center;padding:18px}.settings-overlay.open{display:flex}.settings-panel{width:min(620px,96vw);max-height:88vh;overflow:auto;background:#111;border:1px solid #555;border-top:2px solid var(--orange);border-radius:12px;padding:18px;box-shadow:0 20px 70px #000}.settings-panel-head,.settings-panel-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}.settings-panel-head strong{font-size:18px;color:var(--orange)}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:16px 0}.setting-item{background:#191919;border:1px solid #333;border-radius:8px;padding:11px}.setting-item span{display:block;color:#999;font-size:11px;margin-bottom:5px}.setting-item b{font:13px var(--mono);color:#fff}.settings-panel-foot{border-top:1px solid #333;padding-top:14px;margin-top:12px}
 @media(max-width:1100px){.layout{grid-template-columns:64px minmax(0,1fr)}.sidebar{padding:12px 7px}.nav{font-size:0;text-align:center;padding:13px 4px}.nav .ico{font-size:19px;width:auto}.sidebottom{display:none}.workspace{grid-template-columns:minmax(0,1fr) 240px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.top{padding:0 10px;gap:8px}.brand{min-width:auto}.brandmark{width:36px}.brandname{font-size:15px}.brandsub{display:none}.topbtn{padding:7px;font-size:11px}.layout{grid-template-columns:1fr}.sidebar{display:none}.content{padding:7px}.workspace{grid-template-columns:1fr}.positionside{max-height:250px}.mini-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.chartstage{height:560px;min-height:500px}.cards{grid-template-columns:1fr 1fr}.tabs strong{font-size:13px}}
 </style></head>
@@ -3168,11 +3169,11 @@ HTML_TEMPLATE_CONTENT = r"""<!doctype html>
 <div><div class="brandname">APEX BOT</div><div class="brandsub">RSI + HMA Strategy</div></div></div>
 <button class="topbtn" id="bot-toggle" onclick="toggleBot()"><span class="statusdot"></span><span id="bot-status">Načítavam…</span></button>
 <button class="topbtn">OKX Demo</button><button class="topbtn" id="tf-display">{{ CURRENT_TIMEFRAME }}</button>
-<div class="topright"><span>Čas: <b id="clock">--:--:-- (SK)</b></span><button class="topbtn" onclick="location.href='/legacy'">⚙</button></div>
+<div class="topright"><span>Čas: <b id="clock">--:--:-- (SK)</b></span><button class="topbtn" type="button" onclick="openModernSettings()" aria-label="Nastavenia">⚙</button></div>
 </header>
 <div class="layout">
 <aside class="sidebar">
-<button class="nav active"><span class="ico">⌂</span>Prehľad</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">⌁</span>Stratégia</button><button class="nav"><span class="ico">⌕</span>Skenovanie</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">▱</span>Pozície <span id="nav-count">0</span></button><button class="nav"><span class="ico">▦</span>Udalosti</button><button class="nav"><span class="ico">▤</span>Daňové záznamy</button><button class="nav"><span class="ico">⚙</span>Nastavenia</button>
+<button class="nav active"><span class="ico">⌂</span>Prehľad</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">⌁</span>Stratégia</button><button class="nav"><span class="ico">⌕</span>Skenovanie</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">▱</span>Pozície <span id="nav-count">0</span></button><button class="nav"><span class="ico">▦</span>Udalosti</button><button class="nav"><span class="ico">▤</span>Daňové záznamy</button><button class="nav" onclick="openModernSettings()"><span class="ico">⚙</span>Nastavenia</button>
 <div class="sidebottom">Zostatok<div class="bigmono" id="balance">— USDC</div><div style="margin-top:24px">Win Rate<div class="bigmono" id="winrate">—</div></div><button class="topbtn" style="margin-top:22px;width:100%" onclick="toggleBot()">● Bot</button></div></aside>
 <main class="content">
 <div class="tabs"><strong>Otvorené pozície <span id="open-count">0 / 0</span></strong><div id="position-tabs" style="display:flex;gap:6px"></div></div>
@@ -3188,6 +3189,14 @@ HTML_TEMPLATE_CONTENT = r"""<!doctype html>
 </div>
 <section class="overview" id="overview"><div class="overviewhead"><strong>Prehľad pozícií</strong><span class="muted" id="overview-count">0 otvorených</span></div><div class="cards" id="position-cards"><div class="empty">Zatiaľ žiadne otvorené pozície.</div></div></section>
 </main></div></div>
+<div id="modern-settings" class="settings-overlay" onclick="if(event.target===this)closeModernSettings()">
+ <section class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="modern-settings-title">
+  <div class="settings-panel-head"><strong id="modern-settings-title">Nastavenia APEX</strong><button class="toolbtn" type="button" onclick="closeModernSettings()">✕</button></div>
+  <p class="muted">Prehľad aktuálnej konfigurácie. Obchodné nastavenia sa nemenia otvorením tohto okna.</p>
+  <div class="settings-grid" id="modern-settings-content"><div class="empty">Načítavam nastavenia…</div></div>
+  <div class="settings-panel-foot"><span class="muted">Staré rozhranie sa týmto tlačidlom už neotvára.</span><button class="topbtn" type="button" onclick="closeModernSettings()">Zavrieť</button></div>
+ </section>
+</div>
 <script>
 let state=null, selectedCoin=null, priceChart=null, rsiChart=null, candleSeries=null, hmaSeries=null, rsiSeries=null, priceLines=[], chartRefresh=null, measuring=false;
 const $=id=>document.getElementById(id), fmt=(v,d=4)=>Number(v||0).toLocaleString('sk-SK',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -3195,7 +3204,7 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function coinOf(k){return String(k||'').replace('-USDC','');}
 function activeEntries(){return Object.entries(state?.active_trades||{});}
 function initCharts(){
- if(!window.LightweightCharts)return;
+ if(!window.LightweightCharts){$('chart-title').textContent='Grafická knižnica sa nenačítala';$('chart-meta').textContent='Skontroluj pripojenie k internetu alebo CDN.';return;}
  const common={layout:{background:{color:'#0c0c0c'},textColor:'#cfcfcf',fontFamily:'IBM Plex Mono'},grid:{vertLines:{color:'#202020'},horzLines:{color:'#202020'}},rightPriceScale:{borderColor:'#444'},timeScale:{borderColor:'#444',timeVisible:true,secondsVisible:false},crosshair:{mode:0}};
  priceChart=LightweightCharts.createChart($('price-chart'),{...common,width:$('price-chart').clientWidth,height:$('price-chart').clientHeight, rightPriceScale:{borderColor:'#444'},timeScale:{...common.timeScale,barSpacing:7}});
  candleSeries=priceChart.addCandlestickSeries({upColor:'#f2f2f2',downColor:'#777',borderUpColor:'#f2f2f2',borderDownColor:'#777',wickUpColor:'#f2f2f2',wickDownColor:'#999'});
@@ -3211,7 +3220,7 @@ async function loadChart(coin){
  if(!coin)return; selectedCoin=coin; $('chart-title').textContent=coin+' · '+(state?.tf||'');$('chart-meta').textContent='OKX · '+(state?.settings?.candle_type==='heikin_ashi'?'HEIKIN-ASHI':'NORMAL');
  try{
  const r=await fetch('/api/chart/'+encodeURIComponent(coin));const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Graf sa nepodarilo načítať.');
- if(!priceChart)initCharts();if(!priceChart)return;
+ if(!priceChart)initCharts();if(!priceChart||!candleSeries){$('chart-title').textContent=coin+' · graf nie je dostupný';return;}
  candleSeries.setData(d.candles);hmaSeries.setData(d.hma);rsiSeries.setData(d.rsi);
  priceLines.forEach(x=>{try{candleSeries.removePriceLine(x)}catch(e){}});priceLines=[];
  Object.entries(d.levels||{}).forEach(([name,val])=>{const line=candleSeries.createPriceLine({price:Number(val),color:name==='SL'?'#999':name==='TTP'?'#ddd':'#777',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:name});priceLines.push(line)});
@@ -3229,8 +3238,13 @@ function drawState(){
  $('mini-list').innerHTML=entries.length?entries.map(([coin,t])=>`<div class="mini ${coin===selectedCoin?'selected':''}" onclick="loadChart('${esc(coin)}')"><div class="minihead">${esc(t.market_pair||coin)}<span class="tag">LONG</span></div><div class="miniinfo">${fmt(t.current_price,6)} USDC &nbsp; ${fmt(t.pnl_pct,2)}%</div><canvas class="spark" id="spark-${esc(coin)}"></canvas></div>`).join(''):'<div class="empty">Žiadne otvorené pozície.</div>';
  $('position-cards').innerHTML=entries.length?entries.map(([coin,t])=>`<article class="poscard"><div class="poscardhead"><span>${esc(t.market_pair||coin)} <span class="tag">LONG</span></span><button class="toolbtn" onclick="sellCoin('${esc(coin)}')">×</button></div><table><tr><td>Vstup</td><td>${fmt(t.entry_price,6)} USDC</td></tr><tr><td>Aktuálna cena</td><td>${fmt(t.current_price,6)} USDC</td></tr><tr><td>PnL</td><td>${fmt(t.pnl_pct,2)} % (${fmt(t.pnl_usdc,2)} USDC)</td></tr><tr><td>Stop Loss</td><td>${fmt(t.active_stop_price||t.sl_price,6)} USDC</td></tr><tr><td>Break Even</td><td>${fmt(t.be_stop_price,6)} USDC</td></tr><tr><td>Trailing Take Profit</td><td>${fmt(t.ttp_stop_price,6)} USDC</td></tr></table></article>`).join(''):'<div class="empty">Zatiaľ žiadne otvorené pozície.</div>';
  drawSparks(entries);
- if(!selectedCoin||!state.active_trades?.[selectedCoin]){if(entries.length)loadChart(entries[0][0]);else{$('chart-title').textContent='Čakám na otvorenú pozíciu';$('chart-meta').textContent='Graf sa zobrazí po nákupe.';}}
- else loadChart(selectedCoin);
+ const scannerSymbols=Array.isArray(state.top_symbols)?state.top_symbols:[];
+ const defaultSymbol=entries.length?entries[0][0]:(scannerSymbols[0]||'BTC-USDC').split('-')[0];
+ const selectedStillValid=selectedCoin && (state.active_trades?.[selectedCoin] || scannerSymbols.some(x=>String(x).startsWith(selectedCoin+'-')));
+ const desiredCoin=selectedStillValid?selectedCoin:defaultSymbol;
+ if(desiredCoin){
+   if(selectedCoin!==desiredCoin || !priceChart || !entries.length) loadChart(desiredCoin);
+ } else {$('chart-title').textContent='Graf nie je dostupný';$('chart-meta').textContent='Skener zatiaľ neposkytol obchodný pár.';}
 }
 async function drawSparks(entries){
  for(const [coin] of entries){
@@ -3245,6 +3259,13 @@ async function drawSparks(entries){
   }catch(e){}
  }
 }
+function openModernSettings(){
+ const s=state?.settings||{};const mode=String(s.strategy_mode||'RSI').toUpperCase();
+ const items=[['Stratégia',mode],['Časový rámec',String(state?.tf||'—').toUpperCase()],['Sviečky',s.candle_type==='heikin_ashi'?'Heikin-Ashi':'Normálne'],['HMA dĺžka',s.trend_ma_len??s.hma_len??'—'],['RSI dĺžka',s.rsi_len??'—'],['HMA nákupná poistka',s.hma_buy_guard_enabled?'Zapnutá':'Vypnutá'],['HMA RED EXIT',s.hma_red_exit_enabled?'Zapnutý':'Vypnutý'],['RSI SELL',s.rsi_sell_enabled?'Zapnutý':'Vypnutý'],['Max. otvorených pozícií',s.max_parallel??'—'],['Rozpočet na obchod',(s.max_budget_cap??'—')+' USDC']];
+ $('modern-settings-content').innerHTML=items.map(([k,v])=>`<div class="setting-item"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+ $('modern-settings').classList.add('open');
+}
+function closeModernSettings(){$('modern-settings').classList.remove('open')}
 async function refreshAll(){try{const r=await fetch('/api/status',{cache:'no-store'});state=await r.json();drawState();}catch(e){$('chart-meta').textContent='Chyba spojenia s APEX API';}}
 async function toggleBot(){try{await fetch('/api/toggle-bot',{method:'POST'});await refreshAll()}catch(e){}}
 async function sellCoin(coin){if(!confirm('Naozaj predať '+coin+'?'))return;await fetch('/api/sell-coin/'+encodeURIComponent(coin),{method:'POST'});await refreshAll()}
@@ -3252,7 +3273,7 @@ function fitCharts(){if(priceChart){priceChart.timeScale().fitContent();rsiChart
 function measureMode(){measuring=!measuring;$('chart-meta').textContent=measuring?'Meranie: vyber dva body v grafe':'Meranie vypnuté';}
 function toggleFullscreen(){$('main-chart-box').classList.toggle('fullscreen');setTimeout(()=>{if(priceChart){priceChart.applyOptions({width:$('price-chart').clientWidth,height:$('price-chart').clientHeight});rsiChart.applyOptions({width:$('rsi-chart').clientWidth,height:$('rsi-chart').clientHeight})}},100)}
 function tick(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('sk-SK',{timeZone:'Europe/Bratislava'})+' (SK)'}
-tick();setInterval(tick,1000);refreshAll();setInterval(refreshAll,15000);
+tick();setInterval(tick,1000);refreshAll();setInterval(refreshAll,15000);setInterval(()=>{if(selectedCoin && !state?.active_trades?.[selectedCoin])loadChart(selectedCoin)},60000);
 </script></body></html>"""
 
 
@@ -3337,6 +3358,7 @@ async def get_status():
         "settings": SETTINGS,
         "active_trades": ACTIVE_TRADES,
         "scanner": MARKET_SCANNER_CACHE,
+        "top_symbols": list(TOP_LIQUID_SYMBOLS),
         "history": CLOSED_TRADES_HISTORY[:40],
         "logs": SYSTEM_LOGS[:80],
         "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
