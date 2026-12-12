@@ -37,7 +37,9 @@ _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https:
 OKX_DEMO_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
 # Verejne trhove data (live sviecky ako v TradingView, tickery, instrumenty) -> OKX Live
 OKX_PUBLIC_URL = os.getenv("OKX_PUBLIC_URL", "https://www.okx.com").strip().rstrip("/")
-OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
+# Bezpecnostna poistka pre tuto DEMO testovaciu verziu: privatne OKX poziadavky
+# vzdy posielaju simulated-trading header. Live rezim sa touto verziou neda zapnut env premennou.
+OKX_SIMULATED = "1"
 
 
 def _resolve_state_file_path() -> str:
@@ -1898,10 +1900,15 @@ async def wait_for_okx_order_terminal(symbol: str, ord_id: str, timeout_sec: flo
             if state in {"filled", "canceled"}:
                 return last
         await asyncio.sleep(0.8)
-    if last and str(last.get("state") or "").lower() == "live":
+    if last and str(last.get("state") or "").lower() in {"live", "partially_filled"}:
+        # Pri timeout zrusime aj zvysok ciastocne vyplnenej objednavky.
+        # Inak by na OKX mohla ostat ziva objednavka, ktoru APEX neeviduje.
         cancel_body = json.dumps({"instId": symbol, "ordId": ord_id})
-        await okx_request("POST", "/api/v5/trade/cancel-order", cancel_body)
-        for _ in range(8):
+        cancel_res = await okx_request("POST", "/api/v5/trade/cancel-order", cancel_body)
+        cancel_items = cancel_res.get("data") or []
+        if str(cancel_res.get("code")) != "0" or (cancel_items and str(cancel_items[0].get("sCode") or "0") != "0"):
+            log_event(f"KRITICKE: nepodarilo sa potvrdit zrusenie zvysku objednavky {symbol}/{ord_id}; stav sa musi rucne overit.", persist=True)
+        for _ in range(10):
             path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id})
             res = await okx_request("GET", path)
             if res.get("code") == "0" and res.get("data"):
@@ -1927,6 +1934,56 @@ def _order_item_accepted(response: dict) -> tuple[bool, str]:
     return True, "accepted"
 
 
+def _check_rsi_hma_green_now_impl(symbol: str) -> tuple[bool, str]:
+    """Tesne pred BUY znovu overi povinnu HMA poistku na uzavretej sviecke.
+
+    Pouziva rovnaky timeframe, zdroj, dlzku, sklon, HA/normal rezim a pravidlo
+    polohy ceny ako hlavne vyhodnotenie strategie. Pri chybajucich datach zlyha
+    bezpecne: nakup nepovoli.
+    """
+    tf = str(CURRENT_TIMEFRAME or "15m").lower().strip()
+    ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
+    ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
+    slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
+    require_price_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
+    use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+    only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
+    min_needed = max(35, ma_len + slope_bars + 15)
+
+    res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf}&limit=300")
+    if res.get("code") != "0" or not res.get("data"):
+        return False, "HMA poistka: nepodarilo sa obnovit trhove data"
+    candles = list(reversed(res["data"]))
+    if only_conf:
+        candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
+    if len(candles) < min_needed:
+        return False, "HMA poistka: nedostatok uzavretych sviecok"
+
+    info = compute_trend_ma_pro_series(
+        candles, ma_type="HMA", ma_len=ma_len, ma_src=ma_src,
+        slope_bars=slope_bars, require_price_pos=require_price_pos,
+        use_neutral_zone=True, use_ha=use_ha,
+    )
+    if not info.get("ready") or int(info.get("trend_state", 0)) != 1:
+        return False, f"HMA poistka: HMA({ma_len}) je {info.get('color_label', 'NEUTRAL')} – BUY zablokovany"
+
+    # Pôvodná doplnková 15M HMA poistka pre 3m/5m ostáva zachovaná.
+    if tf in {"3m", "5m"}:
+        ok_15m, msg_15m = _check_15m_hma_green_filter(
+            symbol, ma_len, ma_src, slope_bars, require_price_pos, use_ha, only_conf
+        )
+        if not ok_15m:
+            return False, msg_15m
+    return True, f"HMA({ma_len}) ZELENA – posledna kontrola pred BUY"
+
+
+def _check_rsi_hma_green_now_sync(symbol: str) -> tuple[bool, str]:
+    try:
+        return _check_rsi_hma_green_now_impl(symbol)
+    except Exception as exc:
+        return False, f"HMA poistka: chyba pri overeni ({type(exc).__name__}: {exc})"
+
+
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
@@ -1940,6 +1997,14 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
+
+        # Druha, cerstva kontrola HMA priamo v exekucnej funkcii. Manualny BUY
+        # tiez nemoze obist povinnu HMA poistku.
+        hma_ok, hma_message = await asyncio.to_thread(_check_rsi_hma_green_now_sync, okx_symbol)
+        if not hma_ok:
+            log_event(f"BUY {okx_symbol} zablokovany pred odoslanim: {hma_message}.", persist=True)
+            return
+        log_event(f"BUY kontrola {okx_symbol}: {hma_message}.")
 
         free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
@@ -1968,6 +2033,13 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
         if not formatted_sz:
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
+            return
+
+        # Posledna kontrola tesne pred API POST; ak sa trend medzi vypoctom
+        # rozpoctu a odoslanim zmenil, objednavku neposielame.
+        hma_ok, hma_message = await asyncio.to_thread(_check_rsi_hma_green_now_sync, okx_symbol)
+        if not hma_ok:
+            log_event(f"BUY {okx_symbol} zablokovany tesne pred OKX objednavkou: {hma_message}.", persist=True)
             return
 
         order_body = json.dumps({
