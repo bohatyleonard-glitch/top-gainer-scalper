@@ -139,6 +139,7 @@ SETTINGS = {
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
     "candle_type": "normal",
+    "strategy_mode": "RSI",
     "rsi_enabled": True,
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
@@ -157,6 +158,7 @@ SETTINGS = {
     "rsi_smooth_len": 3,
     "trend_ma_enabled": False,
     "hma_rsi_filter_enabled": True,
+    "hma_rsi_red_exit_enabled": True,
     "trend_ma_type": "HMA",
     "trend_ma_len": 65,
     "trend_ma_src": "close",
@@ -301,9 +303,19 @@ def load_persistent_data():
             if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
-            SETTINGS["trend_ma_enabled"] = bool(SETTINGS.get("trend_ma_enabled", False))
-            # RSI nákupná HMA poistka je podľa dohodnutej stratégie povinná.
-            SETTINGS["hma_rsi_filter_enabled"] = True
+            legacy_rsi = bool(SETTINGS.get("rsi_enabled", True))
+            legacy_hma = bool(SETTINGS.get("trend_ma_enabled", False))
+            if "strategy_mode" in saved_settings:
+                mode = str(saved_settings.get("strategy_mode") or "RSI").upper()
+            else:
+                mode = "RSI" if legacy_rsi or not legacy_hma else "HMA"
+            if mode not in {"RSI", "HMA"}:
+                mode = "RSI"
+            SETTINGS["strategy_mode"] = mode
+            SETTINGS["rsi_enabled"] = (mode == "RSI")
+            SETTINGS["trend_ma_enabled"] = (mode == "HMA")
+            SETTINGS["hma_rsi_filter_enabled"] = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
+            SETTINGS["hma_rsi_red_exit_enabled"] = bool(SETTINGS.get("hma_rsi_red_exit_enabled", True))
             if str(SETTINGS.get("trend_ma_type", "HMA")).upper() not in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
                 SETTINGS["trend_ma_type"] = "HMA"
             SETTINGS["trend_ma_len"] = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
@@ -1571,7 +1583,11 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     coin_key = symbol.split("-")[0]
     tf_norm = str(bar_tf or "15m").lower().strip()
 
-    rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
+    strategy_mode = str(SETTINGS.get("strategy_mode", "RSI")).upper().strip()
+    if strategy_mode not in {"RSI", "HMA"}:
+        strategy_mode = "RSI"
+    rsi_enabled = strategy_mode == "RSI"
+    trend_ma_enabled = strategy_mode == "HMA"
     rsi_len = max(2, min(100, int(SETTINGS.get("rsi_len", 14))))
     active_buy_zones = get_active_buy_zones()
     sell_level = safe_float(SETTINGS.get("rsi_sell_level"), 60.0)
@@ -1580,11 +1596,11 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
     use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
     candle_mode_tag = "HA" if use_ha else "NORM"
 
-    trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
-    # HMA poistka je povinná pre každý RSI nákup; UI ju nemôže vypnúť.
-    hma_rsi_filter_enabled = True
+    hma_rsi_filter_enabled = bool(SETTINGS.get("hma_rsi_filter_enabled", True))
+    hma_rsi_red_exit_enabled = bool(SETTINGS.get("hma_rsi_red_exit_enabled", True))
     trend_ma_needed = trend_ma_enabled or rsi_enabled
-    trend_ma_type = str(SETTINGS.get("trend_ma_type", "HMA")).upper().strip()
+    # Obe nové HMA funkcie používajú výhradne HMA, nie iný typ MA.
+    trend_ma_type = "HMA"
     trend_ma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
     trend_ma_src = str(SETTINGS.get("trend_ma_src", "close")).lower().strip()
     trend_ma_slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
@@ -1609,7 +1625,9 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         live_candle = candles[-1]
         current_price = safe_float(live_candle[4], 0.0)
 
-        if only_conf:
+        # Čistá HMA stratégia vždy pracuje iba s uzavretými sviečkami.
+        # RSI rešpektuje používateľské nastavenie potvrdenia sviečky.
+        if strategy_mode == "HMA" or only_conf:
             eval_candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
             if len(eval_candles) < max(rsi_len + 3, 10):
                 eval_candles = candles[:-1]
@@ -1648,24 +1666,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         # Neutralny stav je pre poistku skutocne NEUTRAL (nie drzany predchadzajuci trend),
         # a preto pri zapnutej poistke nepovoli novy RSI LONG nakup.
         if rsi_enabled:
-            hma_filter_info = compute_trend_ma_pro_series(
-                eval_candles,
-                ma_type="HMA",
-                ma_len=trend_ma_len,
-                ma_src=trend_ma_src,
-                slope_bars=trend_ma_slope_bars,
-                require_price_pos=trend_ma_req_pos,
-                use_neutral_zone=True,
-                use_ha=use_ha,
-            )
-            # Výstup HMA je vždy vyhodnotený striktne z uzavretých sviečok,
-            # aj keď používateľ povolí intrabar vyhodnocovanie RSI nákupov.
+            # HMA poistky (nákupný filter aj RED EXIT) sa vždy vyhodnocujú
+            # z poslednej uzavretej sviečky, aj keď RSI povoľuje intrabar signály.
             closed_hma_candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
             if len(closed_hma_candles) < max(trend_ma_len + trend_ma_slope_bars + 2, 10):
                 closed_hma_candles = candles[:-1]
             if closed_hma_candles:
                 hma_exit_candle_ts = str(closed_hma_candles[-1][0])
-                hma_exit_info = compute_trend_ma_pro_series(
+                hma_filter_info = compute_trend_ma_pro_series(
                     closed_hma_candles,
                     ma_type="HMA",
                     ma_len=trend_ma_len,
@@ -1675,6 +1683,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     use_neutral_zone=True,
                     use_ha=use_ha,
                 )
+                hma_exit_info = hma_filter_info
 
         display_trend_info = trend_info or hma_filter_info
         if display_trend_info is not None:
@@ -1705,7 +1714,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         filter_15m_info = ""
         zones_summary = "/".join(f"{lvl:.0f}" for _, lvl in active_buy_zones) if active_buy_zones else "OFF"
-        conf_tag = "ZAVRETA" if only_conf else "LIVE"
+        conf_tag = "ZAVRETA" if (only_conf or strategy_mode == "HMA") else "LIVE"
         smooth_tag = ""
         if bool(SETTINGS.get("rsi_smooth_enabled", False)):
             st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
@@ -1715,22 +1724,28 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         # ======================================================================
         # REZIM 1: RSI VYPNUTE + ZAPNUTY IBA TREND MA INDIKATOR (STANDALONE)
         # ======================================================================
-        if not rsi_enabled and trend_ma_enabled and trend_info is not None:
+        if strategy_mode == "HMA" and trend_info is not None:
             t_state = int(trend_info.get("trend_state", 0))
-            bull_flip = bool(trend_info.get("bull_flip", False))
-            bear_flip = bool(trend_info.get("bear_flip", False))
+            ma_value = safe_float(trend_info.get("ma_val"), 0.0)
+            # Uzavretá sviečka sa posudzuje podľa rovnakého zdroja sviečok (HA/NORM),
+            # ktorý je zvolený v APEXe. Nad čiarou + zelený trend = BUY.
+            hma_close = safe_float(eval_candles[-1][4], 0.0) if eval_candles else 0.0
+            if use_ha and eval_candles:
+                hma_close = compute_heikin_ashi_closes(eval_candles)[-1]
+            close_above_hma = ma_value > 0 and hma_close > ma_value
+            close_below_hma = ma_value > 0 and hma_close < ma_value
 
-            # Ochrana cyklu: ak bol token predany (napr. cez TTP/SL), novy nakup je mozny az po prechode cez cervenu ciaru
-            if t_state == -1:
+            # Po predaji čakáme na návrat pod HMA/červený trend a následný platný zelený BUY.
+            if t_state == -1 or close_below_hma:
                 RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
 
-            if bull_flip:
+            if close_above_hma and t_state == 1:
                 if coin_key in ACTIVE_TRADES:
-                    block_reason = "Token uz je nakupeny"
+                    block_reason = "Token už je nakúpený"
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
-                    block_reason = f"Cakam na novy {trend_ma_type}({trend_ma_len}) ZELENY signal po predaji"
+                    block_reason = "Čakám na nový uzavretý HMA BUY signál po predaji"
                 elif AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False) and not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
-                    block_reason = f"Po predaji cakam na prechod {trend_ma_type}({trend_ma_len}) cez CERVENU a novu ZELENU"
+                    block_reason = f"Po predaji čakám na pokles pod HMA({trend_ma_len}) alebo červený trend a nový zelený signál"
                 elif sec_since_last_trade < cooldown_sec:
                     rem = max(0, int(cooldown_sec - sec_since_last_trade))
                     block_reason = f"Pauza po obchode ({rem}s)"
@@ -1738,12 +1753,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
                     RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                     buy_signal = True
-                    matched_buy_zone = f"{trend_ma_type}({trend_ma_len}) ZELENA"
+                    matched_buy_zone = f"HMA({trend_ma_len}) NAD ČIAROU + ZELENÁ"
 
-            if bear_flip:
-                if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
-                    sell_signal = True
-                    sell_reason = f"{trend_ma_type}({trend_ma_len}) SELL [{candle_mode_tag}] (zmena na CERVENU)"
+            # Predaj pri ktorejkoľvek z podmienok: uzavretie pod čiarou ALEBO červená HMA.
+            if (close_below_hma or t_state == -1) and LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
+                sell_signal = True
+                sell_reason = f"HMA EXIT [{candle_mode_tag}] (uzavretie pod HMA({trend_ma_len}) alebo červená HMA)"
 
             signal_note = f"[{candle_mode_tag}] {trend_ma_type}({trend_ma_len}): {trend_info.get('color_label', 'NEUTRAL')} [{conf_tag}]"
             if isinstance(trend_info.get("ma_val"), (int, float)):
@@ -1775,14 +1790,14 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             elif not active_buy_zones:
                 block_reason = "Vsetky 3 BUY hladiny su vypnute"
             elif crossover_buy:
-                if hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1:
+                if hma_rsi_filter_enabled and (hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1):
                     t_col = hma_filter_info.get("color_label", "NEUTRAL") if hma_filter_info else "NEDOSTUPNA"
-                    block_reason = f"HMA poistka: HMA({trend_ma_len}) je {t_col} (RSI LONG nakup len na ZELENEJ)"
+                    block_reason = f"HMA poistka: HMA({trend_ma_len}) je {t_col} (RSI LONG nákup iba na zelenej)"
                 elif coin_key in ACTIVE_TRADES:
                     block_reason = "Token uz je nakupeny"
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Cakam na novy RSI BUY signal po predaji"
-                elif require_fresh_after_exit and AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False):
+                elif require_fresh_after_exit and AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False) and hma_rsi_filter_enabled:
                     if not HMA_WAS_RED_AFTER_EXIT.get(coin_key, False):
                         block_reason = "Po predaji čakám na ČERVENÚ HMA a následnú zmenu na ZELENÚ"
                     elif hma_filter_info is None or int(hma_filter_info.get("trend_state", 0)) != 1:
@@ -1801,6 +1816,8 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         rem = max(0, int(cooldown_sec - sec_since_last_trade))
                         block_reason = f"Pauza po obchode ({rem}s)"
                     else:
+                        AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
+                        HMA_WAS_RED_AFTER_EXIT[coin_key] = False
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
 
@@ -1840,8 +1857,10 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             hma_bear_flip = bool(hma_exit_info and hma_exit_info.get("bear_flip", False))
             if (
                 rsi_enabled
+                and hma_rsi_red_exit_enabled
                 and coin_key in ACTIVE_TRADES
-                and hma_bear_flip
+                and hma_exit_info is not None
+                and int(hma_exit_info.get("trend_state", 0)) == -1
                 and hma_exit_candle_ts
                 and LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != hma_exit_candle_ts
             ):
@@ -2439,7 +2458,8 @@ async def positions_exit_monitor_loop():
             rsi_enabled = bool(SETTINGS.get("rsi_enabled", True))
             rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
             trend_ma_enabled = bool(SETTINGS.get("trend_ma_enabled", False))
-            check_indicator_sell = (rsi_enabled and rsi_sell_exit_enabled) or (not rsi_enabled and trend_ma_enabled)
+            hma_rsi_red_exit_enabled = bool(SETTINGS.get("hma_rsi_red_exit_enabled", True))
+            check_indicator_sell = (rsi_enabled and (rsi_sell_exit_enabled or hma_rsi_red_exit_enabled)) or (not rsi_enabled and trend_ma_enabled)
 
             for coin in list(ACTIVE_TRADES.keys()):
                 if coin not in ACTIVE_TRADES:
@@ -2862,7 +2882,15 @@ async def update_engine_settings(request: Request):
         if req_mode in {"normal", "heikin_ashi"}:
             SETTINGS["candle_type"] = req_mode
 
-        SETTINGS["rsi_enabled"] = bool(p.get("rsi_enabled", SETTINGS["rsi_enabled"]))
+        requested_mode = str(p.get("strategy_mode", SETTINGS.get("strategy_mode", "RSI"))).upper().strip()
+        if requested_mode not in {"RSI", "HMA"}:
+            requested_mode = "RSI"
+        # Ak starší klient pošle iba RSI prepínač, zachováme kompatibilitu.
+        if "strategy_mode" not in p and "rsi_enabled" in p:
+            requested_mode = "RSI" if bool(p.get("rsi_enabled")) else "HMA"
+        SETTINGS["strategy_mode"] = requested_mode
+        SETTINGS["rsi_enabled"] = requested_mode == "RSI"
+        SETTINGS["trend_ma_enabled"] = requested_mode == "HMA"
         SETTINGS["rsi_len"] = max(2, min(100, int(p.get("rsi_len", SETTINGS["rsi_len"]))))
         SETTINGS["rsi_buy1_enabled"] = bool(p.get("rsi_buy1_enabled", SETTINGS.get("rsi_buy1_enabled", True)))
         SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, float(p.get("rsi_buy1_level", SETTINGS.get("rsi_buy1_level", 30.0)))))
@@ -2882,12 +2910,11 @@ async def update_engine_settings(request: Request):
             SETTINGS["rsi_smooth_type"] = req_smooth_type
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
 
-        SETTINGS["trend_ma_enabled"] = bool(p.get("trend_ma_enabled", SETTINGS.get("trend_ma_enabled", False)))
-        # Povinná poistka: RSI BUY je možný iba pri zelenej HMA.
-        SETTINGS["hma_rsi_filter_enabled"] = True
-        req_tma_type = str(p.get("trend_ma_type", SETTINGS.get("trend_ma_type", "HMA"))).upper().strip()
-        if req_tma_type in {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}:
-            SETTINGS["trend_ma_type"] = req_tma_type
+        # HMA nastavenia sú spoločné pre HMA stratégiu a HMA poistky v RSI režime.
+        SETTINGS["hma_rsi_filter_enabled"] = bool(p.get("hma_rsi_filter_enabled", SETTINGS.get("hma_rsi_filter_enabled", True)))
+        SETTINGS["hma_rsi_red_exit_enabled"] = bool(p.get("hma_rsi_red_exit_enabled", SETTINGS.get("hma_rsi_red_exit_enabled", True)))
+        # V tejto verzii sú poistka aj samostatný režim striktne HMA.
+        SETTINGS["trend_ma_type"] = "HMA"
         SETTINGS["trend_ma_len"] = max(2, min(500, int(p.get("trend_ma_len", SETTINGS.get("trend_ma_len", 65)))))
         req_tma_src = str(p.get("trend_ma_src", SETTINGS.get("trend_ma_src", "close"))).lower().strip()
         if req_tma_src in {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}:
@@ -2917,7 +2944,7 @@ async def update_engine_settings(request: Request):
         b2_lbl = f"{SETTINGS['rsi_buy2_level']}" if SETTINGS["rsi_buy2_enabled"] else "OFF"
         b3_lbl = f"{SETTINGS['rsi_buy3_level']}" if SETTINGS["rsi_buy3_enabled"] else "OFF"
         csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
-        tma_lbl = f"{SETTINGS['trend_ma_type']}({SETTINGS['trend_ma_len']}) ({'ON' if SETTINGS['trend_ma_enabled'] else 'OFF'})"
+        tma_lbl = f"{SETTINGS['trend_ma_type']}({SETTINGS['trend_ma_len']}) | Režim: {SETTINGS['strategy_mode']}"
         save_persistent_data()
         log_event(
             f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI ({'ON' if SETTINGS['rsi_enabled'] else 'OFF'}) ({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
@@ -4381,9 +4408,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <span class="step-badge">1</span>
                         <h2>Nákupná stratégia – RSI</h2>
                     </div>
-                    <button type="button" id="q-rsi-enabled" class="pill-toggle {% if SETTINGS.rsi_enabled %}on{% endif %}" onclick="quickToggleSetting('rsi_enabled', this)">
-                        {% if SETTINGS.rsi_enabled %}ON{% else %}OFF{% endif %}
-                    </button>
+                    <label style="display:flex;align-items:center;gap:8px;color:var(--text-soft);font-size:.82rem;">
+                        Aktívna stratégia
+                        <select id="q-strategy-mode" class="cfg-select" style="min-width:145px;" onchange="changeStrategyMode(this.value)">
+                            <option value="RSI" {% if SETTINGS.strategy_mode == 'RSI' %}selected{% endif %}>RSI STRATÉGIA</option>
+                            <option value="HMA" {% if SETTINGS.strategy_mode == 'HMA' %}selected{% endif %}>HMA STRATÉGIA</option>
+                        </select>
+                    </label>
                 </div>
 
                 <div class="rsi-split">
@@ -4424,6 +4455,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             </button>
                         </div>
                         <p class="hma-subtext">Nákup iba pri zelenej HMA ({{ SETTINGS.trend_ma_len }})</p>
+                        <div class="hma-header-row" style="margin-top:8px;">
+                            <span>HMA RED EXIT – predaj pri červenej</span>
+                            <button type="button" id="q-hma-red-exit" class="pill-toggle {% if SETTINGS.hma_rsi_red_exit_enabled %}on{% endif %}" onclick="quickToggleSetting('hma_rsi_red_exit_enabled', this)">{% if SETTINGS.hma_rsi_red_exit_enabled %}ON{% else %}OFF{% endif %}</button>
+                        </div>
                     </div>
                 </div>
 
@@ -4612,6 +4647,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </section>
 
+        <!-- PODMIENKY STRATEGIE: live documentation generated from current settings -->
+        <section class="apex-card" id="strategy-conditions-panel" style="margin:18px 0;padding:20px;">
+            <div class="card-head"><div class="card-head-left"><span class="step-badge">5</span><h2>PODMIENKY STRATÉGIE</h2></div><span style="color:var(--text-muted);font-size:.78rem;">Automaticky podľa aktuálnych nastavení</span></div>
+            <div id="strategy-conditions-content" style="color:var(--text-soft);font-size:.88rem;line-height:1.65;">
+                <h3>Načítavam pravidlá stratégie…</h3>
+            </div>
+        </section>
+
         <!-- BOTTOM BAR -->
         <footer class="bottom-bar">
             <div class="health-box">
@@ -4773,10 +4816,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                     <div class="cfg-section">
                         <h4>RSI Parametre &amp; Sviečky</h4>
                         <div class="cfg-fields">
-                            <label class="cfg-field">
-                                <input type="checkbox" id="d-rsi-enabled" {% if SETTINGS.rsi_enabled %}checked{% endif %}>
-                                <b>RSI Aktívny</b>
-                            </label>
+                            <p style="color:var(--text-muted);font-size:.8rem;margin:0;">Aktívny režim RSI alebo HMA vyber v hlavnom poli „Aktívna stratégia“. Režimy sú vzájomne výlučné.</p>
                             <label class="cfg-field">
                                 Sviečky:
                                 <select id="d-candle-type" class="cfg-select">
@@ -4828,19 +4868,15 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                         <div class="cfg-fields">
                             <label class="cfg-field">
                                 <input type="checkbox" id="d-hma-filter" {% if SETTINGS.hma_rsi_filter_enabled %}checked{% endif %}>
-                                <b>HMA poistka RSI</b>
+                                <b>HMA poistka RSI – nákup iba pri zelenej</b>
                             </label>
                             <label class="cfg-field">
-                                <input type="checkbox" id="d-tma-enabled" {% if SETTINGS.trend_ma_enabled %}checked{% endif %}>
-                                <b>Trend MA stratégia</b>
+                                <input type="checkbox" id="d-hma-red-exit" {% if SETTINGS.hma_rsi_red_exit_enabled %}checked{% endif %}>
+                                <b>HMA RED EXIT RSI – predaj pri červenej</b>
                             </label>
+                            <p style="color:var(--text-muted);font-size:.8rem;margin:0;">Samostatnú HMA stratégiu vyberáš v poli Aktívna stratégia. RSI a HMA režim sa nikdy nespúšťajú súčasne.</p>
                             <label class="cfg-field">
-                                Typ čiary:
-                                <select id="d-tma-type" class="cfg-select">
-                                    {% for m_t in ['HMA', 'EMA', 'SMA', 'WMA', 'TMA', 'RMA', 'DEMA', 'TEMA', 'VWMA'] %}
-                                    <option value="{{ m_t }}" {% if SETTINGS.trend_ma_type == m_t %}selected{% endif %}>{{ m_t }}</option>
-                                    {% endfor %}
-                                </select>
+                                Typ čiary: <b>HMA</b>
                             </label>
                             <label class="cfg-field">
                                 Dĺžka:
@@ -5030,7 +5066,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 taker_fee_pct: parseFloat(document.getElementById("d-fee-pct").value || s.taker_fee_pct || 0.10),
                 candle_type: document.getElementById("d-candle-type").value || s.candle_type || "normal",
 
-                rsi_enabled: document.getElementById("q-rsi-enabled").classList.contains("on"),
+                strategy_mode: document.getElementById("q-strategy-mode").value || "RSI",
+                rsi_enabled: (document.getElementById("q-strategy-mode").value || "RSI") === "RSI",
                 rsi_len: parseInt(document.getElementById("d-rsi-len").value || s.rsi_len || 14, 10),
                 rsi_buy1_enabled: document.getElementById("q-rsi-buy1-enabled").classList.contains("on"),
                 rsi_buy1_level: parseFloat(document.getElementById("q-rsi-buy1").value || s.rsi_buy1_level || 30),
@@ -5047,8 +5084,8 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_smooth_len: parseInt(document.getElementById("d-rsi-smooth-len").value || 3, 10),
 
                 hma_rsi_filter_enabled: document.getElementById("q-hma-filter").classList.contains("on"),
-                trend_ma_enabled: document.getElementById("d-tma-enabled").checked,
-                trend_ma_type: document.getElementById("d-tma-type").value || "HMA",
+                hma_rsi_red_exit_enabled: document.getElementById("q-hma-red-exit").classList.contains("on"),
+                trend_ma_type: "HMA",
                 trend_ma_len: parseInt(document.getElementById("d-tma-len").value || 65, 10),
                 trend_ma_src: document.getElementById("d-tma-src").value || "close",
                 trend_ma_slope_bars: parseInt(document.getElementById("d-tma-slope").value || 1, 10),
@@ -5093,15 +5130,27 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 if (row) row.classList.toggle("highlighted", nextState);
             }
             if (key === "rsi_enabled") {
-                document.getElementById("d-rsi-enabled").checked = nextState;
+                document.getElementById("q-strategy-mode").value = nextState ? "RSI" : "HMA";
             }
             if (key === "hma_rsi_filter_enabled") {
                 document.getElementById("d-hma-filter").checked = nextState;
+            }
+            if (key === "hma_rsi_red_exit_enabled") {
+                document.getElementById("d-hma-red-exit").checked = nextState;
             }
 
             const payload = buildSettingsPayloadFromDom();
             payload[key] = nextState;
             await pushEngineSettings(payload, "Uložené: " + key + " → " + (nextState ? "ON" : "OFF"));
+        }
+
+        async function changeStrategyMode(mode) {
+            const selected = String(mode || "RSI").toUpperCase() === "HMA" ? "HMA" : "RSI";
+            document.getElementById("q-strategy-mode").value = selected;
+            const payload = buildSettingsPayloadFromDom();
+            payload.strategy_mode = selected;
+            payload.rsi_enabled = selected === "RSI";
+            await pushEngineSettings(payload, "Aktívna stratégia: " + selected);
         }
 
         async function quickSaveNumber(key, rawVal) {
@@ -5116,15 +5165,14 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
         async function saveAllDrawerSettings() {
-            const dRsiOn = document.getElementById("d-rsi-enabled").checked;
-            const qRsiBtn = document.getElementById("q-rsi-enabled");
-            qRsiBtn.classList.toggle("on", dRsiOn);
-            qRsiBtn.textContent = dRsiOn ? "ON" : "OFF";
-
             const dHmaOn = document.getElementById("d-hma-filter").checked;
             const qHmaBtn = document.getElementById("q-hma-filter");
             qHmaBtn.classList.toggle("on", dHmaOn);
             qHmaBtn.textContent = dHmaOn ? "ON" : "OFF";
+            const dHmaExit = document.getElementById("d-hma-red-exit").checked;
+            const qHmaExit = document.getElementById("q-hma-red-exit");
+            qHmaExit.classList.toggle("on", dHmaExit);
+            qHmaExit.textContent = dHmaExit ? "ON" : "OFF";
 
             const payload = buildSettingsPayloadFromDom();
             await pushEngineSettings(payload, "Všetky nastavenia boli uložené.");
@@ -5318,6 +5366,26 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             setPill("q-rsi-buy2-enabled", s.rsi_buy2_enabled);
             setPill("q-rsi-buy3-enabled", s.rsi_buy3_enabled);
             setPill("q-hma-filter", s.hma_rsi_filter_enabled);
+            setPill("q-hma-red-exit", s.hma_rsi_red_exit_enabled);
+            const modeSelect = document.getElementById("q-strategy-mode");
+            if (modeSelect && document.activeElement !== modeSelect) modeSelect.value = s.strategy_mode || (s.rsi_enabled ? "RSI" : "HMA");
+            const dHmaFilter = document.getElementById("d-hma-filter");
+            const dHmaExit = document.getElementById("d-hma-red-exit");
+            if (dHmaFilter) dHmaFilter.checked = Boolean(s.hma_rsi_filter_enabled);
+            if (dHmaExit) dHmaExit.checked = Boolean(s.hma_rsi_red_exit_enabled);
+            const doc = document.getElementById("strategy-conditions-content");
+            if (doc) {
+                const mode = (s.strategy_mode || (s.rsi_enabled ? "RSI" : "HMA"));
+                const hma = `${String(s.trend_ma_type || "HMA")}(${Number(s.trend_ma_len || 65)})`;
+                const candle = s.candle_type === "heikin_ashi" ? "Heikin Ashi" : "Normal";
+                const common = `<li>Timeframe: ${String(d.tf || "15m")}; sviečky: ${candle}; cooldown: ${Number(s.reentry_cooldown_sec || 0)} s.</li><li>Ochrany podľa prepínačov: SL ${s.sl_enabled ? Number(s.sl_pct).toFixed(2)+"%" : "OFF"}; BE ${s.be_enabled ? Number(s.be_activation_pct).toFixed(2)+"%" : "OFF"}; TTP ${s.ttp_enabled ? Number(s.ttp_lock_pct).toFixed(2)+"% / trailing "+Number(s.ttp_trail_pct).toFixed(2)+"%" : "OFF"}.</li><li>Limit pozícií: ${Number(s.max_parallel || 0)}; rozpočet: ${Number(s.max_budget_cap || 0)} USDC.</li>`;
+                if (mode === "HMA") {
+                    doc.innerHTML = `<h3>HMA STRATÉGIA – aktívna</h3><b>NÁKUP</b><ul><li>Uzavretá sviečka nad ${hma} a HMA je zelená.</li><li>Na tokene nie je otvorená pozícia; po predaji sa čaká na nový cyklus a cooldown.</li></ul><b>PREDAJ</b><ul><li>Uzavretá sviečka pod ${hma}, aj keď je čiara ešte zelená; ALEBO</li><li>HMA je červená.</li></ul><p>RSI podmienky sa v tomto režime nepoužívajú.</p><b>SPOLOČNÉ OCHRANY</b><ul>${common}</ul>`;
+                } else {
+                    const zones = [1,2,3].filter(i => s[`rsi_buy${i}_enabled`]).map(i => Number(s[`rsi_buy${i}_level`]).toFixed(1)).join(" / ") || "žiadna aktívna";
+                    doc.innerHTML = `<h3>RSI STRATÉGIA – aktívna</h3><b>NÁKUP</b><ul><li>RSI(${Number(s.rsi_len || 14)}) prekročí aktívnu BUY úroveň zdola nahor: ${zones}.</li><li>HMA nákupná poistka ${s.hma_rsi_filter_enabled ? "ZAPNUTÁ – nákup iba pri zelenej "+hma : "VYPNUTÁ"}.</li><li>Platí cooldown, limit pozícií a pravidlo nového signálu po predaji.</li></ul><b>PREDAJ</b><ul><li>RSI SELL ${s.rsi_sell_exit_enabled ? "ZAPNUTÝ – prechod pod "+Number(s.rsi_sell_level).toFixed(1) : "VYPNUTÝ"}.</li><li>HMA RED EXIT ${s.hma_rsi_red_exit_enabled ? "ZAPNUTÝ – predaj po uzavretí sviečky pri červenej "+hma : "VYPNUTÝ"}.</li></ul><b>SPOLOČNÉ OCHRANY</b><ul>${common}</ul>`;
+                }
+            }
             setPill("q-sl-enabled", s.sl_enabled);
             setPill("q-be-enabled", s.be_enabled);
             setPill("q-ttp-enabled", s.ttp_enabled);
