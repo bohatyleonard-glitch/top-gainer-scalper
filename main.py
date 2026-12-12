@@ -84,15 +84,14 @@ ALLOWED_TIMEFRAMES = ["3m", "5m", "8m", "10m", "15m", "20m", "30m", "45m", "1h",
 SUB_15M_TIMEFRAMES = {"3m", "5m", "8m", "10m"}
 ALLOWED_BUDGET_CAPS = [500, 1000, 2000, 3000, 5000, 10000]
 
-EXCLUDED_SYMBOLS = {
-    "BTC-USDC", "ETH-USDC",
-    "USDT-USDC", "DAI-USDC", "FDUSD-USDC",
-    "ZEC-USDC", "ENA-USDC", "LIT-USDC", "CT-USDC",
-    "XMSTR-USDC", "XSOXL-USDC", "XANT-USDC",
-    "HYPE-USDC", "TAO-USDC", "XRP-USDC",
-    "XNVDA-USDC", "RENDER-USDC", "XVID-USDC", "PEPE-USDC",
-    "XSKHY-USDC",
+# Vylucujeme iba BTC, ETH a stabilne meny ako BASE assety v USDC paroch.
+# Zoznam sa pouziva spolu s kontrolou instType=SPOT a state=live z OKX.
+STABLECOIN_BASES = {
+    "USDT", "USDC", "DAI", "FDUSD", "USDE", "USDS", "TUSD", "USDP",
+    "PYUSD", "USDD", "FRAX", "LUSD", "GUSD", "EURC", "EURS", "USTC",
+    "UST", "USDJ", "USDK", "USDX", "USDSB", "USD1", "RLUSD", "BUSD",
 }
+EXCLUDED_SYMBOLS = {"BTC-USDC", "ETH-USDC"}
 DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
 DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
@@ -604,7 +603,9 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
     if first_res.get("code") == "0":
         return first_res
 
-    is_transient_503 = str(first_res.get("code")) in {"503", "-1"} or "503" in str(first_res.get("msg", ""))
+    # POST objednavky nikdy automaticky neopakujeme na inom hoste: pri timeout/503
+    # mohla prva burza objednavku prijat a retry by vytvoril duplicitny obchod.
+    is_transient_503 = method.upper() == "GET" and (str(first_res.get("code")) in {"503", "-1"} or "503" in str(first_res.get("msg", "")))
     if is_transient_503:
         for fb in fallback_bases:
             fb_res = _okx_single_base_request_sync(fb, method, request_path, body)
@@ -642,12 +643,11 @@ def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -
                     item_ccy = str(item.get("ccy", "")).upper()
                     if not item_ccy:
                         continue
+                    # Na obchodovanie pouzivame iba skutocne dostupny zostatok,
+                    # nie equity/cash balance, ktore mozu zahrnat zamknute prostriedky.
                     avail = safe_float(item.get("availBal"), 0.0)
-                    cash = safe_float(item.get("cashBal"), 0.0)
-                    eq = safe_float(item.get("eq"), 0.0)
-                    best_val = max(avail, cash, eq)
-                    if best_val > balances_by_ccy.get(item_ccy, 0.0):
-                        balances_by_ccy[item_ccy] = best_val
+                    if avail > balances_by_ccy.get(item_ccy, 0.0):
+                        balances_by_ccy[item_ccy] = avail
 
             if balances_by_ccy.get(preferred, 0.0) > 0:
                 ACTIVE_BALANCE_CCY = preferred
@@ -655,13 +655,7 @@ def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -
                 _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
                 return val
 
-            for fallback_ccy in ["USDC", "USDT"]:
-                if balances_by_ccy.get(fallback_ccy, 0.0) > 0:
-                    ACTIVE_BALANCE_CCY = fallback_ccy
-                    val = balances_by_ccy[fallback_ccy]
-                    _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
-                    return val
-
+            # APEX obchoduje USDC pary: USDT sa nesmie ticho pouzit ako nahrada rozpoctu.
             ACTIVE_BALANCE_CCY = preferred
             _BALANCE_CACHE[preferred] = (now_ts, 0.0, ACTIVE_BALANCE_CCY)
             return 0.0
@@ -778,24 +772,41 @@ def calculate_stats() -> dict:
 
 
 def update_top_liquid_symbols_sync():
+    """Dynamicky vyber najlikvidnejsich USDC spot parov, ktore OKX oznacuje ako live."""
     global TOP_LIQUID_SYMBOLS
     try:
-        res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
-        if res.get("code") != "0" or not res.get("data"):
+        inst_res = okx_public_request_sync("/api/v5/public/instruments?instType=SPOT")
+        tick_res = okx_public_request_sync("/api/v5/market/tickers?instType=SPOT")
+        if inst_res.get("code") != "0" or tick_res.get("code") != "0":
+            log_event(f"Top tokeny: OKX metadata/tickers chyba (instruments={inst_res.get('code')}, tickers={tick_res.get('code')}); ponechavam posledny platny zoznam.")
             return
+        live_usdc = set()
+        for item in inst_res.get("data", []):
+            inst = str(item.get("instId") or "").upper()
+            base = str(item.get("baseCcy") or "").upper()
+            quote = str(item.get("quoteCcy") or "").upper()
+            state = str(item.get("state") or "").lower()
+            if quote == "USDC" and base and base not in STABLECOIN_BASES and base not in {"BTC", "ETH"} and state == "live":
+                live_usdc.add(inst)
         candidates = []
-        for t in res["data"]:
-            inst = t.get("instId", "")
-            if inst.endswith("-USDC") and inst not in EXCLUDED_SYMBOLS:
-                vol_ccy = safe_float(t.get("volCcy24h"), 0.0)
-                if vol_ccy >= 500000.0:
-                    candidates.append((vol_ccy, inst))
+        for ticker in tick_res.get("data", []):
+            inst = str(ticker.get("instId") or "").upper()
+            if inst not in live_usdc:
+                continue
+            quote_volume = safe_float(ticker.get("volCcy24h"), 0.0)
+            last_price = safe_float(ticker.get("last"), 0.0)
+            if quote_volume > 0 and last_price > 0:
+                candidates.append((quote_volume, inst))
         candidates.sort(key=lambda x: x[0], reverse=True)
-        top = [inst for _, inst in candidates[:20] if inst not in EXCLUDED_SYMBOLS]
-        if len(top) >= 5:
-            TOP_LIQUID_SYMBOLS = top
+        selected = [inst for _, inst in candidates[:20]]
+        # Ak je realne dostupnych menej ako 20, zobrazime presny pocet. Ziadny fiktivny fallback.
+        if selected:
+            old = list(TOP_LIQUID_SYMBOLS)
+            TOP_LIQUID_SYMBOLS = selected
+            if old != selected:
+                log_event(f"Top 20 USDC spot universe aktualizovany: {len(selected)} parov (BTC/ETH/stablecoiny vylucene).", persist=True)
         else:
-            TOP_LIQUID_SYMBOLS = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS]
+            log_event("Top tokeny: OKX nevratil ziadny vhodny USDC spot par; ponechavam posledny platny zoznam.")
     except Exception as e:
         log_event(f"Chyba pri aktualizacii top symbolov: {e}")
 
@@ -1377,7 +1388,7 @@ def tax_record_order(order_response: dict, symbol: str, side: str, requested_sz:
             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(ord_id) DO UPDATE SET
             state=excluded.state, raw_json=excluded.raw_json""",
             (ord_id, symbol, side.lower(), str(item.get("clOrdId") or ""), source,
-             str(requested_sz), str(item.get("sCode") or "accepted"),
+             str(requested_sz), "accepted",
              datetime.now(timezone.utc).isoformat(), json.dumps(order_response, ensure_ascii=False)))
         db.commit()
     return ord_id
@@ -1394,14 +1405,46 @@ async def sync_order_fills(ord_id: str, symbol: str):
     """Nacita fills priradene k objednavke; trade_id je primarny kluc proti duplicitam."""
     if not ord_id or not symbol:
         return 0
-    path = "/api/v5/trade/fills?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id, "limit": "100"})
-    res = await okx_request("GET", path)
-    if res.get("code") != "0":
-        log_event(f"Tax Records: nepodarilo sa nacitat fills pre {symbol}/{ord_id}: {res.get('msg','OKX chyba')}")
-        return 0
+    detail_path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id})
+    detail_res = await okx_request("GET", detail_path)
+    if detail_res.get("code") == "0" and detail_res.get("data"):
+        state = str(detail_res["data"][0].get("state") or "unknown")
+        with _tax_db() as db:
+            db.execute("UPDATE orders SET state=?, raw_json=? WHERE ord_id=?",
+                       (state, json.dumps(detail_res["data"][0], ensure_ascii=False), ord_id))
+    # OKX vracia najviac 100 fillov na stranu; stránkujeme cez tradeId,
+    # aby veľké objednávky neprišli o staršie vykonania.
+    all_fills = []
+    after_trade_id = ""
+    seen_trade_ids = set()
+    for _page in range(100):
+        params = {"instId": symbol, "ordId": ord_id, "limit": "100"}
+        if after_trade_id:
+            params["after"] = after_trade_id
+        path = "/api/v5/trade/fills?" + urllib.parse.urlencode(params)
+        res = await okx_request("GET", path)
+        if res.get("code") != "0":
+            log_event(f"Tax Records: nepodarilo sa nacitat fills pre {symbol}/{ord_id}: {res.get('msg','OKX chyba')}")
+            return 0
+        page = res.get("data") or []
+        if not page:
+            break
+        fresh = []
+        for item in page:
+            tid = str(item.get("tradeId") or "").strip()
+            if tid and tid not in seen_trade_ids:
+                seen_trade_ids.add(tid)
+                fresh.append(item)
+        all_fills.extend(fresh)
+        if len(page) < 100 or not fresh:
+            break
+        next_cursor = str(page[-1].get("tradeId") or "").strip()
+        if not next_cursor or next_cursor == after_trade_id:
+            break
+        after_trade_id = next_cursor
     inserted = 0
     with _tax_db() as db:
-        for f in (res.get("data") or []):
+        for f in all_fills:
             trade_id = str(f.get("tradeId") or "").strip()
             if not trade_id:
                 continue
@@ -1438,7 +1481,10 @@ async def sync_order_fills(ord_id: str, symbol: str):
 async def sync_recent_trade_fills():
     try:
         with _tax_db() as db:
-            rows = db.execute("SELECT ord_id, inst_id FROM orders ORDER BY created_at DESC LIMIT 100").fetchall()
+            rows = db.execute("""SELECT ord_id, inst_id FROM orders
+                WHERE lower(COALESCE(state,'')) NOT IN ('filled','canceled')
+                UNION
+                SELECT ord_id, inst_id FROM (SELECT ord_id, inst_id FROM orders ORDER BY created_at DESC LIMIT 500)""").fetchall()
         for row in rows:
             await sync_order_fills(str(row["ord_id"]), str(row["inst_id"]))
             await asyncio.sleep(0.15)
@@ -1839,6 +1885,48 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
+async def wait_for_okx_order_terminal(symbol: str, ord_id: str, timeout_sec: float = 12.0) -> dict:
+    """Overi skutocny stav objednavky; pri timeout zrusí nevyplneny zvysok a znovu overi stav."""
+    deadline = time.time() + timeout_sec
+    last = {}
+    while time.time() < deadline:
+        path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id})
+        res = await okx_request("GET", path)
+        if res.get("code") == "0" and res.get("data"):
+            last = res["data"][0]
+            state = str(last.get("state") or "").lower()
+            if state in {"filled", "canceled"}:
+                return last
+        await asyncio.sleep(0.8)
+    if last and str(last.get("state") or "").lower() == "live":
+        cancel_body = json.dumps({"instId": symbol, "ordId": ord_id})
+        await okx_request("POST", "/api/v5/trade/cancel-order", cancel_body)
+        for _ in range(8):
+            path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": symbol, "ordId": ord_id})
+            res = await okx_request("GET", path)
+            if res.get("code") == "0" and res.get("data"):
+                last = res["data"][0]
+                if str(last.get("state") or "").lower() in {"filled", "canceled"}:
+                    break
+            await asyncio.sleep(0.8)
+    return last
+
+
+def _order_item_accepted(response: dict) -> tuple[bool, str]:
+    if str(response.get("code")) != "0":
+        return False, str(response.get("msg") or f"OKX code={response.get('code')}")
+    items = response.get("data") or []
+    if not items:
+        return False, "OKX vratil prazdne data bez ordId"
+    item = items[0]
+    subcode = str(item.get("sCode") or "0")
+    if subcode != "0":
+        return False, str(item.get("sMsg") or f"OKX sCode={subcode}")
+    if not str(item.get("ordId") or "").strip():
+        return False, "OKX nepotvrdil ordId"
+    return True, "accepted"
+
+
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
@@ -1883,25 +1971,33 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
 
         order_body = json.dumps({
-            "instId": okx_symbol,
-            "tdMode": "cash",
-            "side": "buy",
-            "ordType": "market",
-            "sz": formatted_sz,
+            "instId": okx_symbol, "tdMode": "cash", "side": "buy",
+            "ordType": "market", "tgtCcy": "base_ccy", "sz": formatted_sz,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0":
-            err_msg = order_res.get("msg", "Neznama chyba OKX")
-            rejected_at_ts = time.time()
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+        accepted, err_msg = _order_item_accepted(order_res)
+        if not accepted:
+            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+            log_event(f"Par {okx_symbol} odmietnuty: {err_msg}; odpoved={json.dumps(order_res, ensure_ascii=False)[:700]} - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.", persist=True)
             return
 
         order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_sz, source)
-        if order_id:
-            asyncio.create_task(sync_order_fills(order_id, okx_symbol))
-        # Cooldown sa nastavi az po nacitani realneho BUY fillu v sync_order_fills().
-        coin_amount = float(formatted_sz)
+        if not order_id:
+            log_event(f"KRITICKE: BUY {okx_symbol} prijaty OKX, ale chyba ordId; pozastavujem dalsi nakup tohto paru.", persist=True)
+            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+            return
+        order_state = await wait_for_okx_order_terminal(okx_symbol, order_id)
+        await sync_order_fills(order_id, okx_symbol)
+        if str(order_state.get("state") or "").lower() not in {"filled", "canceled"}:
+            log_event(f"KRITICKE: BUY {okx_symbol}/{order_id} nema potvrdeny konecny stav ({order_state.get('state','neznamy')}); dalsie nakupy paru pozastavene.", persist=True)
+            DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+            return
+        coin_amount = safe_float(order_state.get("accFillSz"), 0.0)
+        avg_fill_price = safe_float(order_state.get("avgPx"), 0.0)
+        if coin_amount <= 0 or avg_fill_price <= 0:
+            log_event(f"BUY {okx_symbol}/{order_id}: bez potvrdeneho fillu (stav={order_state.get('state','neznamy')}); lokalnu poziciu nevytvaram.", persist=True)
+            return
+        current_price = avg_fill_price
         actual_spent_usdc = coin_amount * current_price
         entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
         init_net_usdc = -total_fee_est
@@ -2007,6 +2103,54 @@ async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
     return None
 
 
+async def reconcile_restored_positions() -> bool:
+    """Fail-safe kontrola ulozenych pozicii proti dostupnym OKX zostatkom pri starte.
+
+    Pri nezhode pozicie automaticky nemaže ani neupravuje; zastavi nove obchody,
+    aby bot neotváral ďalšie pozície, kým sa nezrovnalosť nevyrieši.
+    """
+    global IS_BOT_ACTIVE
+    # Po restarte nesmie bot pokračovať, ak na OKX ostali živé spot objednávky.
+    pending_res = await okx_request("GET", "/api/v5/trade/orders-pending?instType=SPOT")
+    if pending_res.get("code") != "0":
+        IS_BOT_ACTIVE = False
+        log_event(f"KRITICKE STARTUP: neviem overit otvorene objednavky OKX ({pending_res.get('msg','API chyba')}); bot pozastaveny.", persist=True)
+        save_persistent_data()
+        return False
+    pending = pending_res.get("data") or []
+    if pending:
+        IS_BOT_ACTIVE = False
+        ids = ", ".join(str(x.get("instId") or x.get("ordId") or "? ") for x in pending[:10])
+        log_event(f"KRITICKE STARTUP: OKX ma {len(pending)} otvorenych spot objednavok ({ids}). Automaticky ich nerusim; bot pozastaveny na rucnu kontrolu.", persist=True)
+        save_persistent_data()
+        return False
+    if not ACTIVE_TRADES:
+        return True
+    ok = True
+    for coin, trade in list(ACTIVE_TRADES.items()):
+        expected = safe_float(trade.get("amount"), 0.0)
+        min_sz = safe_float(trade.get("min_sz"), 0.0)
+        actual = await fetch_coin_available_balance(coin)
+        if actual is None:
+            ok = False
+            log_event(f"KRITICKE STARTUP: neviem overit zostatok {coin} na OKX; poziciu ponechavam a pozastavujem obchodovanie.", persist=True)
+            continue
+        tolerance = max(min_sz * 0.51, expected * 0.01, 1e-10)
+        if expected <= 0 or actual + tolerance < expected:
+            ok = False
+            log_event(f"KRITICKE STARTUP: nesulad pozicie {coin}: APEX eviduje {expected:.10f}, OKX available {actual:.10f}. Poziciu nemenim; nove obchody sa pozastavia do kontroly.", persist=True)
+        elif actual + tolerance < expected + min_sz:
+            # Len upozornenie: dostupný zostatok je približne rovnaký ako evidovaný.
+            log_event(f"STARTUP kontrola {coin}: OKX available {actual:.10f}, APEX eviduje {expected:.10f}.", persist=True)
+    if not ok:
+        IS_BOT_ACTIVE = False
+        save_persistent_data()
+        log_event("BOT POZASTAVENY: po restarte sa nepodarilo bezpečne zosúladiť všetky uložené pozície s OKX.", persist=True)
+    else:
+        log_event(f"STARTUP kontrola OK: {len(ACTIVE_TRADES)} obnovene pozicie zodpovedaju dostupnym zostatkom OKX.", persist=True)
+    return ok
+
+
 async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = ""):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SELL_CANDLE_TS
     async with trade_lock:
@@ -2034,16 +2178,18 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
             real_avail = await fetch_coin_available_balance(coin)
             if real_avail is not None:
                 if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem zo zoznamu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                    trade["sell_retry_after"] = now_ts + 300.0
+                    log_event(f"POZOR: {symbol} ma na OKX dostupne iba {real_avail}, menej ako minSz {min_sz}. Poziciu NEODSTRAŇUJEM; vyzaduje kontrolu zostatku/dust.", persist=True)
                     save_persistent_data()
                     return
                 sell_amount = min(sell_amount, real_avail)
 
             fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
             if not fmt_sz:
-                fmt_sz = f"{sell_amount:.4f}"
+                trade["sell_retry_after"] = now_ts + 300.0
+                log_event(f"Predaj {symbol} zastaveny: mnozstvo {sell_amount} nespĺňa lotSz/minSz ({lot_sz}/{min_sz}); pozicia zostava evidovana.", persist=True)
+                save_persistent_data()
+                return
 
             order_body = json.dumps({
                 "instId": symbol,
@@ -2053,23 +2199,61 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 "sz": fmt_sz,
             })
             sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0":
+            accepted, err_msg = _order_item_accepted(sell_res)
+            if not accepted:
                 fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
                 trade["sell_fail_count"] = fail_cnt
-                trade["sell_retry_after"] = now_ts + 30.0
-                if fail_cnt >= 10:
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
-                    save_persistent_data()
-                else:
-                    log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
+                trade["sell_retry_after"] = now_ts + min(120.0, 5.0 * fail_cnt)
+                log_event(f"Predaj {symbol} odmietnuty ({err_msg}) - pokus #{fail_cnt}; pozicia zostava sledovana.", persist=True)
+                save_persistent_data()
                 return
 
-            sell_ok = True
             order_id = tax_record_order(sell_res, symbol, "sell", fmt_sz, "EXIT")
-            if order_id:
-                asyncio.create_task(sync_order_fills(order_id, symbol))
+            if not order_id:
+                trade["sell_retry_after"] = now_ts + 30.0
+                log_event(f"KRITICKE: SELL {symbol} prijaty, ale chyba ordId; pozicia zostava sledovana.", persist=True)
+                save_persistent_data()
+                return
+            order_state = await wait_for_okx_order_terminal(symbol, order_id)
+            await sync_order_fills(order_id, symbol)
+            if str(order_state.get("state") or "").lower() not in {"filled", "canceled"}:
+                trade["sell_retry_after"] = time.time() + 30.0
+                log_event(f"KRITICKE: SELL {symbol}/{order_id} nema potvrdeny konecny stav ({order_state.get('state','neznamy')}); pozicia zostava sledovana.", persist=True)
+                save_persistent_data()
+                return
+            sold_amount = safe_float(order_state.get("accFillSz"), 0.0)
+            avg_sell_price = safe_float(order_state.get("avgPx"), 0.0)
+            if sold_amount <= 0 or avg_sell_price <= 0:
+                trade["sell_retry_after"] = time.time() + 30.0
+                log_event(f"SELL {symbol}/{order_id}: bez potvrdeneho fillu (stav={order_state.get('state','neznamy')}); pozicia zostava sledovana.", persist=True)
+                save_persistent_data()
+                return
+            curr_p = avg_sell_price
+            # Po vykonani predaja znovu nacitame skutocny volny zostatok.
+            # Rozdiel moze vzniknut fee v base mene alebo ciastocnym fillom.
+            await asyncio.sleep(0.6)
+            remaining = await fetch_coin_available_balance(coin)
+            if remaining is None:
+                trade["sell_retry_after"] = time.time() + 30.0
+                log_event(f"KRITICKE: po SELL {symbol} neviem overit zvysny zostatok; poziciu ponechavam evidovanu.", persist=True)
+                save_persistent_data()
+                return
+            if remaining >= min_sz:
+                trade["amount"] = remaining
+                trade["sell_fail_count"] = 0
+                trade["sell_retry_after"] = time.time() + 2.0
+                trade.pop("dust", None)
+                log_event(f"Ciastocny SELL {symbol}: vyplnene {sold_amount:.8f}, na OKX zostava {remaining:.8f}; pozicia ostava otvorena.", persist=True)
+                save_persistent_data()
+                return
+            if remaining > 0:
+                trade["amount"] = remaining
+                trade["dust"] = True
+                trade["sell_retry_after"] = 0.0
+                log_event(f"DUST {symbol}: po predaji zostalo {remaining:.10f}, menej ako minSz {min_sz}. Zostatok ponechavam evidovany; automaticky ho neodstranujem.", persist=True)
+                save_persistent_data()
+                return
+            sell_ok = True
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
             gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
@@ -2153,6 +2337,9 @@ async def positions_exit_monitor_loop():
                 if coin not in ACTIVE_TRADES:
                     continue
                 trade = ACTIVE_TRADES[coin]
+                if trade.get("dust", False):
+                    # Zostatok pod minSz sa nesmie ticho zahodit ani opakovane predavat.
+                    continue
                 symbol = trade["market_pair"]
 
                 ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
@@ -2366,6 +2553,7 @@ async def lifespan(app: FastAPI):
         log_event(f"Tax Records: uvodna zaloha zlyhala: {e}")
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
+        await reconcile_restored_positions()
     await update_top_liquid_symbols()
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
     log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live data / Demo ucet) spusteny | Stav: {STATE_FILE}", persist=True)
@@ -4217,7 +4405,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <div class="card-head">
                     <div class="card-head-left">
                         <span class="step-badge">3</span>
-                        <h2>Skenovanie Top 20 tokenov</h2>
+                        <h2>Skenovanie Top 20 likvidnych tokenov</h2>
                     </div>
                     <div class="scanner-meta">
                         <span style="cursor:pointer;" onclick="refreshStatus()" title="Obnoviť dáta">↻ Aktualizované: <b id="scanner-updated-time" style="color:var(--text-white);font-family:var(--font-mono);">--:--:--</b></span>
