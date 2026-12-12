@@ -98,7 +98,7 @@ DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
 DEMO_REJECTED_COOLDOWN_SEC = 1800.0
 
 # --- GLOBALNY STAV BOTA ---
-IS_BOT_ACTIVE = True
+IS_BOT_ACTIVE = False
 CURRENT_TIMEFRAME = "15M"
 CURRENT_STAGE = "STAV: RSI Long Engine pripraveny (Live OKX sviecky + Demo exekucia)..."
 LAST_BALANCE_ERROR_LOG_TS = 0.0
@@ -138,19 +138,19 @@ SETTINGS = {
     "require_fresh_buy_after_exit": True,
     "simulate_fees": True,
     "taker_fee_pct": 0.10,
-    "candle_type": "normal",
+    "candle_type": "heikin_ashi",
     "rsi_enabled": True,
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
     "rsi_buy1_enabled": True,
-    "rsi_buy1_level": 30.0,
+    "rsi_buy1_level": 35.0,
     "rsi_buy2_enabled": True,
     "rsi_buy2_level": 40.0,
     "rsi_buy3_enabled": True,
-    "rsi_buy3_level": 50.0,
+    "rsi_buy3_level": 48.0,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
-    "rsi_sell_exit_enabled": True,
+    "rsi_sell_exit_enabled": False,
     "rsi_sell_exit_migrated_v2": True,
     "rsi_smooth_enabled": False,
     "rsi_smooth_type": "EMA",
@@ -158,18 +158,18 @@ SETTINGS = {
     "trend_ma_enabled": False,
     "hma_rsi_filter_enabled": True,
     "trend_ma_type": "HMA",
-    "trend_ma_len": 65,
+    "trend_ma_len": 24,
     "trend_ma_src": "close",
     "trend_ma_slope_bars": 1,
     "trend_ma_require_price_pos": True,
     "trend_ma_use_neutral": False,
     "operator_notes": "",
     "sl_enabled": True,
-    "sl_pct": 1.2,
+    "sl_pct": 2.55,
     "candle_sl_enabled": False,
     "candle_sl_lookback": 2,
     "ttp_enabled": True,
-    "ttp_lock_pct": 1.0,
+    "ttp_lock_pct": 1.05,
     "ttp_trail_pct": 0.35,
     "be_enabled": False,
     "be_activation_pct": 0.50,
@@ -259,6 +259,8 @@ def save_persistent_data():
         _ensure_parent_dir(STATE_FILE)
         _prune_old_logs()
         payload = {
+            "strategy_profile_version": 1,
+            "current_timeframe": CURRENT_TIMEFRAME,
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
             "last_signal_ts": LAST_EXECUTED_SIGNAL_CANDLE_TS,
@@ -280,7 +282,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, HMA_WAS_RED_AFTER_EXIT, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, CURRENT_TIMEFRAME, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, HMA_WAS_RED_AFTER_EXIT, CLOSED_TRADES_HISTORY, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -288,13 +290,39 @@ def load_persistent_data():
             payload = json.load(f)
         if not isinstance(payload, dict):
             return
+        saved_tf = str(payload.get("current_timeframe", "15M")).lower().strip()
+        if saved_tf in {x.lower() for x in ALLOWED_TIMEFRAMES}:
+            CURRENT_TIMEFRAME = saved_tf.upper()
         saved_settings = payload.get("settings")
         if isinstance(saved_settings, dict):
             for k, v in saved_settings.items():
                 if k in SETTINGS:
                     SETTINGS[k] = v
+            if int(safe_float(payload.get("strategy_profile_version"), 0)) < 1:
+                SETTINGS.update({
+                    "candle_type": "heikin_ashi",
+                    "rsi_len": 14,
+                    "rsi_buy1_enabled": True,
+                    "rsi_buy1_level": 35.0,
+                    "rsi_buy2_enabled": True,
+                    "rsi_buy2_level": 40.0,
+                    "rsi_buy3_enabled": True,
+                    "rsi_buy3_level": 48.0,
+                    "rsi_sell_exit_enabled": False,
+                    "trend_ma_type": "HMA",
+                    "trend_ma_len": 24,
+                    "trend_ma_src": "close",
+                    "trend_ma_slope_bars": 1,
+                    "trend_ma_require_price_pos": True,
+                    "hma_rsi_filter_enabled": True,
+                    "sl_enabled": True,
+                    "sl_pct": 2.55,
+                    "ttp_enabled": True,
+                    "ttp_lock_pct": 1.05,
+                    "ttp_trail_pct": 0.35,
+                    "be_enabled": False,
+                })
             if not saved_settings.get("rsi_sell_exit_migrated_v2", False):
-                SETTINGS["rsi_sell_exit_enabled"] = True
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
             if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
                 SETTINGS["candle_type"] = "normal"
@@ -2617,7 +2645,11 @@ async def top_symbols_updater_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global IS_BOT_ACTIVE
     load_persistent_data()
+    # Safety: po každom reštarte Renderu sa obchodovanie spustí až po ručnom kliknutí ŠTART.
+    IS_BOT_ACTIVE = False
+    save_persistent_data()
     init_trade_history_db()
     try:
         create_trade_backup()
@@ -2807,6 +2839,7 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
+        save_persistent_data()
         log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
         return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME})
     return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
