@@ -662,6 +662,20 @@ async def get_instrument_rules(inst_id: str) -> tuple[float, float]:
     return await asyncio.to_thread(get_instrument_rules_sync, inst_id)
 
 
+def get_instrument_tick_size_sync(inst_id: str) -> float:
+    try:
+        res = okx_public_request_sync(f"/api/v5/public/instruments?instType=SPOT&instId={inst_id}")
+        if res.get("code") == "0" and res.get("data"):
+            return max(1e-12, safe_float(res["data"][0].get("tickSz"), 0.0001))
+    except Exception:
+        pass
+    return 0.0001
+
+
+async def get_instrument_tick_size(inst_id: str) -> float:
+    return await asyncio.to_thread(get_instrument_tick_size_sync, inst_id)
+
+
 def format_amount(raw_amount: float, lot_sz: float, min_sz: float) -> str | None:
     if raw_amount < min_sz or lot_sz <= 0:
         return None
@@ -1227,24 +1241,45 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if safe_budget < 5.0:
             log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
+        # Price-protected spot entry: use the current best ask as reference and
+        # never submit a buy limit above +0.10% of that ask.
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
         if ticker_res.get("code") != "0" or not ticker_res.get("data"):
-            log_event(f"Nepodarilo sa ziskat live cenu pre {okx_symbol}")
+            log_event(f"Nepodarilo sa ziskat live cenu pre {okx_symbol}; nakup preskoceny.", persist=True)
             return
-        current_price = safe_float(ticker_res["data"][0]["last"])
-        if current_price <= 0:
+        ticker = ticker_res["data"][0]
+        current_price = safe_float(ticker.get("last"))
+        reference_ask = safe_float(ticker.get("askPx"))
+        if current_price <= 0 or reference_ask <= 0:
+            log_event(f"Neplatna posledna/ask cena pre {okx_symbol}; nakup preskoceny.", persist=True)
             return
-        # Estimate base quantity only to check the exchange's minimum tradable size.
-        # OKX receives the USDC quote amount below and determines the actual token fill.
-        raw_amount = safe_budget / current_price
+
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        if raw_amount < min_sz:
-            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
+        tick_sz = await get_instrument_tick_size(okx_symbol)
+        max_buy_price = reference_ask * 1.001  # confirmed user limit: +0.10%
+        # Round DOWN so tick-size normalization can never exceed the 0.10% ceiling.
+        limit_price = math.floor((max_buy_price + 1e-12) / tick_sz) * tick_sz
+        if limit_price <= 0 or limit_price > max_buy_price + 1e-10:
+            log_event(f"Neplatny cenovy limit pre {okx_symbol}; nakup preskoceny.", persist=True)
             return
-        quote_order_size = f"{math.floor(safe_budget * 100) / 100:.2f}"
+
+        # For a spot LIMIT buy, OKX sz is base currency (token), not quote USDC.
+        quote_budget = math.floor(safe_budget * 100) / 100
+        raw_amount = quote_budget / limit_price
+        amount_steps = math.floor((raw_amount + 1e-12) / lot_sz)
+        base_order_size = amount_steps * lot_sz
+        if base_order_size < min_sz:
+            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})", persist=True)
+            return
+        # Avoid float artifacts and retain enough decimal places for OKX lotSz.
+        size_decimals = max(0, min(12, int(math.ceil(-math.log10(lot_sz))) if lot_sz < 1 else 0))
+        limit_px_decimals = max(0, min(12, int(math.ceil(-math.log10(tick_sz))) if tick_sz < 1 else 0))
+        base_order_size_str = f"{base_order_size:.{size_decimals}f}"
+        limit_price_str = f"{limit_price:.{limit_px_decimals}f}"
 
         cl_ord_id = "B" + str(time.time_ns())[-30:]
-        order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "market", "sz": quote_order_size, "tgtCcy": "quote_ccy", "banAmend": True, "clOrdId": cl_ord_id})
+        order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "limit", "px": limit_price_str, "sz": base_order_size_str, "clOrdId": cl_ord_id})
+        log_event(f"CENOVA OCHRANA {okx_symbol}: ask={reference_ask:.10g}, max cena={max_buy_price:.10g}, limit={limit_price_str}, limit +0.10%, rozpocet={quote_budget:.2f} USDC", persist=True)
         try:
             order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         except Exception as e:
@@ -1256,6 +1291,22 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Nakup {okx_symbol} odmietnuty OKX: {order_res.get('msg', '')} {post_item.get('sMsg', '')}", persist=True)
             return
         detail = await _confirm_okx_order(okx_symbol, order_res, cl_ord_id)
+        if not detail:
+            # A limit order may remain open/partially filled. Cancel its remainder,
+            # then reconcile the final exchange state before recording any position.
+            latest = await _get_okx_order_details(okx_symbol, cl_ord_id=cl_ord_id)
+            if latest and str(latest.get("state", "")).lower() in {"filled", "canceled"}:
+                detail = latest
+            elif latest:
+                cancel_args = {"instId": okx_symbol, "clOrdId": cl_ord_id}
+                if latest.get("ordId"):
+                    cancel_args["ordId"] = str(latest["ordId"])
+                cancel_payload = json.dumps(cancel_args)
+                try:
+                    await okx_request("POST", "/api/v5/trade/cancel-order", cancel_payload)
+                except Exception as cancel_err:
+                    log_event(f"Zrusenie zvysku limitneho nakupu {okx_symbol} sa nepodarilo potvrdit: {cancel_err}", persist=True)
+                detail = await _confirm_okx_order(okx_symbol, {"data": [{"ordId": latest.get("ordId", "")}]}, cl_ord_id, attempts=8)
         if not detail:
             ACTIVE_TRADES[coin_name] = {"market_pair": okx_symbol, "pending_order": cl_ord_id, "pending_side": "buy", "pending_since": time.time(), "amount": 0.0, "entry_price": current_price, "current_price": current_price, "source": source}
             save_persistent_data()
@@ -1270,7 +1321,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"NAKUP {okx_symbol}: OKX stav={state}, ale bez potvrdeneho vyplneneho mnozstva. Obchod nevytvaram.", persist=True)
             return
         if state != "filled":
-            # A market order that ends canceled/partial is recorded only for its actual filled part.
+            # A protected limit order may be partially filled before its remainder is canceled.
             log_event(f"NAKUP {okx_symbol}: ciastocne vyplnenie ({filled_gross}); spracuvam len realny fill.", persist=True)
         actual_amount = filled_gross + fee if fee_ccy == coin_name else filled_gross
         if actual_amount <= 0:
