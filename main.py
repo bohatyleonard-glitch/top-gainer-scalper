@@ -11,7 +11,6 @@ import hmac
 import json
 import math
 import os
-import re
 import time
 import urllib.error
 import urllib.parse
@@ -303,6 +302,8 @@ def load_persistent_data():
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
             if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
                 SETTINGS["candle_type"] = "normal"
+            saved_budget = int(safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
+            SETTINGS["max_budget_cap"] = float(saved_budget if saved_budget in ALLOWED_BUDGET_CAPS else 1000)
             if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
@@ -1751,6 +1752,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             if reset_condition and not cycle_reset_seen:
                 HMA_CYCLE_RESET_SEEN[coin_key] = True
                 cycle_reset_seen = True
+                save_persistent_data()
                 log_event(
                     f"HMA CYKLUS RESET [{coin_key}]: potvrdený pokles pod HMA({trend_ma_len}) "
                     f"alebo červená HMA; čakám na nový uzavretý návrat nad zelenú HMA.",
@@ -2025,7 +2027,10 @@ def _check_rsi_hma_green_now_impl(symbol: str) -> tuple[bool, str]:
     slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
     require_price_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
     use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
-    only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
+    strategy_mode = str(SETTINGS.get("strategy_mode", "RSI")).upper().strip()
+    if strategy_mode == "RSI" and not bool(SETTINGS.get("hma_rsi_filter_enabled", True)):
+        return True, "RSI režim: HMA nákupná poistka je vypnutá"
+    only_conf = (strategy_mode == "HMA") or bool(SETTINGS.get("rsi_only_confirmed", True))
     min_needed = max(35, ma_len + slope_bars + 15)
 
     res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf}&limit=300")
@@ -2044,6 +2049,16 @@ def _check_rsi_hma_green_now_impl(symbol: str) -> tuple[bool, str]:
     )
     if not info.get("ready") or int(info.get("trend_state", 0)) != 1:
         return False, f"HMA poistka: HMA({ma_len}) je {info.get('color_label', 'NEUTRAL')} – BUY zablokovany"
+
+    # V čistej HMA stratégii nesmie ani manuálny/sekundárny BUY obísť
+    # ochranu nového cyklu po prepnutí RSI -> HMA.
+    if strategy_mode == "HMA":
+        coin_key = symbol.split("-")[0]
+        if not bool(HMA_CYCLE_RESET_SEEN.get(coin_key, False)):
+            return False, (
+                f"HMA nový cyklus ešte nie je potvrdený pre {coin_key}: "
+                f"najprv čakám na uzavretie pod HMA({ma_len}) alebo červenú HMA"
+            )
 
     # Pôvodná doplnková 15M HMA poistka pre 3m/5m ostáva zachovaná.
     if tf in {"3m", "5m"}:
@@ -2084,17 +2099,26 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
         log_event(f"BUY kontrola {okx_symbol}: {hma_message}.")
 
-        free_capital = await fetch_account_capital("USDC")
-        budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-        allocated_capital_base = free_capital / max(1, max_allowed)
+        free_capital = await fetch_account_capital("USDC", force_refresh=True)
+        budget_cap = max(5.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
 
-        if SETTINGS.get("compounding_enabled", False):
-            safe_budget = allocated_capital_base * 0.98
-        else:
-            safe_budget = min(allocated_capital_base * 0.98, budget_cap)
+        # Tvrdý limit na JEDEN nákup. Compounding nesmie tento strop obísť.
+        # OKX SPOT market buy s tgtCcy=quote_ccy zadáva priamo sumu USDC,
+        # nie množstvo coinov, takže pohyb ceny medzi výpočtom a fillom
+        # nemení zadanú quote sumu. Rezerva pokrýva poplatok a drobnú odchýlku.
+        configured_fee_rate = max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10)) / 100.0
+        fee_reserve_rate = max(configured_fee_rate, 0.005)  # najmenej 0,50 % na poplatok
+        execution_reserve_rate = 0.005  # ďalších 0,50 % bezpečnostná rezerva
+        total_cost_factor = 1.0 + fee_reserve_rate + execution_reserve_rate
+        spendable_quote = min(budget_cap, free_capital) / total_cost_factor
+        quote_order_amount = math.floor(spendable_quote * 100.0) / 100.0
 
-        if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
+        if quote_order_amount < 5.0:
+            log_event(
+                f"Nedostatok dostupných USDC na bezpečný BUY {okx_symbol}: "
+                f"voľné {free_capital:.2f}, limit {budget_cap:.2f} USDC.",
+                persist=True,
+            )
             return
 
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
@@ -2106,12 +2130,17 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if current_price <= 0:
             return
 
-        raw_amount = safe_budget / current_price
+        # Pred odoslaním overíme, že odhadované množstvo spĺňa minSz burzy.
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-        if not formatted_sz:
-            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
+        estimated_base_amount = quote_order_amount / current_price
+        if estimated_base_amount + 1e-12 < min_sz:
+            log_event(
+                f"BUY {okx_symbol} zablokovaný: suma {quote_order_amount:.2f} USDC "
+                f"nedosahuje minimálne množstvo burzy ({min_sz} {coin_name}).",
+                persist=True,
+            )
             return
+        formatted_quote_sz = f"{quote_order_amount:.2f}"
 
         # Posledna kontrola tesne pred API POST; ak sa trend medzi vypoctom
         # rozpoctu a odoslanim zmenil, objednavku neposielame.
@@ -2122,7 +2151,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
 
         order_body = json.dumps({
             "instId": okx_symbol, "tdMode": "cash", "side": "buy",
-            "ordType": "market", "tgtCcy": "base_ccy", "sz": formatted_sz,
+            "ordType": "market", "tgtCcy": "quote_ccy", "sz": formatted_quote_sz,
+            "banAmend": True,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         accepted, err_msg = _order_item_accepted(order_res)
@@ -2131,7 +2161,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Par {okx_symbol} odmietnuty: {err_msg}; odpoved={json.dumps(order_res, ensure_ascii=False)[:700]} - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.", persist=True)
             return
 
-        order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_sz, source)
+        order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_quote_sz, source)
         if not order_id:
             log_event(f"KRITICKE: BUY {okx_symbol} prijaty OKX, ale chyba ordId; pozastavujem dalsi nakup tohto paru.", persist=True)
             DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
@@ -2866,6 +2896,7 @@ async def toggle_compounding():
 async def set_budget(amount: int):
     if amount in ALLOWED_BUDGET_CAPS:
         SETTINGS["max_budget_cap"] = float(amount)
+        save_persistent_data()
         log_event(f"Maximalny rozpocet zmeneny na: {amount} {ACTIVE_BALANCE_CCY}", persist=True)
         return JSONResponse({"status": "success", "max_budget_cap": amount})
     return JSONResponse({"status": "error", "message": "Neplatna hodnota rozpoctu."})
@@ -3140,238 +3171,14 @@ async def sell_now():
     return JSONResponse({"status": "success", "sold": sold})
 
 
-HTML_TEMPLATE_CONTENT = r"""<!doctype html>
-<html lang="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><title>APEX BOT · RSI + HMA</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
-<style>
-:root{--bg:#090909;--panel:#101010;--panel2:#141414;--line:#292929;--muted:#929292;--white:#f4f4f4;--orange:#ff7900;--green:#d8d8d8;--red:#ef5350;--mono:'IBM Plex Mono',monospace;--sans:Inter,Arial,sans-serif}
-*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#080808;color:var(--white);font-family:var(--sans);font-size:13px}body{overflow-x:hidden}.app{min-height:100vh;display:grid;grid-template-rows:70px 1fr}
-.top{height:70px;border-bottom:1px solid #303030;display:flex;align-items:center;gap:18px;padding:0 20px;background:#0b0b0b;position:sticky;top:0;z-index:20}
-.brand{display:flex;align-items:center;gap:12px;min-width:205px}.brandmark{width:48px;height:42px}.brandname{font-size:19px;font-weight:800;letter-spacing:.3px;color:var(--orange)}.brandsub{font-size:12px;color:#ddd;margin-top:2px}
-.topbtn,.tfbtn,.toolbtn{background:#111;border:1px solid #4a4a4a;color:#eee;border-radius:9px;padding:9px 13px;font:inherit;cursor:pointer}.topbtn:hover,.toolbtn:hover{border-color:var(--orange)}.statusdot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#eee;margin-right:8px}.topright{margin-left:auto;color:#ddd;font:13px var(--mono);display:flex;align-items:center;gap:12px}
-.layout{display:grid;grid-template-columns:184px minmax(0,1fr);min-height:calc(100vh - 70px)}
-.sidebar{border-right:1px solid #282828;padding:18px 12px;display:flex;flex-direction:column;gap:8px;background:#0b0b0b}.nav{border:0;background:transparent;color:#ddd;text-align:left;padding:13px 12px;border-radius:9px;font:500 14px var(--sans);cursor:pointer}.nav.active,.nav:hover{background:#242424;color:#fff}.nav .ico{display:inline-block;width:28px;color:#eee;font-size:17px}.sidebottom{margin-top:auto;border-top:1px solid #292929;padding:18px 8px;color:#aaa}.bigmono{font:18px var(--mono);color:#fff;margin-top:6px}.content{min-width:0;padding:10px 12px 14px;display:flex;flex-direction:column;gap:8px}
-.tabs{height:46px;border:1px solid #303030;border-radius:10px;background:#101010;display:flex;align-items:center;gap:7px;padding:5px 12px;overflow:auto;white-space:nowrap}.tabs strong{font-size:16px;margin-right:8px}.tab{border:1px solid #303030;border-radius:8px;padding:9px 12px;background:#151515;color:#eee;cursor:pointer}.tab.active{border-color:#777;background:#222}.tab small{font:12px var(--mono);margin-left:7px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:8px;min-height:0}
-.chartbox{border:1px solid #363636;border-radius:10px;background:#0c0c0c;min-width:0;overflow:hidden}.charthead{height:42px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid #333;font-weight:600}.charthead .sub{font:12px var(--mono);color:#aaa}.toolbar{margin-left:auto;display:flex;gap:5px}.toolbtn{padding:6px 9px;border-radius:6px;font-size:12px}.chartstage{position:relative;display:grid;grid-template-rows:minmax(280px,1fr) 174px;min-height:550px;height:calc(100vh - 360px);max-height:740px}.pricepane{position:relative;min-height:0;border-bottom:1px solid #393939}.chartmount{position:absolute;inset:0}.indicator-label{position:absolute;z-index:3;top:9px;left:12px;background:#111c;color:#eee;padding:5px 8px;border-radius:5px;font:12px var(--mono);pointer-events:none}.rsipane{position:relative;min-height:0}.rsi-label{position:absolute;top:7px;left:12px;z-index:3;color:#eee;font:12px var(--mono);pointer-events:none}.rsi-label span{border:1px solid #555;border-radius:5px;padding:3px 6px;margin-left:6px}.rsimount{position:absolute;inset:0}
-.positionside{border:1px solid #363636;border-radius:10px;background:#0d0d0d;display:flex;flex-direction:column;min-height:0}.sidetitle{font-weight:700;font-size:15px;padding:13px;border-bottom:1px solid #303030}.filters{display:flex;gap:5px;padding:9px}.filter{border:1px solid #333;background:#151515;color:#eee;border-radius:7px;padding:6px 9px;font-size:11px}.filter.active{background:#e8e8e8;color:#111}.mini-list{overflow:auto;padding:0 8px 8px;display:flex;flex-direction:column;gap:8px}.mini{border:1px solid #303030;border-radius:10px;padding:9px;background:#111;cursor:pointer}.mini.selected{border-color:#aaa;box-shadow:0 0 0 1px #555}.minihead{display:flex;justify-content:space-between;font-weight:700}.tag{background:#292929;border-radius:5px;padding:3px 7px;font-size:10px}.miniinfo{font:11px var(--mono);color:#ddd;margin:5px 0}.spark{height:74px;width:100%}.showall{margin:0 8px 8px;padding:9px;background:#171717;border:1px solid #333;color:#eee;border-radius:8px;cursor:pointer}
-.overview{border:1px solid #303030;border-radius:10px;background:#0d0d0d;padding:9px 10px}.overviewhead{display:flex;align-items:center;justify-content:space-between;padding:0 5px 8px}.overviewhead strong{font-size:15px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.poscard{border:1px solid #353535;border-radius:10px;padding:9px 11px;background:#101010;min-width:0}.poscardhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;font-weight:700}.poscard table{width:100%;border-collapse:collapse;font:11px var(--mono)}.poscard td{padding:2px 0;color:#ddd}.poscard td:last-child{text-align:right;color:#fff}.muted{color:var(--muted)}.orange{color:var(--orange)}.empty{color:#999;text-align:center;padding:30px}
-.fullscreen{position:fixed!important;inset:8px!important;z-index:99;background:#080808}
-.settings-overlay{display:none;position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.78);align-items:center;justify-content:center;padding:18px}.settings-overlay.open{display:flex}.settings-panel{width:min(620px,96vw);max-height:88vh;overflow:auto;background:#111;border:1px solid #555;border-top:2px solid var(--orange);border-radius:12px;padding:18px;box-shadow:0 20px 70px #000}.settings-panel-head,.settings-panel-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}.settings-panel-head strong{font-size:18px;color:var(--orange)}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:16px 0}.setting-item{background:#191919;border:1px solid #333;border-radius:8px;padding:11px}.setting-item span{display:block;color:#999;font-size:11px;margin-bottom:5px}.setting-item b{font:13px var(--mono);color:#fff}.settings-panel-foot{border-top:1px solid #333;padding-top:14px;margin-top:12px}
-@media(max-width:1100px){.layout{grid-template-columns:64px minmax(0,1fr)}.sidebar{padding:12px 7px}.nav{font-size:0;text-align:center;padding:13px 4px}.nav .ico{font-size:19px;width:auto}.sidebottom{display:none}.workspace{grid-template-columns:minmax(0,1fr) 240px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:760px){.top{padding:0 10px;gap:8px}.brand{min-width:auto}.brandmark{width:36px}.brandname{font-size:15px}.brandsub{display:none}.topbtn{padding:7px;font-size:11px}.layout{grid-template-columns:1fr}.sidebar{display:none}.content{padding:7px}.workspace{grid-template-columns:1fr}.positionside{max-height:250px}.mini-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.chartstage{height:560px;min-height:500px}.cards{grid-template-columns:1fr 1fr}.tabs strong{font-size:13px}}
-</style></head>
-<body><div class="app">
-<header class="top">
-<div class="brand">
-<svg class="brandmark" viewBox="0 0 64 54" aria-label="APEX logo"><path d="M5 45 L28 6 Q32 -1 37 7 L59 45 L47 45 L32 18 L16 45 Z" fill="#ff7900"/><path d="M24 35 L40 35 L46 45 L18 45 Z" fill="#ff7900"/></svg>
-<div><div class="brandname">APEX BOT</div><div class="brandsub">RSI + HMA Strategy</div></div></div>
-<button class="topbtn" id="bot-toggle" onclick="toggleBot()"><span class="statusdot"></span><span id="bot-status">Načítavam…</span></button>
-<button class="topbtn">OKX Demo</button><button class="topbtn" id="tf-display">{{ CURRENT_TIMEFRAME }}</button>
-<div class="topright"><span>Čas: <b id="clock">--:--:-- (SK)</b></span><button class="topbtn" type="button" onclick="openModernSettings()" aria-label="Nastavenia">⚙</button></div>
-</header>
-<div class="layout">
-<aside class="sidebar">
-<button class="nav active"><span class="ico">⌂</span>Prehľad</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">⌁</span>Stratégia</button><button class="nav"><span class="ico">⌕</span>Skenovanie</button><button class="nav" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})"><span class="ico">▱</span>Pozície <span id="nav-count">0</span></button><button class="nav"><span class="ico">▦</span>Udalosti</button><button class="nav"><span class="ico">▤</span>Daňové záznamy</button><button class="nav" onclick="openModernSettings()"><span class="ico">⚙</span>Nastavenia</button>
-<div class="sidebottom">Zostatok<div class="bigmono" id="balance">— USDC</div><div style="margin-top:24px">Win Rate<div class="bigmono" id="winrate">—</div></div><button class="topbtn" style="margin-top:22px;width:100%" onclick="toggleBot()">● Bot</button></div></aside>
-<main class="content">
-<div class="tabs"><strong>Otvorené pozície <span id="open-count">0 / 0</span></strong><div id="position-tabs" style="display:flex;gap:6px"></div></div>
-<div class="workspace">
-<section class="chartbox" id="main-chart-box">
-<div class="charthead"><span id="chart-title">Vyber otvorenú pozíciu</span><span class="sub" id="chart-meta"></span>
-<div class="toolbar"><button class="toolbtn" onclick="fitCharts()">100%</button><button class="toolbtn" onclick="measureMode()">Δ %</button><button class="toolbtn" onclick="toggleFullscreen()">⛶</button><button class="toolbtn" onclick="refreshAll()">↻</button></div></div>
-<div class="chartstage">
-<div class="pricepane"><div class="indicator-label" id="hma-label">HMA —</div><div id="price-chart" class="chartmount"></div></div>
-<div class="rsipane"><div class="rsi-label" id="rsi-label">RSI —</div><div id="rsi-chart" class="rsimount"></div></div>
-</div></section>
-<aside class="positionside"><div class="sidetitle">Otvorené pozície (<span id="side-count">0</span>)</div><div class="filters"><button class="filter active">Všetky (<span id="all-count">0</span>)</button><button class="filter">LONG (<span id="long-count">0</span>)</button><button class="filter">SHORT (0)</button></div><div class="mini-list" id="mini-list"><div class="empty">Žiadne otvorené pozície.</div></div><button class="showall" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})">Zobraziť všetky pozície →</button></aside>
-</div>
-<section class="overview" id="overview"><div class="overviewhead"><strong>Prehľad pozícií</strong><span class="muted" id="overview-count">0 otvorených</span></div><div class="cards" id="position-cards"><div class="empty">Zatiaľ žiadne otvorené pozície.</div></div></section>
-</main></div></div>
-<div id="modern-settings" class="settings-overlay" onclick="if(event.target===this)closeModernSettings()">
- <section class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="modern-settings-title">
-  <div class="settings-panel-head"><strong id="modern-settings-title">Nastavenia APEX</strong><button class="toolbtn" type="button" onclick="closeModernSettings()">✕</button></div>
-  <p class="muted">Prehľad aktuálnej konfigurácie. Obchodné nastavenia sa nemenia otvorením tohto okna.</p>
-  <div class="settings-grid" id="modern-settings-content"><div class="empty">Načítavam nastavenia…</div></div>
-  <div class="settings-panel-foot"><span class="muted">Staré rozhranie sa týmto tlačidlom už neotvára.</span><button class="topbtn" type="button" onclick="closeModernSettings()">Zavrieť</button></div>
- </section>
-</div>
-<script>
-let state=null, selectedCoin=null, priceChart=null, rsiChart=null, candleSeries=null, hmaSeries=null, rsiSeries=null, priceLines=[], chartRefresh=null, measuring=false;
-const $=id=>document.getElementById(id), fmt=(v,d=4)=>Number(v||0).toLocaleString('sk-SK',{minimumFractionDigits:d,maximumFractionDigits:d});
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function coinOf(k){return String(k||'').replace('-USDC','');}
-function activeEntries(){return Object.entries(state?.active_trades||{});}
-function initCharts(){
- if(!window.LightweightCharts){$('chart-title').textContent='Grafická knižnica sa nenačítala';$('chart-meta').textContent='Skontroluj pripojenie k internetu alebo CDN.';return;}
- const common={layout:{background:{color:'#0c0c0c'},textColor:'#cfcfcf',fontFamily:'IBM Plex Mono'},grid:{vertLines:{color:'#202020'},horzLines:{color:'#202020'}},rightPriceScale:{borderColor:'#444'},timeScale:{borderColor:'#444',timeVisible:true,secondsVisible:false},crosshair:{mode:0}};
- priceChart=LightweightCharts.createChart($('price-chart'),{...common,width:$('price-chart').clientWidth,height:$('price-chart').clientHeight, rightPriceScale:{borderColor:'#444'},timeScale:{...common.timeScale,barSpacing:7}});
- candleSeries=priceChart.addCandlestickSeries({upColor:'#f2f2f2',downColor:'#777',borderUpColor:'#f2f2f2',borderDownColor:'#777',wickUpColor:'#f2f2f2',wickDownColor:'#999'});
- hmaSeries=priceChart.addLineSeries({lineWidth:2,color:'#ddd',priceLineVisible:false,lastValueVisible:false});
- rsiChart=LightweightCharts.createChart($('rsi-chart'),{...common,width:$('rsi-chart').clientWidth,height:$('rsi-chart').clientHeight,rightPriceScale:{borderColor:'#444',scaleMargins:{top:.08,bottom:.08}},timeScale:{...common.timeScale,barSpacing:7}});
- rsiSeries=rsiChart.addLineSeries({color:'#f2f2f2',lineWidth:2,priceLineVisible:false,lastValueVisible:true});
- [30,40,50,70].forEach(v=>rsiSeries.createPriceLine({price:v,color:'#666',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:String(v)}));
- priceChart.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(r)rsiChart.timeScale().setVisibleLogicalRange(r)});
- rsiChart.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(r)priceChart.timeScale().setVisibleLogicalRange(r)});
- new ResizeObserver(()=>{priceChart.applyOptions({width:$('price-chart').clientWidth,height:$('price-chart').clientHeight});rsiChart.applyOptions({width:$('rsi-chart').clientWidth,height:$('rsi-chart').clientHeight})}).observe($('main-chart-box'));
-}
-async function loadChart(coin){
- if(!coin)return; selectedCoin=coin; $('chart-title').textContent=coin+' · '+(state?.tf||'');$('chart-meta').textContent='OKX · '+(state?.settings?.candle_type==='heikin_ashi'?'HEIKIN-ASHI':'NORMAL');
- try{
- const r=await fetch('/api/chart/'+encodeURIComponent(coin));const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Graf sa nepodarilo načítať.');
- if(!priceChart)initCharts();if(!priceChart||!candleSeries){$('chart-title').textContent=coin+' · graf nie je dostupný';return;}
- candleSeries.setData(d.candles);hmaSeries.setData(d.hma);rsiSeries.setData(d.rsi);
- priceLines.forEach(x=>{try{candleSeries.removePriceLine(x)}catch(e){}});priceLines=[];
- Object.entries(d.levels||{}).forEach(([name,val])=>{const line=candleSeries.createPriceLine({price:Number(val),color:name==='SL'?'#999':name==='TTP'?'#ddd':'#777',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:name});priceLines.push(line)});
- $('hma-label').textContent=`HMA (${d.hma_len}) ${d.hma.length?fmt(d.hma[d.hma.length-1].value,4):'—'} · Trend HMA: ${d.hma.length>1&&d.hma.at(-1).value>=d.hma.at(-2).value?'↗ RASTÚCI':'↘ KLESAJÚCI'}`;
- const rv=d.rsi.length?d.rsi.at(-1).value:null;$('rsi-label').innerHTML=`RSI (${d.rsi_len}) · ${rv===null?'—':fmt(rv,2)} ${(d.buy_levels||[]).map((v,i)=>`<span>BUY${i+1}: ${v}</span>`).join('')}`;
- priceChart.timeScale().fitContent();rsiChart.timeScale().fitContent();
- }catch(e){$('chart-title').textContent=coin+' · chyba načítania';$('chart-meta').textContent=e.message;}
-}
-function drawState(){
- if(!state)return;const entries=activeEntries(),n=entries.length;
- $('bot-status').textContent=state.is_bot_active?'Bot je AKTÍVNY':'Bot je POZASTAVENÝ';$('bot-toggle').style.borderColor=state.is_bot_active?'#777':'#a44';
- $('tf-display').textContent=String(state.tf||'10m').toUpperCase();$('balance').textContent=fmt(state.balance,2)+' '+(state.balance_ccy||'USDC');
- const stats=state.stats||{};$('winrate').textContent=fmt(stats.win_rate||0,1)+' %';$('open-count').textContent=`${n} / ${state.settings?.max_parallel||4}`;$('side-count').textContent=n;$('all-count').textContent=n;$('long-count').textContent=n;$('nav-count').textContent=n;$('overview-count').textContent=n+' otvorených';
- $('position-tabs').innerHTML=entries.map(([coin,t])=>`<button class="tab ${coin===selectedCoin?'active':''}" onclick="loadChart('${esc(coin)}')">${esc(t.market_pair||coin)} <small>${fmt(t.pnl_pct||0,2)}%</small></button>`).join('');
- $('mini-list').innerHTML=entries.length?entries.map(([coin,t])=>`<div class="mini ${coin===selectedCoin?'selected':''}" onclick="loadChart('${esc(coin)}')"><div class="minihead">${esc(t.market_pair||coin)}<span class="tag">LONG</span></div><div class="miniinfo">${fmt(t.current_price,6)} USDC &nbsp; ${fmt(t.pnl_pct,2)}%</div><canvas class="spark" id="spark-${esc(coin)}"></canvas></div>`).join(''):'<div class="empty">Žiadne otvorené pozície.</div>';
- $('position-cards').innerHTML=entries.length?entries.map(([coin,t])=>`<article class="poscard"><div class="poscardhead"><span>${esc(t.market_pair||coin)} <span class="tag">LONG</span></span><button class="toolbtn" onclick="sellCoin('${esc(coin)}')">×</button></div><table><tr><td>Vstup</td><td>${fmt(t.entry_price,6)} USDC</td></tr><tr><td>Aktuálna cena</td><td>${fmt(t.current_price,6)} USDC</td></tr><tr><td>PnL</td><td>${fmt(t.pnl_pct,2)} % (${fmt(t.pnl_usdc,2)} USDC)</td></tr><tr><td>Stop Loss</td><td>${fmt(t.active_stop_price||t.sl_price,6)} USDC</td></tr><tr><td>Break Even</td><td>${fmt(t.be_stop_price,6)} USDC</td></tr><tr><td>Trailing Take Profit</td><td>${fmt(t.ttp_stop_price,6)} USDC</td></tr></table></article>`).join(''):'<div class="empty">Zatiaľ žiadne otvorené pozície.</div>';
- drawSparks(entries);
- const scannerSymbols=Array.isArray(state.top_symbols)?state.top_symbols:[];
- const defaultSymbol=entries.length?entries[0][0]:(scannerSymbols[0]||'BTC-USDC').split('-')[0];
- const selectedStillValid=selectedCoin && (state.active_trades?.[selectedCoin] || scannerSymbols.some(x=>String(x).startsWith(selectedCoin+'-')));
- const desiredCoin=selectedStillValid?selectedCoin:defaultSymbol;
- if(desiredCoin){
-   if(selectedCoin!==desiredCoin || !priceChart || !entries.length) loadChart(desiredCoin);
- } else {$('chart-title').textContent='Graf nie je dostupný';$('chart-meta').textContent='Skener zatiaľ neposkytol obchodný pár.';}
-}
-async function drawSparks(entries){
- for(const [coin] of entries){
-  const canvas=$('spark-'+coin); if(!canvas) continue;
-  try{
-   const r=await fetch('/api/chart/'+encodeURIComponent(coin)); const d=await r.json();
-   if(!d.candles?.length) continue;
-   const ctx=canvas.getContext('2d'), w=canvas.width=canvas.clientWidth*devicePixelRatio, h=canvas.height=canvas.clientHeight*devicePixelRatio;
-   ctx.clearRect(0,0,w,h); const vals=d.candles.map(x=>x.close), lo=Math.min(...vals), hi=Math.max(...vals), span=hi-lo||1;
-   ctx.beginPath(); vals.forEach((v,i)=>{const x=i/(vals.length-1)*w,y=h-((v-lo)/span)*(h*.78)-h*.1; if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});
-   ctx.strokeStyle='#dedede';ctx.lineWidth=1.5*devicePixelRatio;ctx.stroke();
-  }catch(e){}
- }
-}
-function openModernSettings(){
- const s=state?.settings||{};const mode=String(s.strategy_mode||'RSI').toUpperCase();
- const items=[['Stratégia',mode],['Časový rámec',String(state?.tf||'—').toUpperCase()],['Sviečky',s.candle_type==='heikin_ashi'?'Heikin-Ashi':'Normálne'],['HMA dĺžka',s.trend_ma_len??s.hma_len??'—'],['RSI dĺžka',s.rsi_len??'—'],['HMA nákupná poistka',s.hma_buy_guard_enabled?'Zapnutá':'Vypnutá'],['HMA RED EXIT',s.hma_red_exit_enabled?'Zapnutý':'Vypnutý'],['RSI SELL',s.rsi_sell_enabled?'Zapnutý':'Vypnutý'],['Max. otvorených pozícií',s.max_parallel??'—'],['Rozpočet na obchod',(s.max_budget_cap??'—')+' USDC']];
- $('modern-settings-content').innerHTML=items.map(([k,v])=>`<div class="setting-item"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
- $('modern-settings').classList.add('open');
-}
-function closeModernSettings(){$('modern-settings').classList.remove('open')}
-async function refreshAll(){try{const r=await fetch('/api/status',{cache:'no-store'});state=await r.json();drawState();}catch(e){$('chart-meta').textContent='Chyba spojenia s APEX API';}}
-async function toggleBot(){try{await fetch('/api/toggle-bot',{method:'POST'});await refreshAll()}catch(e){}}
-async function sellCoin(coin){if(!confirm('Naozaj predať '+coin+'?'))return;await fetch('/api/sell-coin/'+encodeURIComponent(coin),{method:'POST'});await refreshAll()}
-function fitCharts(){if(priceChart){priceChart.timeScale().fitContent();rsiChart.timeScale().fitContent()}}
-function measureMode(){measuring=!measuring;$('chart-meta').textContent=measuring?'Meranie: vyber dva body v grafe':'Meranie vypnuté';}
-function toggleFullscreen(){$('main-chart-box').classList.toggle('fullscreen');setTimeout(()=>{if(priceChart){priceChart.applyOptions({width:$('price-chart').clientWidth,height:$('price-chart').clientHeight});rsiChart.applyOptions({width:$('rsi-chart').clientWidth,height:$('rsi-chart').clientHeight})}},100)}
-function tick(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('sk-SK',{timeZone:'Europe/Bratislava'})+' (SK)'}
-tick();setInterval(tick,1000);refreshAll();setInterval(refreshAll,15000);setInterval(()=>{if(selectedCoin && !state?.active_trades?.[selectedCoin])loadChart(selectedCoin)},60000);
-</script></body></html>"""
-
-
-@app.get("/", response_class=HTMLResponse)
-async def dashboard():
-    template = Template(HTML_TEMPLATE_CONTENT)
-    rendered = template.render(
-        IS_BOT_ACTIVE=IS_BOT_ACTIVE,
-        CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
-        CURRENT_STAGE=CURRENT_STAGE,
-        SETTINGS=SETTINGS,
-    )
-    return HTMLResponse(
-        content=rendered,
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-    )
-
-
-
-@app.get("/api/chart/{coin}")
-async def api_chart(coin: str):
-    coin = re.sub(r"[^A-Z0-9]", "", str(coin).upper())[:20]
-    if not coin:
-        return JSONResponse({"error": "Neplatný symbol."}, status_code=400)
-    symbol = f"{coin}-USDC"
-    tf = str(CURRENT_TIMEFRAME or "10m").lower()
-    allowed = {"1m","3m","5m","10m","15m","30m","1h","2h","4h","6h","12h","1d"}
-    if tf not in allowed:
-        tf = "10m"
-    try:
-        res = okx_public_request_sync(f"/api/v5/market/candles?instId={urllib.parse.quote(symbol)}&bar={tf}&limit=300")
-        if res.get("code") != "0" or not res.get("data"):
-            return JSONResponse({"error": res.get("msg", "OKX neposkytlo sviečky.")}, status_code=502)
-        raw = list(reversed(res["data"]))
-        use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
-        opens, highs, lows, closes, vols = _extract_ohlcv_series(raw, use_ha=use_ha)
-        hma_len = max(2, min(200, int(safe_float(SETTINGS.get("trend_ma_len", SETTINGS.get("hma_len", 24)), 24))))
-        hma_source = str(SETTINGS.get("trend_ma_source", SETTINGS.get("hma_source", "close"))).lower()
-        hma = _ma_hma(_select_price_source(opens, highs, lows, closes, hma_source), hma_len)
-        rsi_len = max(2, min(100, int(safe_float(SETTINGS.get("rsi_len"), 14))))
-        rsi = _get_effective_rsi_series(closes, rsi_len)
-        candles = []
-        hma_points = []
-        rsi_points = []
-        for i, row in enumerate(raw):
-            ts = int(int(row[0]) // 1000)
-            candles.append({"time": ts, "open": opens[i], "high": highs[i], "low": lows[i], "close": closes[i], "volume": vols[i]})
-            if hma[i] is not None:
-                hma_points.append({"time": ts, "value": hma[i], "color": "#e6e6e6" if i == 0 or hma[i] >= (hma[i-1] or hma[i]) else "#ef5350"})
-            if rsi[i] is not None:
-                rsi_points.append({"time": ts, "value": rsi[i]})
-        trade = ACTIVE_TRADES.get(coin, {})
-        levels = {}
-        if trade:
-            for key, label in (("entry_price","VSTUP"),("current_price","AKTUÁLNA CENA"),("active_stop_price","SL"),("be_stop_price","BE"),("ttp_stop_price","TTP")):
-                val = safe_float(trade.get(key), 0.0)
-                if val > 0: levels[label] = val
-        return JSONResponse({
-            "symbol": symbol, "tf": tf, "candle_mode": "HA" if use_ha else "NORMAL",
-            "candles": candles, "hma": hma_points, "rsi": rsi_points,
-            "hma_len": hma_len, "rsi_len": rsi_len,
-            "buy_levels": [safe_float(SETTINGS.get(k), d) for k,d in (("rsi_buy1_level",30),("rsi_buy2_level",40),("rsi_buy3_level",50)) if SETTINGS.get(k+"_enabled", True)],
-            "trade": trade, "levels": levels,
-        })
-    except Exception as exc:
-        log_event(f"Graf {symbol}: {exc}")
-        return JSONResponse({"error": "Nepodarilo sa načítať dáta grafu."}, status_code=502)
-
-
-@app.get("/api/status")
-async def get_status():
-    _prune_old_logs()
-    balance = await fetch_account_capital("USDC")
-    return JSONResponse({
-        "is_bot_active": IS_BOT_ACTIVE,
-        "tf": CURRENT_TIMEFRAME,
-        "current_stage": CURRENT_STAGE,
-        "balance": round(balance, 2),
-        "balance_ccy": ACTIVE_BALANCE_CCY,
-        "server_time": get_sk_time_str(),
-        "stats": calculate_stats(),
-        "settings": SETTINGS,
-        "active_trades": ACTIVE_TRADES,
-        "scanner": MARKET_SCANNER_CACHE,
-        "top_symbols": list(TOP_LIQUID_SYMBOLS),
-        "history": CLOSED_TRADES_HISTORY[:40],
-        "logs": SYSTEM_LOGS[:80],
-        "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
-    })
-
-
-LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
+HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <html lang="sk">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <title>Apex Bot · RSI + HMA Strategy</title>
+    <title>APEX BOT · RSI + HMA Strategy</title>
+    <script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -3435,6 +3242,16 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             flex: 1;
         }
 
+        .market-chart-card { background:linear-gradient(180deg,#101014,#08080b); border:1px solid var(--border-orange); border-radius:14px; padding:16px; box-shadow:var(--card-shadow); }
+        .market-chart-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+        .market-chart-head h2 { color:var(--orange-bright); font-size:1rem; letter-spacing:.04em; }
+        .market-chart-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+        .market-chart-controls select,.market-chart-controls button { background:#15151b;color:#f8fafc;border:1px solid rgba(255,145,36,.4);border-radius:7px;padding:7px 10px;font:inherit; }
+        #apex-price-chart { width:100%; height:350px; }
+        #apex-rsi-chart { width:100%; height:125px; margin-top:8px; }
+        .chart-footnote { color:var(--text-muted);font-size:.72rem;margin-top:8px; }
+        @media(max-width:700px){ #apex-price-chart{height:280px}.market-chart-card{padding:10px}}
+
         /* ================= TOP BAR ================= */
         .topbar {
             display: flex;
@@ -3470,7 +3287,7 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             font-weight: 800;
             letter-spacing: -0.025em;
             line-height: 1.1;
-            color: var(--text-white);
+            color: var(--orange-bright);
         }
 
         .brand-text p {
@@ -4612,6 +4429,21 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </header>
 
+        <!-- LIVE APEX MARKET CHART: data and indicators from the same engine/settings -->
+        <section class="market-chart-card" id="apex-market-chart-card">
+            <div class="market-chart-head">
+                <div><h2>APEX LIVE CHART</h2><div id="apex-chart-subtitle" style="color:var(--text-muted);font-size:.76rem;margin-top:4px;">Načítavam trhové dáta OKX…</div></div>
+                <div class="market-chart-controls">
+                    <select id="apex-chart-symbol" aria-label="Token grafu" onchange="loadApexChart()"><option value="SOL-USDC">SOL-USDC</option></select>
+                    <select id="apex-chart-tf" aria-label="Timeframe grafu" onchange="loadApexChart()"><option>3m</option><option>5m</option><option>8m</option><option>10m</option><option selected>15m</option><option>20m</option><option>30m</option><option>45m</option><option>1h</option><option>2h</option><option>4h</option></select>
+                    <button type="button" onclick="loadApexChart()">↻ Obnoviť</button>
+                </div>
+            </div>
+            <div id="apex-price-chart"></div>
+            <div id="apex-rsi-chart"></div>
+            <div class="chart-footnote">Živé verejné OHLCV dáta OKX • HMA/RSI podľa aktuálnych nastavení APEX • graf neodosiela obchodné príkazy.</div>
+        </section>
+
         <!-- 4 KPI SUMMARY CARDS -->
         <section class="kpi-row">
             <div class="kpi-card">
@@ -5545,6 +5377,45 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             return { label: "Neutrálna", cls: "orange" };
         }
 
+        let apexPriceChart = null, apexRsiChart = null, apexCandleSeries = null, apexHmaSeries = null, apexRsiSeries = null;
+        let apexChartLastSymbol = "", apexChartLastTf = "";
+        function initApexCharts() {
+            if (!window.LightweightCharts) { document.getElementById("apex-chart-subtitle").textContent = "Knižnica grafu sa nenačítala."; return; }
+            const common = { layout:{background:{color:"#08080b"},textColor:"#aeb4c0",fontFamily:"JetBrains Mono, monospace"}, grid:{vertLines:{color:"rgba(255,255,255,.045)"},horzLines:{color:"rgba(255,255,255,.045)"}}, rightPriceScale:{borderColor:"rgba(255,255,255,.12)"}, timeScale:{borderColor:"rgba(255,255,255,.12)",timeVisible:true,secondsVisible:false}, crosshair:{mode:1} };
+            apexPriceChart = LightweightCharts.createChart(document.getElementById("apex-price-chart"), {...common,height:350});
+            apexCandleSeries = apexPriceChart.addCandlestickSeries({upColor:"#f4f4f5",downColor:"#777b84",borderUpColor:"#f4f4f5",borderDownColor:"#777b84",wickUpColor:"#d4d4d8",wickDownColor:"#777b84"});
+            apexHmaSeries = apexPriceChart.addLineSeries({color:"#ff8a18",lineWidth:2,priceLineVisible:false,lastValueVisible:true});
+            apexRsiChart = LightweightCharts.createChart(document.getElementById("apex-rsi-chart"), {...common,height:125,rightPriceScale:{borderColor:"rgba(255,255,255,.12)",scaleMargins:{top:.08,bottom:.08}},timeScale:{visible:false}});
+            apexRsiSeries = apexRsiChart.addLineSeries({color:"#ff9824",lineWidth:2,priceLineVisible:false});
+            [apexPriceChart,apexRsiChart].forEach(ch => ch.timeScale().subscribeVisibleLogicalRangeChange(range => { if (!range) return; const other=ch===apexPriceChart?apexRsiChart:apexPriceChart; other.timeScale().setVisibleLogicalRange(range); }));
+            const resize = new ResizeObserver(entries => { for (const e of entries) { if(e.target.id==="apex-price-chart") apexPriceChart.applyOptions({width:e.contentRect.width}); else apexRsiChart.applyOptions({width:e.contentRect.width}); }});
+            resize.observe(document.getElementById("apex-price-chart")); resize.observe(document.getElementById("apex-rsi-chart"));
+        }
+        async function loadApexChart() {
+            const symbol=document.getElementById("apex-chart-symbol").value || "SOL-USDC";
+            const tf=(document.getElementById("apex-chart-tf").value || "15m").toLowerCase();
+            if (!apexPriceChart) initApexCharts();
+            if (!apexPriceChart) return;
+            document.getElementById("apex-chart-subtitle").textContent = symbol+" · "+tf.toUpperCase()+" · načítavam…";
+            try {
+                const r=await fetch("/api/chart?symbol="+encodeURIComponent(symbol)+"&tf="+encodeURIComponent(tf)+"&t="+Date.now(),{cache:"no-store"});
+                const d=await r.json(); if(!r.ok || d.status!=="success") throw new Error(d.message||"Dáta grafu nie sú dostupné");
+                apexCandleSeries.setData(d.candles||[]); apexHmaSeries.setData(d.hma||[]); apexRsiSeries.setData(d.rsi||[]);
+                if(d.candles && d.candles.length) { apexPriceChart.timeScale().fitContent(); apexRsiChart.timeScale().fitContent(); }
+                document.getElementById("apex-chart-subtitle").textContent = symbol+" · "+tf.toUpperCase()+" · "+(d.candle_type||"normal")+" · "+(d.strategy_mode||"RSI")+" · posledná sviečka "+(d.last_time||"—");
+                apexChartLastSymbol=symbol; apexChartLastTf=tf;
+            } catch(e) { document.getElementById("apex-chart-subtitle").textContent="Graf: "+e.message; }
+        }
+        function syncApexChartSelectors(d) {
+            const sel=document.getElementById("apex-chart-symbol"), active=Object.keys(d.active_trades||{}), scan=Object.keys(d.scanner||{});
+            const symbols=[...new Set([...active,...scan,"SOL-USDC"])].filter(x=>/^[A-Z0-9]+-USDC$/.test(x));
+            const chosen=active[0]||sel.value||symbols[0]||"SOL-USDC";
+            const old=sel.value; sel.innerHTML=symbols.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join("");
+            sel.value=symbols.includes(old)?old:chosen;
+            const tf=document.getElementById("apex-chart-tf"); if(tf && d.tf && [...tf.options].some(o=>o.value.toLowerCase()===String(d.tf).toLowerCase())) tf.value=String(d.tf).toLowerCase();
+            if(sel.value!==apexChartLastSymbol || tf.value.toLowerCase()!==apexChartLastTf) loadApexChart();
+        }
+
         function renderDashboard(d) {
             latestState = d;
             const s = d.settings || {};
@@ -5552,6 +5423,7 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             const act = d.active_trades || {};
             const actKeys = Object.keys(act);
             const sc = d.scanner || {};
+            syncApexChartSelectors(d);
             const hist = d.history || [];
             const logs = d.logs || [];
             const ccy = d.balance_ccy || "USDC";
@@ -5872,16 +5744,86 @@ LEGACY_HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         refreshStatus();
         setInterval(refreshStatus, 4000);
+        setInterval(() => { if (apexChartLastSymbol) loadApexChart(); }, 30000);
     </script>
 </body>
 </html>"""
 
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    template = Template(HTML_TEMPLATE_CONTENT)
+    rendered = template.render(
+        IS_BOT_ACTIVE=IS_BOT_ACTIVE,
+        CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
+        CURRENT_STAGE=CURRENT_STAGE,
+        SETTINGS=SETTINGS,
+    )
+    return HTMLResponse(
+        content=rendered,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
-@app.get("/legacy", response_class=HTMLResponse)
-async def legacy_dashboard():
-    template = Template(LEGACY_HTML_TEMPLATE_CONTENT)
-    rendered = template.render(IS_BOT_ACTIVE=IS_BOT_ACTIVE, CURRENT_TIMEFRAME=CURRENT_TIMEFRAME, CURRENT_STAGE=CURRENT_STAGE, SETTINGS=SETTINGS)
-    return HTMLResponse(content=rendered, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+@app.get("/api/chart")
+async def get_chart_data(symbol: str = "SOL-USDC", tf: str = "15m"):
+    symbol = str(symbol or "").upper().strip()
+    tf = str(tf or "15m").lower().strip()
+    if not symbol.endswith("-USDC") or not symbol.replace("-", "").isalnum():
+        return JSONResponse({"status":"error","message":"Neplatný obchodný pár."}, status_code=400)
+    if tf not in ALLOWED_TIMEFRAMES:
+        return JSONResponse({"status":"error","message":"Nepodporovaný timeframe."}, status_code=400)
+    def build_payload():
+        res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf}&limit=300")
+        if res.get("code") != "0" or not res.get("data"):
+            raise RuntimeError(str(res.get("msg") or "OKX nevrátil sviečky."))
+        raw = list(reversed(res["data"]))
+        use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
+        if use_ha:
+            rows = compute_heikin_ashi_candles_data(raw)
+            opens=[x["open"] for x in rows]; highs=[x["high"] for x in rows]; lows=[x["low"] for x in rows]; closes=[x["close"] for x in rows]
+        else:
+            opens,highs,lows,closes,_ = _extract_ohlcv_series(raw, False)
+        candles=[]
+        for i,c in enumerate(raw):
+            if i >= len(closes): continue
+            candles.append({"time":int(safe_float(c[0]))//1000,"open":opens[i],"high":highs[i],"low":lows[i],"close":closes[i]})
+        src=_select_price_source(opens,highs,lows,closes,str(SETTINGS.get("trend_ma_src","close")))
+        ma_type=str(SETTINGS.get("trend_ma_type","HMA")).upper()
+        ma_len=max(2,min(500,int(safe_float(SETTINGS.get("trend_ma_len"),65))))
+        ma_funcs={"SMA":_ma_sma,"EMA":_ma_ema,"HMA":_ma_hma,"WMA":_ma_wma,"RMA":_ma_rma,"TMA":_ma_tma,"DEMA":_ma_dema,"TEMA":_ma_tema}
+        ma=(ma_funcs.get(ma_type,_ma_hma))(src,ma_len)
+        hma=[{"time":int(safe_float(raw[i][0]))//1000,"value":float(v)} for i,v in enumerate(ma) if v is not None and i<len(raw)]
+        rsi=[]
+        if str(SETTINGS.get("strategy_mode","RSI")).upper()=="RSI":
+            rsi_vals=_get_effective_rsi_series(closes,max(2,int(safe_float(SETTINGS.get("rsi_len"),14))))
+            rsi=[{"time":int(safe_float(raw[i][0]))//1000,"value":float(v)} for i,v in enumerate(rsi_vals) if v is not None and i<len(raw)]
+        return {"status":"success","candles":candles,"hma":hma,"rsi":rsi,"candle_type":"Heikin Ashi" if use_ha else "Normal","strategy_mode":str(SETTINGS.get("strategy_mode","RSI")),"last_time":datetime.fromtimestamp(int(safe_float(raw[-1][0]))/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+    try:
+        payload=await asyncio.to_thread(build_payload)
+        return JSONResponse(payload)
+    except Exception as e:
+        return JSONResponse({"status":"error","message":str(e)},status_code=502)
+
+
+@app.get("/api/status")
+async def get_status():
+    _prune_old_logs()
+    balance = await fetch_account_capital("USDC")
+    return JSONResponse({
+        "is_bot_active": IS_BOT_ACTIVE,
+        "tf": CURRENT_TIMEFRAME,
+        "current_stage": CURRENT_STAGE,
+        "balance": round(balance, 2),
+        "balance_ccy": ACTIVE_BALANCE_CCY,
+        "server_time": get_sk_time_str(),
+        "stats": calculate_stats(),
+        "settings": SETTINGS,
+        "active_trades": ACTIVE_TRADES,
+        "scanner": MARKET_SCANNER_CACHE,
+        "history": CLOSED_TRADES_HISTORY[:40],
+        "logs": SYSTEM_LOGS[:80],
+        "logs_24h_count": len(SYSTEM_LOG_24H_ENTRIES),
+    })
 
 
 if __name__ == "__main__":
