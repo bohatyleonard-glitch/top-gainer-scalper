@@ -1213,9 +1213,11 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
 
         free_capital = await fetch_account_capital("USDC")
-        budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
+        budget_cap = max(0.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
         allocated_capital_base = free_capital / max(1, max_allowed)
-        safe_budget = allocated_capital_base * 0.98 if SETTINGS.get("compounding_enabled", False) else min(allocated_capital_base * 0.98, budget_cap)
+        # The configured cap is a hard per-order ceiling even when compounding is enabled.
+        # Keep a 2% reserve for fees/rounding; the order size itself is sent in quote currency.
+        safe_budget = min(allocated_capital_base * 0.98, budget_cap * 0.98)
         if safe_budget < 5.0:
             log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
@@ -1226,15 +1228,17 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         current_price = safe_float(ticker_res["data"][0]["last"])
         if current_price <= 0:
             return
+        # Estimate base quantity only to check the exchange's minimum tradable size.
+        # OKX receives the USDC quote amount below and determines the actual token fill.
         raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-        if not formatted_sz:
+        if raw_amount < min_sz:
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
+        quote_order_size = f"{math.floor(safe_budget * 100) / 100:.2f}"
 
         cl_ord_id = "B" + str(time.time_ns())[-30:]
-        order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "market", "sz": formatted_sz, "clOrdId": cl_ord_id})
+        order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "market", "sz": quote_order_size, "tgtCcy": "quote_ccy", "banAmend": True, "clOrdId": cl_ord_id})
         try:
             order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         except Exception as e:
