@@ -260,12 +260,17 @@ def _ensure_parent_dir(file_path: str):
         os.makedirs(parent, exist_ok=True)
 
 
-def _accounting_row_key(row: dict) -> tuple[str, str, str, str, str]:
+def _accounting_row_key(row: dict) -> tuple[str, str, str, str, str, str]:
+    trade_id = str(row.get("OKX_Trade_ID", row.get("tradeId", "")) or "")
+    if trade_id:
+        return (
+            "FILL", trade_id, str(row.get("side", "")).upper(),
+            str(row.get("symbol", "")), str(row.get("OKX_Order_ID", "")), "",
+        )
+    # Backward compatibility for legacy order-summary rows without tradeId.
     return (
-        str(row.get("side", "")).upper(),
-        str(row.get("symbol", "")),
-        str(row.get("OKX_Order_ID", "")),
-        str(row.get("Client_Order_ID", "")),
+        "ORDER", str(row.get("side", "")).upper(), str(row.get("symbol", "")),
+        str(row.get("OKX_Order_ID", "")), str(row.get("Client_Order_ID", "")),
         str(row.get("UTC_Time", "")),
     )
 
@@ -289,6 +294,9 @@ def _build_tax_csv_content(rows: list[dict]) -> str:
         "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time",
         "Quantity", "Net_Base_Qty", "Price", "Fee", "Fee_Currency",
         "Quote_Fee", "Quote_Value", "Account_Mode", "Source", "Reason",
+        "OKX_Trade_ID", "OKX_Bill_ID", "Exec_Type", "Fee_Rate",
+        "Trade_Quote_Currency", "Fill_Time_Ms", "OKX_Sub_Type",
+        "Fee_Valuation_Status", "Accounting_Status",
     ]
     writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
@@ -323,8 +331,8 @@ def _build_tax_csv_content(rows: list[dict]) -> str:
             "Incoming Amount": incoming_amount,
             "Fee Asset": fee_ccy,
             "Fee Amount": abs(fee),
-            "Trx. ID": item.get("OKX_Order_ID", ""),
-            "Comments": f"Client_Order_ID={item.get('Client_Order_ID', '')}; Account={item.get('account_mode', OKX_ACCOUNT_MODE)}; Source={item.get('source', '')}; Reason={item.get('reason', '')}",
+            "Trx. ID": item.get("OKX_Trade_ID") or item.get("OKX_Order_ID", ""),
+            "Comments": f"OKX_Order_ID={item.get('OKX_Order_ID', '')}; Client_Order_ID={item.get('Client_Order_ID', '')}; Account={item.get('account_mode', OKX_ACCOUNT_MODE)}; Source={item.get('source', '')}; Reason={item.get('reason', '')}",
             "Type": side,
             "Asset": symbol,
             "OKX_Order_ID": item.get("OKX_Order_ID", ""),
@@ -340,6 +348,15 @@ def _build_tax_csv_content(rows: list[dict]) -> str:
             "Account_Mode": item.get("account_mode", OKX_ACCOUNT_MODE),
             "Source": item.get("source", ""),
             "Reason": item.get("reason", ""),
+            "OKX_Trade_ID": item.get("OKX_Trade_ID", ""),
+            "OKX_Bill_ID": item.get("OKX_Bill_ID", ""),
+            "Exec_Type": item.get("exec_type", ""),
+            "Fee_Rate": item.get("fee_rate", ""),
+            "Trade_Quote_Currency": item.get("trade_quote_ccy", quote_ccy),
+            "Fill_Time_Ms": item.get("fillTime", ""),
+            "OKX_Sub_Type": item.get("sub_type", ""),
+            "Fee_Valuation_Status": item.get("fee_valuation_status", ""),
+            "Accounting_Status": item.get("accounting_status", "CONFIRMED_OKX_FILL" if item.get("OKX_Trade_ID") else "LEGACY_ORDER_SUMMARY"),
         })
     return "\ufeff" + output.getvalue()
 
@@ -838,33 +855,215 @@ def normalize_order_execution(detail: dict, side: str, inst_id: str) -> dict:
     }
 
 
-def append_accounting_fill(side: str, symbol: str, execution: dict, client_order_id: str, source: str = "", reason: str = ""):
-    row = {
-        "side": str(side).upper(),
+def _okx_fill_to_accounting_row(fill: dict, source: str = "", reason: str = "", client_order_id_override: str = "") -> dict:
+    symbol = str(fill.get("instId") or "")
+    side = str(fill.get("side") or "").upper()
+    base_ccy, quote_ccy = (symbol.split("-", 1) + [""])[:2]
+    qty = safe_float(fill.get("fillSz"), 0.0)
+    price = safe_float(fill.get("fillPx"), 0.0)
+    fee = safe_float(fill.get("fee"), 0.0)  # OKX: negative=fee charged, positive=rebate.
+    fee_ccy = str(fill.get("feeCcy") or "")
+    gross_quote = qty * price
+    signed_fee_cost_quote = 0.0
+    if fee_ccy.upper() == quote_ccy.upper():
+        signed_fee_cost_quote = -fee
+    elif fee_ccy.upper() == base_ccy.upper():
+        signed_fee_cost_quote = -fee * price
+    if side == "BUY":
+        net_base_qty = qty + fee if fee_ccy.upper() == base_ccy.upper() else qty
+        quote_value = gross_quote + signed_fee_cost_quote
+    else:
+        net_base_qty = qty - fee if fee_ccy.upper() == base_ccy.upper() else qty
+        quote_value = gross_quote - signed_fee_cost_quote
+    fill_ms = str(fill.get("fillTime") or "")
+    return {
+        "side": side,
         "symbol": symbol,
-        "OKX_Order_ID": execution.get("ordId", ""),
-        "Client_Order_ID": client_order_id,
-        "UTC_Time": execution.get("fill_time_utc", ""),
-        "fillTime": execution.get("fillTime", ""),
-        "quantity": execution.get("accFillSz", 0.0),
-        "net_base_qty": execution.get("net_base_qty", 0.0),
-        "price": execution.get("avgPx", 0.0),
-        "fee": execution.get("fee", 0.0),
-        "fee_ccy": execution.get("feeCcy", ""),
-        "quote_fee": execution.get("quote_fee", 0.0),
-        "quote_value": execution.get("quote_value", 0.0),
+        "OKX_Order_ID": str(fill.get("ordId") or ""),
+        "OKX_Trade_ID": str(fill.get("tradeId") or ""),
+        "OKX_Bill_ID": str(fill.get("billId") or ""),
+        "Client_Order_ID": str(fill.get("clOrdId") or client_order_id_override or ""),
+        "UTC_Time": _okx_fill_time_utc(fill_ms),
+        "fillTime": fill_ms,
+        "ts": str(fill.get("ts") or ""),
+        "quantity": qty,
+        "net_base_qty": max(0.0, net_base_qty),
+        "price": price,
+        "gross_quote_value": gross_quote,
+        "fee": fee,
+        "fee_ccy": fee_ccy,
+        "quote_fee": signed_fee_cost_quote,
+        "quote_value": quote_value,
+        "exec_type": str(fill.get("execType") or ""),
+        "fee_rate": str(fill.get("feeRate") or ""),
+        "trade_quote_ccy": str(fill.get("tradeQuoteCcy") or quote_ccy),
+        "sub_type": str(fill.get("subType") or ""),
         "source": source,
         "reason": reason,
         "account_mode": OKX_ACCOUNT_MODE,
+        "accounting_status": "CONFIRMED_OKX_FILL",
+        "fee_valuation_status": "QUOTE_VALUED" if fee_ccy.upper() in {base_ccy.upper(), quote_ccy.upper()} else "RAW_FEE_CURRENCY_PRESERVED",
     }
-    ACCOUNTING_LEDGER.append(row)
+
+
+def _remove_legacy_order_summary_rows(ord_id: str):
+    """Remove an older order-level summary once exact individual fills are available."""
+    if not ord_id:
+        return
+    ACCOUNTING_LEDGER[:] = [
+        row for row in ACCOUNTING_LEDGER
+        if not (str(row.get("OKX_Order_ID", "")) == ord_id and not row.get("OKX_Trade_ID"))
+    ]
+    try:
+        for name in os.listdir(TAX_ARCHIVE_DIR):
+            if not (name.startswith("APEX_OKX_") and name.endswith(".json")):
+                continue
+            json_path = os.path.join(TAX_ARCHIVE_DIR, name)
+            with open(json_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if not isinstance(payload, dict) or not isinstance(payload.get("trades"), list):
+                continue
+            before = len(payload["trades"])
+            payload["trades"] = [
+                row for row in payload["trades"]
+                if not (str(row.get("OKX_Order_ID", "")) == ord_id and not row.get("OKX_Trade_ID"))
+            ]
+            if len(payload["trades"]) != before:
+                payload["trade_count"] = len(payload["trades"])
+                _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+                month = str(payload.get("month_utc") or name[len("APEX_OKX_"):-len(".json")])
+                csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.csv")
+                _atomic_write_text(csv_path, _build_tax_csv_content(payload["trades"]))
+    except Exception as exc:
+        log_event(f"Upozornenie pri nahradení starej súhrnnej evidencie ordId={ord_id}: {exc}")
+
+
+def append_accounting_fills(
+    fills: list[dict], source: str = "", reason: str = "",
+    client_order_id_override: str = "", replace_legacy_summaries: bool = True,
+) -> int:
+    """Store each OKX execution (tradeId) as its own immutable accounting row."""
+    if not fills:
+        return 0
+    if replace_legacy_summaries:
+        ord_ids = {str(x.get("ordId") or "") for x in fills if x.get("ordId")}
+        for ord_id in ord_ids:
+            _remove_legacy_order_summary_rows(ord_id)
+    existing = {_accounting_row_key(x) for x in ACCOUNTING_LEDGER if isinstance(x, dict)}
+    added = 0
+    for fill in sorted(fills, key=lambda x: (str(x.get("fillTime", "")), str(x.get("tradeId", "")))):
+        row = _okx_fill_to_accounting_row(fill, source=source, reason=reason, client_order_id_override=client_order_id_override)
+        if not row["OKX_Trade_ID"] or not row["OKX_Order_ID"] or row["quantity"] <= 0 or row["price"] <= 0:
+            continue
+        key = _accounting_row_key(row)
+        if key in existing:
+            continue
+        ACCOUNTING_LEDGER.append(row)
+        existing.add(key)
+        added += 1
+        try:
+            _write_monthly_tax_archive(row)
+        except Exception as exc:
+            log_event(f"CHYBA ULOŽENIA MESAČNÉHO DAŇOVÉHO ARCHÍVU: {exc}", persist=True)
     if len(ACCOUNTING_LEDGER) > 10000:
         del ACCOUNTING_LEDGER[:-10000]
-    try:
-        _write_monthly_tax_archive(row)
-    except Exception as exc:
-        log_event(f"CHYBA ULOŽENIA MESAČNÉHO DAŇOVÉHO ARCHÍVU: {exc}", persist=True)
-    return row
+    return added
+
+
+async def fetch_order_fills_history(inst_id: str, ord_id: str, retries: int = 5) -> list[dict]:
+    """Fetch every individual SPOT fill for one order; return [] if pagination is incomplete."""
+    if not inst_id or not ord_id:
+        return []
+    all_fills: list[dict] = []
+    after = ""
+    for page in range(1000):
+        params = {"instType": "SPOT", "instId": inst_id, "ordId": ord_id, "limit": "100"}
+        if after:
+            params["after"] = after
+        path = "/api/v5/trade/fills-history?" + urllib.parse.urlencode(params)
+        response = {"code": "-1", "msg": "", "data": []}
+        for attempt in range(max(1, retries)):
+            response = await okx_request("GET", path)
+            if response.get("code") == "0":
+                break
+            if attempt + 1 < retries:
+                await asyncio.sleep(0.4)
+        if response.get("code") != "0":
+            log_event(f"OKX fills-history chyba pre {inst_id} ordId={ord_id}: {response.get('msg')}; opakovaná synchronizácia doplní záznamy.", persist=True)
+            return []
+        data = response.get("data") or []
+        all_fills.extend(x for x in data if str(x.get("ordId") or "") == ord_id)
+        if len(data) < 100:
+            break
+        next_after = str(data[-1].get("billId") or "")
+        if not next_after or next_after == after:
+            return []
+        after = next_after
+        await asyncio.sleep(0.22)
+    else:
+        log_event(f"OKX fills-history pre {inst_id} ordId={ord_id} prekročila bezpečný limit stránkovania; záznam sa zatiaľ neuzavrel.", persist=True)
+        return []
+    unique = {}
+    for fill in all_fills:
+        trade_id = str(fill.get("tradeId") or "")
+        if trade_id:
+            unique[trade_id] = fill
+    return list(unique.values())
+
+
+async def sync_recent_apex_fills(days_back: int = 90) -> int:
+    """Reconcile APEX-tagged SPOT fills from OKX, without importing an incomplete page set."""
+    if not (OKX_API_KEY and OKX_SECRET and OKX_PASSPHRASE):
+        return 0
+    begin_ms = str(int((time.time() - max(1, days_back) * 86400) * 1000))
+    after = ""
+    apex_rows: list[dict] = []
+    complete = False
+    for page in range(1000):
+        params = {"instType": "SPOT", "begin": begin_ms, "limit": "100"}
+        if after:
+            params["after"] = after
+        response = await okx_request("GET", "/api/v5/trade/fills-history?" + urllib.parse.urlencode(params))
+        if response.get("code") != "0":
+            log_event(f"OKX účtovná synchronizácia zlyhala: {response.get('msg')}; ďalší cyklus ju zopakuje.", persist=True)
+            return -1
+        rows = response.get("data") or []
+        apex_rows.extend(
+            row for row in rows
+            if str(row.get("clOrdId") or "").startswith(("APEXB", "APEXS"))
+            and str(row.get("instType") or "SPOT").upper() == "SPOT"
+        )
+        if len(rows) < 100:
+            complete = True
+            break
+        next_after = str(rows[-1].get("billId") or "")
+        if not next_after or next_after == after:
+            log_event("OKX účtovná synchronizácia: stránkovanie sa nedokončilo; tento cyklus sa nezapíše.", persist=True)
+            return -1
+        after = next_after
+        await asyncio.sleep(0.22)
+    if not complete:
+        log_event("OKX účtovná synchronizácia prekročila bezpečný limit stránkovania; ďalší cyklus ju zopakuje.", persist=True)
+        return -1
+    added_total = append_accounting_fills(apex_rows, source="OKX_RECONCILIATION", replace_legacy_summaries=True) if apex_rows else 0
+    # Persist also when a legacy order-summary was replaced but all individual tradeIds were already present.
+    if apex_rows:
+        save_persistent_data()
+    if added_total:
+        log_event(f"Účtovná synchronizácia OKX: doplnených {added_total} jednotlivých fill záznamov.", persist=True)
+    return added_total
+
+
+async def accounting_reconciliation_loop():
+    initial_sync_done = False
+    while True:
+        try:
+            result = await sync_recent_apex_fills(days_back=90 if not initial_sync_done else 7)
+            if result >= 0:
+                initial_sync_done = True
+        except Exception as exc:
+            log_event(f"Chyba pravidelnej OKX účtovnej synchronizácie: {exc}", persist=True)
+        await asyncio.sleep(900)
 
 
 def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -> float:
@@ -1605,7 +1804,11 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "buy_zone": buy_zone,
             "signal_candle_ts": signal_candle_ts,
         }
-        append_accounting_fill("BUY", okx_symbol, execution, client_order_id, source=source, reason=buy_zone)
+        buy_fills = await fetch_order_fills_history(okx_symbol, ord_id)
+        if buy_fills:
+            append_accounting_fills(buy_fills, source=source, reason=buy_zone, client_order_id_override=client_order_id)
+        else:
+            log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
         save_persistent_data()
 
         sl_info = ""
@@ -1725,7 +1928,11 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 log_event(f"OKX SELL {symbol} ordId={ord_id}: exekvovane mnozstvo/cena je neplatna; pozicia zostava otvorena.", persist=True)
                 return
 
-            append_accounting_fill("SELL", symbol, execution, client_order_id, source=trade.get("source", ""), reason=reason)
+            sell_fills = await fetch_order_fills_history(symbol, ord_id)
+            if sell_fills:
+                append_accounting_fills(sell_fills, source=trade.get("source", ""), reason=reason, client_order_id_override=client_order_id)
+            else:
+                log_event(f"Účtovné fill detaily SELL {symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
 
@@ -2022,14 +2229,16 @@ async def lifespan(app: FastAPI):
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
     updater_task = asyncio.create_task(top_symbols_updater_loop())
+    # Reconcile APEX-tagged OKX fills in the background; do not delay strategy startup.
+    accounting_sync_task = asyncio.create_task(accounting_reconciliation_loop())
     send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!")
     try:
         yield
     finally:
         save_persistent_data()
-        for task in (monitor_task, scanner_task, updater_task):
+        for task in (monitor_task, scanner_task, updater_task, accounting_sync_task):
             task.cancel()
-        await asyncio.gather(monitor_task, scanner_task, updater_task, return_exceptions=True)
+        await asyncio.gather(monitor_task, scanner_task, updater_task, accounting_sync_task, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan)
