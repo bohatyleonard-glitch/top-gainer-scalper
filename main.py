@@ -1079,6 +1079,18 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         buy_signal = False
                         block_reason = msg_15m
 
+            # Samostatny filter poslednej UZAVRETEJ HA sviecky; RSI signal sa nemeni.
+            if buy_signal and use_ha:
+                closed_confirmed = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
+                if not closed_confirmed:
+                    buy_signal = False
+                    block_reason = "Cakam na uzavretu HA sviecku"
+                else:
+                    last_ha = compute_heikin_ashi_candles_data(closed_confirmed)
+                    if not last_ha or safe_float(last_ha[-1].get("close")) <= safe_float(last_ha[-1].get("open")):
+                        buy_signal = False
+                        block_reason = "BUY blokovany: posledna uzavreta HA sviecka nie je zelena"
+
             if rsi_enabled and rsi_sell_exit_enabled and crossunder_sell:
                 if LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
                     sell_signal = True
@@ -1157,6 +1169,28 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
     return await asyncio.to_thread(evaluate_strategy_sync, symbol, bar_tf, exit_only_for_active)
 
 
+# OKX order reconciliation: POST acknowledgement is not proof of a fill.
+async def _get_okx_order_details(symbol: str, ord_id: str = "", cl_ord_id: str = "") -> dict | None:
+    q = urllib.parse.urlencode({"instId": symbol, **({"ordId": ord_id} if ord_id else {"clOrdId": cl_ord_id})})
+    res = await okx_request("GET", f"/api/v5/trade/order?{q}")
+    if res.get("code") == "0" and res.get("data"):
+        return res["data"][0]
+    return None
+
+async def _confirm_okx_order(symbol: str, response: dict, cl_ord_id: str, attempts: int = 12) -> dict | None:
+    data = (response.get("data") or [{}])[0]
+    ord_id = str(data.get("ordId") or "")
+    # Query by client ID if the POST response was ambiguous or omitted ordId.
+    for _ in range(attempts):
+        detail = await _get_okx_order_details(symbol, ord_id=ord_id, cl_ord_id=cl_ord_id)
+        if detail:
+            state = str(detail.get("state", "")).lower()
+            if state in {"filled", "canceled"}:
+                return detail
+            ord_id = str(detail.get("ordId") or ord_id)
+        await asyncio.sleep(0.75)
+    return None
+
 # ==============================================================================
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
@@ -1169,35 +1203,29 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         coin_name = okx_symbol.split("-")[0]
         now_ts = time.time()
         max_allowed = int(SETTINGS.get("max_parallel", 4))
-
         if coin_name in ACTIVE_TRADES or len(ACTIVE_TRADES) >= max_allowed:
             return
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
+        # Do not place another order if an earlier order response was ambiguous.
+        if any(str(t.get("pending_order", "")) for t in ACTIVE_TRADES.values()):
+            log_event("Nakup pozastaveny: existuje nevyjasneny OKX prikaz.", persist=True)
+            return
 
-        LAST_TRADE_TIME[coin_name] = now_ts
         free_capital = await fetch_account_capital("USDC")
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
-
-        if SETTINGS.get("compounding_enabled", False):
-            safe_budget = allocated_capital_base * 0.98
-        else:
-            safe_budget = min(allocated_capital_base * 0.98, budget_cap)
-
+        safe_budget = allocated_capital_base * 0.98 if SETTINGS.get("compounding_enabled", False) else min(allocated_capital_base * 0.98, budget_cap)
         if safe_budget < 5.0:
             log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
             return
-
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
         if ticker_res.get("code") != "0" or not ticker_res.get("data"):
             log_event(f"Nepodarilo sa ziskat live cenu pre {okx_symbol}")
             return
-
         current_price = safe_float(ticker_res["data"][0]["last"])
         if current_price <= 0:
             return
-
         raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
         formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
@@ -1205,26 +1233,44 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
-        order_body = json.dumps({
-            "instId": okx_symbol,
-            "tdMode": "cash",
-            "side": "buy",
-            "ordType": "market",
-            "sz": formatted_sz,
-        })
-        order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0":
-            err_msg = order_res.get("msg", "Neznama chyba OKX")
-            rejected_at_ts = time.time()
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+        cl_ord_id = "B" + str(time.time_ns())[-30:]
+        order_body = json.dumps({"instId": okx_symbol, "tdMode": "cash", "side": "buy", "ordType": "market", "sz": formatted_sz, "clOrdId": cl_ord_id})
+        try:
+            order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+        except Exception as e:
+            order_res = {"code": "-1", "msg": str(e), "data": []}
+        # Explicit exchange rejection is final; transport/server failures are ambiguous and must be reconciled.
+        post_item = (order_res.get("data") or [{}])[0]
+        sub_code = str(post_item.get("sCode", "0"))
+        if str(order_res.get("code")) not in {"0", "-1", "503"} or (str(order_res.get("code")) == "0" and sub_code not in {"0", ""}):
+            log_event(f"Nakup {okx_symbol} odmietnuty OKX: {order_res.get('msg', '')} {post_item.get('sMsg', '')}", persist=True)
             return
-
-        coin_amount = float(formatted_sz)
-        actual_spent_usdc = coin_amount * current_price
-        entry_fee_est, _, total_fee_est = calc_simulated_fee_metrics(actual_spent_usdc, actual_spent_usdc)
-        init_net_usdc = -total_fee_est
-        init_net_pct = (init_net_usdc / actual_spent_usdc * 100.0) if actual_spent_usdc > 0 else 0.0
+        detail = await _confirm_okx_order(okx_symbol, order_res, cl_ord_id)
+        if not detail:
+            ACTIVE_TRADES[coin_name] = {"market_pair": okx_symbol, "pending_order": cl_ord_id, "pending_side": "buy", "pending_since": time.time(), "amount": 0.0, "entry_price": current_price, "current_price": current_price, "source": source}
+            save_persistent_data()
+            log_event(f"NAKUP {okx_symbol}: stav prikazu sa nepodarilo potvrdit. Pozicia je oznacena PENDING; dalsi nakup je zablokovany, aby nevznikol duplikat.", persist=True)
+            return
+        state = str(detail.get("state", "")).lower()
+        filled_gross = safe_float(detail.get("accFillSz"), 0.0)
+        avg_px = safe_float(detail.get("avgPx"), 0.0)
+        fee = safe_float(detail.get("fee"), 0.0)
+        fee_ccy = str(detail.get("feeCcy", "")).upper()
+        if filled_gross <= 0 or avg_px <= 0:
+            log_event(f"NAKUP {okx_symbol}: OKX stav={state}, ale bez potvrdeneho vyplneneho mnozstva. Obchod nevytvaram.", persist=True)
+            return
+        if state != "filled":
+            # A market order that ends canceled/partial is recorded only for its actual filled part.
+            log_event(f"NAKUP {okx_symbol}: ciastocne vyplnenie ({filled_gross}); spracuvam len realny fill.", persist=True)
+        actual_amount = filled_gross + fee if fee_ccy == coin_name else filled_gross
+        if actual_amount <= 0:
+            log_event(f"NAKUP {okx_symbol}: poplatok v zakladnej mene spotreboval cele mnozstvo; kontrola uctu nutna.", persist=True)
+            return
+        invested = filled_gross * avg_px + (abs(fee) if fee_ccy == "USDC" else 0.0)
+        entry_fee_usdc = abs(fee) * avg_px if fee_ccy == coin_name else (abs(fee) if fee_ccy == "USDC" else 0.0)
+        # Estimated fee is used only for display when OKX fee currency cannot be valued in USDC.
+        if entry_fee_usdc <= 0:
+            entry_fee_usdc = calc_simulated_fee_metrics(invested, invested)[0]
 
         use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
         mode_label = "HA" if use_ha else "NORM"
@@ -1233,80 +1279,38 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         candle_sl_lookback = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
         sl_enabled = bool(SETTINGS.get("sl_enabled", True))
         sl_pct = max(0.05, safe_float(SETTINGS.get("sl_pct"), 1.2))
-
         initial_stop = 0.0
         candle_sl_active = False
         if candle_sl_enabled:
-            wick_stop = await compute_candle_wick_sl(
-                okx_symbol,
-                CURRENT_TIMEFRAME.lower(),
-                current_price,
-                lookback=candle_sl_lookback,
-                use_ha=use_ha,
-                only_conf=only_conf,
-            )
-            if wick_stop is not None and 0 < wick_stop < current_price:
-                initial_stop = wick_stop
-                candle_sl_active = True
+            wick_stop = await compute_candle_wick_sl(okx_symbol, CURRENT_TIMEFRAME.lower(), avg_px, lookback=candle_sl_lookback, use_ha=use_ha, only_conf=only_conf)
+            if wick_stop is not None and 0 < wick_stop < avg_px:
+                initial_stop, candle_sl_active = wick_stop, True
             elif sl_enabled:
-                initial_stop = current_price * (1.0 - sl_pct / 100.0)
+                initial_stop = avg_px * (1.0 - sl_pct / 100.0)
         elif sl_enabled:
-            initial_stop = current_price * (1.0 - sl_pct / 100.0)
+            initial_stop = avg_px * (1.0 - sl_pct / 100.0)
 
         if signal_candle_ts:
             LAST_EXECUTED_SIGNAL_CANDLE_TS[coin_name] = signal_candle_ts
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
-
-        zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
-            "entry_price": current_price,
-            "current_price": current_price,
-            "highest_price": current_price,
-            "ttp_active": False,
-            "candle_sl_active": candle_sl_active,
-            "candle_sl_lookback": candle_sl_lookback,
-            "candle_sl_stop_price": initial_stop if candle_sl_active else 0.0,
-            "active_stop_price": initial_stop,
-            "amount": coin_amount,
-            "lot_sz": lot_sz,
-            "min_sz": min_sz,
-            "bought_at": get_sk_time_str(),
-            "market_pair": okx_symbol,
-            "invested_usdc": actual_spent_usdc,
-            "entry_fee_usdc": entry_fee_est,
-            "est_total_fee_usdc": total_fee_est,
-            "gross_pnl_pct": 0.0,
-            "gross_pnl_usdc": 0.0,
-            "live_pnl_pct": round(init_net_pct, 3),
-            "live_pnl_usdc": round(init_net_usdc, 4),
-            "tf": CURRENT_TIMEFRAME,
-            "candle_mode": mode_label,
-            "source": source,
-            "buy_zone": buy_zone,
-            "signal_candle_ts": signal_candle_ts,
+            "entry_price": avg_px, "current_price": avg_px, "highest_price": avg_px, "ttp_active": False,
+            "candle_sl_active": candle_sl_active, "candle_sl_lookback": candle_sl_lookback,
+            "candle_sl_stop_price": initial_stop if candle_sl_active else 0.0, "active_stop_price": initial_stop,
+            "amount": actual_amount, "gross_filled_amount": filled_gross, "lot_sz": lot_sz, "min_sz": min_sz,
+            "bought_at": get_sk_time_str(), "market_pair": okx_symbol, "invested_usdc": invested,
+            "entry_fee_usdc": entry_fee_usdc, "actual_entry_fee": fee, "actual_entry_fee_ccy": fee_ccy,
+            "est_total_fee_usdc": entry_fee_usdc, "gross_pnl_pct": 0.0, "gross_pnl_usdc": 0.0,
+            "live_pnl_pct": 0.0, "live_pnl_usdc": -entry_fee_usdc, "tf": CURRENT_TIMEFRAME,
+            "candle_mode": mode_label, "source": source, "buy_zone": buy_zone, "signal_candle_ts": signal_candle_ts,
+            "entry_ord_id": str(detail.get("ordId", "")), "entry_cl_ord_id": cl_ord_id,
         }
+        LAST_TRADE_TIME[coin_name] = now_ts
         save_persistent_data()
-
-        sl_info = ""
-        if candle_sl_active and initial_stop > 0:
-            sl_info = f" | Knot SL ({candle_sl_lookback}sv {mode_label}): {initial_stop:.4f}"
-        elif initial_stop > 0:
-            sl_info = f" | SL: {initial_stop:.4f}"
-
-        log_event(
-            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.4f} {ACTIVE_BALANCE_CCY} | "
-            f"Investicia: {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}{sl_info}",
-            persist=True,
-        )
-        send_telegram_msg(
-            "\n".join([
-                f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}]</b>",
-                f"<b>Par:</b> {okx_symbol}",
-                f"<b>Vstup:</b> {current_price:.4f}",
-                f"<b>Investicia:</b> {actual_spent_usdc:.2f} {ACTIVE_BALANCE_CCY}",
-            ])
-        )
+        zone_suffix = f" · {buy_zone}" if buy_zone else ""
+        log_event(f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {avg_px:.8f} USDC | Vyplnene: {filled_gross:.8f} | Ciste mnozstvo: {actual_amount:.8f} | Investicia: {invested:.4f} USDC | Poplatok: {fee:.8f} {fee_ccy}", persist=True)
+        send_telegram_msg("\n".join([f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}]</b>", f"<b>Par:</b> {okx_symbol}", f"<b>Vstup (avg fill):</b> {avg_px:.8f}", f"<b>Vyplnene:</b> {filled_gross:.8f}", f"<b>Investicia:</b> {invested:.4f} USDC"]))
 
 
 async def fetch_coin_available_balance(coin_ccy: str) -> float | None:
@@ -1329,98 +1333,131 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
         if coin not in ACTIVE_TRADES:
             return
         trade = ACTIVE_TRADES[coin]
+        if trade.get("pending_order") and trade.get("pending_side") == "buy":
+            log_event(f"Predaj {coin} blokovany: predchadzajuci nakup ma nevyjasneny stav ({trade.get('pending_order')}).", persist=True)
+            return
         now_ts = time.time()
         if now_ts < safe_float(trade.get("sell_retry_after"), 0.0):
             return
-
         symbol = trade["market_pair"]
-        sell_ok = False
         try:
-            ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
-            curr_p = (
-                safe_float(ticker_res["data"][0]["last"])
-                if ticker_res.get("code") == "0" and ticker_res.get("data")
-                else safe_float(trade.get("current_price"), trade["entry_price"])
-            )
-
-            lot_sz = trade.get("lot_sz", 0.01)
-            min_sz = trade.get("min_sz", 0.01)
-            sell_amount = safe_float(trade["amount"], 0.0)
-
-            real_avail = await fetch_coin_available_balance(coin)
-            if real_avail is not None:
-                if real_avail < min_sz:
-                    log_event(f"Pozicia {symbol} uz nema predajny zostatok na OKX ({real_avail} < {min_sz}) - uvolnujem zo zoznamu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+            # If a previous sell was accepted but its response timed out, query that order; never submit a duplicate.
+            existing_clid = str(trade.get("pending_sell_cl_ord_id", ""))
+            if existing_clid:
+                detail = await _confirm_okx_order(symbol, {"data": []}, existing_clid, attempts=2)
+                if not detail:
+                    trade["sell_retry_after"] = time.time() + 10
                     save_persistent_data()
+                    log_event(f"Predaj {symbol} stale caka na potvrdenie OKX ({existing_clid}); neposielam duplikat.", persist=True)
+                    return
+            else:
+                ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
+                curr_p = safe_float(ticker_res["data"][0]["last"]) if ticker_res.get("code") == "0" and ticker_res.get("data") else safe_float(trade.get("current_price"), trade["entry_price"])
+                lot_sz, min_sz = trade.get("lot_sz", 0.01), trade.get("min_sz", 0.01)
+                sell_amount = safe_float(trade.get("amount"), 0.0)
+                real_avail = await fetch_coin_available_balance(coin)
+                if real_avail is None:
+                    trade["sell_retry_after"] = time.time() + 15
+                    save_persistent_data()
+                    log_event(f"Predaj {symbol} odlozeny: nepodarilo sa overit dostupny zostatok.", persist=True)
+                    return
+                if real_avail < min_sz:
+                    # Do not silently erase the trade: zero balance must be reconciled explicitly.
+                    if real_avail <= 0.0:
+                        trade["reconciliation_required"] = True
+                        trade["sell_retry_after"] = time.time() + 60
+                        save_persistent_data()
+                        log_event(f"{symbol}: burzovy zostatok je nulovy, ale lokalna pozicia existuje. Poziciu ponechavam na zosuladenie; nic nevymazavam.", persist=True)
+                    else:
+                        trade["sell_retry_after"] = time.time() + 60
+                        save_persistent_data()
+                        log_event(f"{symbol}: dostupny zostatok {real_avail} je pod minSz {min_sz}; poziciu ponechavam.", persist=True)
                     return
                 sell_amount = min(sell_amount, real_avail)
-
-            fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
-            if not fmt_sz:
-                fmt_sz = f"{sell_amount:.4f}"
-
-            order_body = json.dumps({
-                "instId": symbol,
-                "tdMode": "cash",
-                "side": "sell",
-                "ordType": "market",
-                "sz": fmt_sz,
-            })
-            sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0":
-                fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
-                trade["sell_fail_count"] = fail_cnt
-                trade["sell_retry_after"] = now_ts + 30.0
-                if fail_cnt >= 10:
-                    log_event(f"Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}) - uvolnujem poziciu.", persist=True)
-                    del ACTIVE_TRADES[coin]
-                    LAST_TRADE_TIME[coin] = time.time()
+                fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
+                if not fmt_sz:
+                    trade["sell_retry_after"] = time.time() + 60
                     save_persistent_data()
-                else:
-                    log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
+                    log_event(f"Predaj {symbol}: mnozstvo po zaokruhleni je pod minSz; poziciu ponechavam.", persist=True)
+                    return
+                cl_ord_id = "S" + str(time.time_ns())[-30:]
+                trade["pending_sell_cl_ord_id"] = cl_ord_id
+                trade["pending_sell_reason"] = reason
+                save_persistent_data()
+                body = json.dumps({"instId": symbol, "tdMode": "cash", "side": "sell", "ordType": "market", "sz": fmt_sz, "clOrdId": cl_ord_id})
+                try:
+                    sell_res = await okx_request("POST", "/api/v5/trade/order", body)
+                except Exception as e:
+                    sell_res = {"code": "-1", "msg": str(e), "data": []}
+                post_item = (sell_res.get("data") or [{}])[0]
+                sub_code = str(post_item.get("sCode", "0"))
+                if str(sell_res.get("code")) not in {"0", "-1", "503"} or (str(sell_res.get("code")) == "0" and sub_code not in {"0", ""}):
+                    trade.pop("pending_sell_cl_ord_id", None)
+                    trade["sell_retry_after"] = time.time() + 30
+                    save_persistent_data()
+                    log_event(f"Predaj {symbol} odmietnuty OKX: {sell_res.get('msg', '')} {post_item.get('sMsg', '')}; poziciu ponechavam.", persist=True)
+                    return
+                detail = await _confirm_okx_order(symbol, sell_res, cl_ord_id)
+                if not detail:
+                    trade["sell_retry_after"] = time.time() + 10
+                    save_persistent_data()
+                    log_event(f"Predaj {symbol}: OKX stav sa nepodarilo potvrdit. Poziciu ponechavam PENDING a neposielam dalsi prikaz.", persist=True)
+                    return
+
+            state = str(detail.get("state", "")).lower()
+            filled = safe_float(detail.get("accFillSz"), 0.0)
+            avg_px = safe_float(detail.get("avgPx"), 0.0)
+            fee = safe_float(detail.get("fee"), 0.0)
+            fee_ccy = str(detail.get("feeCcy", "")).upper()
+            if filled <= 0 or avg_px <= 0:
+                trade.pop("pending_sell_cl_ord_id", None)
+                trade["sell_retry_after"] = time.time() + 30
+                save_persistent_data()
+                log_event(f"Predaj {symbol}: prikaz {state} bez fillu; lokalnu poziciu ponechavam.", persist=True)
+                return
+            if state not in {"filled", "canceled"}:
+                trade["sell_retry_after"] = time.time() + 10
+                save_persistent_data()
                 return
 
-            sell_ok = True
+            old_amount = safe_float(trade.get("amount"), 0.0)
+            sold_amount = min(filled, old_amount)
+            fraction = min(1.0, sold_amount / old_amount) if old_amount > 0 else 1.0
+            invested_part = safe_float(trade.get("invested_usdc"), old_amount * safe_float(trade.get("entry_price"))) * fraction
+            entry_fee_part = safe_float(trade.get("entry_fee_usdc"), 0.0) * fraction
+            proceeds = filled * avg_px
+            exit_fee_usdc = abs(fee) if fee_ccy == "USDC" else (abs(fee) * avg_px if fee_ccy == coin else calc_simulated_fee_metrics(invested_part, proceeds)[1])
+            gross_pnl = proceeds - invested_part
+            net_pnl = gross_pnl - entry_fee_part - exit_fee_usdc
+            pnl_pct = net_pnl / invested_part * 100.0 if invested_part > 0 else 0.0
             if sell_candle_ts:
                 LAST_EXECUTED_SELL_CANDLE_TS[coin] = sell_candle_ts
-            gross_pnl_pct = ((curr_p - trade["entry_price"]) / trade["entry_price"]) * 100.0
-            invested = safe_float(trade.get("invested_usdc"), trade["amount"] * trade["entry_price"])
-            gross_pnl_usdc = invested * (gross_pnl_pct / 100.0)
-            exit_val_usdc = max(0.0, invested + gross_pnl_usdc)
-            _, _, total_fee_usdc = calc_simulated_fee_metrics(invested, exit_val_usdc)
-            pnl_usdc = gross_pnl_usdc - total_fee_usdc
-            pnl_pct = (pnl_usdc / invested * 100.0) if invested > 0 else 0.0
-            result_square = "🟩" if pnl_usdc >= 0 else "🟥"
 
-            record_closed_trade(
-                symbol,
-                pnl_pct,
-                pnl_usdc,
-                reason,
-                gross_pnl_pct=gross_pnl_pct,
-                gross_pnl_usdc=gross_pnl_usdc,
-                fee_usdc=total_fee_usdc,
-                persist=False,
-            )
-            LAST_TRADE_TIME[coin] = time.time()
-            AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
-            RSI_WAS_BELOW_BUY_LEVEL[coin] = False
-            log_event(f"{result_square} Uzavreta pozicia ({reason}) pre {symbol} | Cisty PnL: {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)", persist=False)
-            send_telegram_msg(
-                "\n".join([
-                    f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>",
-                    f"<b>Par:</b> {symbol}",
-                    f"<b>Cisty PnL:</b> {pnl_pct:+.2f}% ({pnl_usdc:+.2f} $)",
-                ])
-            )
-        except Exception as e:
-            log_event(f"Chyba pri zatvarani {symbol}: {e}")
-        finally:
-            if sell_ok and coin in ACTIVE_TRADES:
-                del ACTIVE_TRADES[coin]
+            remaining = max(0.0, old_amount - sold_amount)
+            trade.pop("pending_sell_cl_ord_id", None)
+            trade.pop("pending_sell_reason", None)
+            if remaining >= safe_float(trade.get("min_sz"), 0.0):
+                trade["amount"] = remaining
+                trade["invested_usdc"] = max(0.0, safe_float(trade.get("invested_usdc"), 0.0) - invested_part)
+                trade["entry_fee_usdc"] = max(0.0, safe_float(trade.get("entry_fee_usdc"), 0.0) - entry_fee_part)
+                trade["sell_retry_after"] = time.time() + 10
                 save_persistent_data()
+                log_event(f"Ciastocny predaj {symbol}: vyplnene {filled:.8f} @ {avg_px:.8f}; zvysok {remaining:.8f} ponechany v otvorenej pozicii.", persist=True)
+            else:
+                record_closed_trade(symbol, pnl_pct, net_pnl, reason, gross_pnl_pct=(gross_pnl / invested_part * 100.0 if invested_part else 0.0), gross_pnl_usdc=gross_pnl, fee_usdc=entry_fee_part + exit_fee_usdc, persist=False)
+                del ACTIVE_TRADES[coin]
+                LAST_TRADE_TIME[coin] = time.time()
+                AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
+                RSI_WAS_BELOW_BUY_LEVEL[coin] = False
+                save_persistent_data()
+                badge = "🟩" if net_pnl >= 0 else "🟥"
+                log_event(f"{badge} Uzavreta pozicia ({reason}) {symbol} | Realizovany PnL po poplatkoch: {pnl_pct:+.2f}% ({net_pnl:+.4f} USDC) | fill {avg_px:.8f}", persist=True)
+                send_telegram_msg("\n".join([f"{badge} <b>UZAVRETA POZICIA ({reason})</b>", f"<b>Par:</b> {symbol}", f"<b>Realizovany cisty PnL:</b> {pnl_pct:+.2f}% ({net_pnl:+.4f} USDC)"]))
+        except Exception as e:
+            if coin in ACTIVE_TRADES:
+                ACTIVE_TRADES[coin]["sell_retry_after"] = time.time() + 15
+                save_persistent_data()
+            log_event(f"Chyba pri zatvarani {symbol}: {e}; poziciu ponechavam na zosuladenie.", persist=True)
 
 
 # ==============================================================================
@@ -1461,6 +1498,8 @@ async def positions_exit_monitor_loop():
                 if coin not in ACTIVE_TRADES:
                     continue
                 trade = ACTIVE_TRADES[coin]
+                if trade.get("pending_order") or trade.get("reconciliation_required"):
+                    continue
                 symbol = trade["market_pair"]
 
                 ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
@@ -1905,12 +1944,12 @@ async def download_logs_24h():
 
 @app.post("/api/clear-stuck-trades")
 async def api_clear_stuck_trades():
+    # Open positions are exchange-backed records; clearing them without reconciliation is unsafe.
     async with trade_lock:
         cnt = len(ACTIVE_TRADES)
-        ACTIVE_TRADES.clear()
-        save_persistent_data()
-        log_event(f"Vycistene zaseknute otvorene pozicie ({cnt}x).", persist=True)
-        return JSONResponse({"status": "success", "cleared": cnt})
+        if cnt:
+            return JSONResponse({"status": "error", "cleared": 0, "message": f"Je evidovanych {cnt} pozicii. Najprv ich treba zosuladit so zostatkami a otvorenymi prikazmi OKX; automaticke vymazanie je zablokovane."})
+        return JSONResponse({"status": "success", "cleared": 0})
 
 
 @app.post("/api/clear-history")
