@@ -2942,7 +2942,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="actions">
                 <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
-                <a class="btn btn-orange" href="/api/export-tax-csv" download>CSV ÚČTOVNÍCTVO</a>
+                <button class="btn btn-orange" type="button" onclick="openTaxArchivePicker()">CSV ÚČTOVNÍCTVO</button>
                 <a class="btn" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
@@ -3571,6 +3571,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             } catch (err) {
                 console.error("refreshStatus error:", err);
             }
+        }
+
+        function openTaxArchivePicker() {
+            const section = document.getElementById("tax-archive-section");
+            if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
+            loadTaxArchives();
         }
 
         async function loadTaxArchives() {
