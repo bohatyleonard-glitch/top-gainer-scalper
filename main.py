@@ -3172,163 +3172,6 @@ async def sell_now():
     return JSONResponse({"status": "success", "sold": sold})
 
 
-@app.get("/api/chart/{coin}")
-async def api_chart_data(coin: str):
-    """Vráti OKX LIVE sviečky, HA/normalizované dáta a indikátory podľa aktívnych nastavení APEX."""
-    coin = str(coin or "").upper().strip()
-    if not re.fullmatch(r"[A-Z0-9]{2,20}", coin):
-        return JSONResponse({"error": "Neplatný symbol."}, status_code=400)
-    symbol = f"{coin}-USDC"
-    tf = str(CURRENT_TIMEFRAME or "15m").lower()
-    limit = 300
-    try:
-        res = await okx_public_request(
-            f"/api/v5/market/candles?instId={urllib.parse.quote(symbol)}&bar={urllib.parse.quote(tf)}&limit={limit}"
-        )
-        if res.get("code") != "0" or not res.get("data"):
-            return JSONResponse({"error": f"OKX LIVE nedodalo sviečky: {res.get('msg', 'bez dát')}"},
-                                status_code=502)
-        raw = list(reversed(res["data"]))
-        use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
-        if use_ha:
-            candle_rows = compute_heikin_ashi_candles_data(raw)
-        else:
-            candle_rows = [{
-                "ts": str(c[0]), "open": safe_float(c[1]), "high": safe_float(c[2]),
-                "low": safe_float(c[3]), "close": safe_float(c[4]),
-                "volume": safe_float(c[5]) if len(c) > 5 else 0.0,
-            } for c in raw]
-
-        # Sviečky sa zobrazujú všetky, indikátory však rešpektujú presne
-        # pravidlo uzavretia sviečky použité obchodným enginom.
-        confirmed_raw = [c for c in raw[:-1] if len(c) <= 8 or str(c[8]) == "1"]
-        if len(confirmed_raw) < 10:
-            confirmed_raw = raw[:-1] or raw
-        hma_raw = confirmed_raw
-        opens, highs, lows, closes, vols = _extract_ohlcv_series(hma_raw, use_ha=use_ha)
-        hma_len = max(2, min(500, int(safe_float(SETTINGS.get("trend_ma_len"), 65))))
-        hma_src = str(SETTINGS.get("trend_ma_src", "close")).lower()
-        hma_slope = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
-        hma_prices = _select_price_source(opens, highs, lows, closes, hma_src)
-        hma_values = _ma_hma(hma_prices, hma_len)
-        trend_states = [0] * len(closes)
-        state = 0
-        for i, val in enumerate(hma_values):
-            prev_i = i - hma_slope
-            if val is not None and prev_i >= 0 and hma_values[prev_i] is not None:
-                rising = val > hma_values[prev_i]
-                falling = val < hma_values[prev_i]
-                bull = rising and (not bool(SETTINGS.get("trend_ma_require_price_pos", True)) or closes[i] >= val)
-                bear = falling and (not bool(SETTINGS.get("trend_ma_require_price_pos", True)) or closes[i] <= val)
-                if bull:
-                    state = 1
-                elif bear:
-                    state = -1
-                elif bool(SETTINGS.get("trend_ma_use_neutral", False)):
-                    state = 0
-            trend_states[i] = state
-
-        strategy_mode = str(SETTINGS.get("strategy_mode", "RSI")).upper()
-        only_confirmed = bool(SETTINGS.get("rsi_only_confirmed", True))
-        rsi_raw = confirmed_raw if (strategy_mode == "HMA" or only_confirmed) else raw
-        rsi_opens, rsi_highs, rsi_lows, rsi_closes, rsi_vols = _extract_ohlcv_series(rsi_raw, use_ha=use_ha)
-        rsi_len = max(2, min(100, int(safe_float(SETTINGS.get("rsi_len"), 14))))
-        rsi_values = _get_effective_rsi_series(rsi_closes, rsi_len)
-        rsi_rows = compute_heikin_ashi_candles_data(rsi_raw) if use_ha else [
-            {"ts": str(c[0])} for c in rsi_raw
-        ]
-        hma_rows = compute_heikin_ashi_candles_data(hma_raw) if use_ha else [
-            {"ts": str(c[0])} for c in hma_raw
-        ]
-        candles_out = []
-        hma_out = []
-        rsi_out = []
-        for row in candle_rows:
-            ts = int(safe_float(row.get("ts"), 0) / 1000)
-            if ts > 0:
-                candles_out.append({
-                    "time": ts, "open": row["open"], "high": row["high"],
-                    "low": row["low"], "close": row["close"],
-                })
-        for i, row in enumerate(hma_rows):
-            ts = int(safe_float(row.get("ts"), 0) / 1000)
-            if ts > 0 and i < len(hma_values) and hma_values[i] is not None:
-                hma_out.append({
-                    "time": ts, "value": float(hma_values[i]),
-                    "color": "#19d66b" if trend_states[i] == 1 else ("#ef4444" if trend_states[i] == -1 else "#a1a1aa"),
-                })
-        for i, row in enumerate(rsi_rows):
-            ts = int(safe_float(row.get("ts"), 0) / 1000)
-            if ts > 0 and i < len(rsi_values) and rsi_values[i] is not None:
-                rsi_out.append({"time": ts, "value": float(rsi_values[i])})
-        trend = compute_trend_ma_pro_series(
-            hma_raw, ma_type="HMA", ma_len=hma_len, ma_src=hma_src,
-            slope_bars=hma_slope,
-            require_price_pos=bool(SETTINGS.get("trend_ma_require_price_pos", True)),
-            use_neutral_zone=bool(SETTINGS.get("trend_ma_use_neutral", False)),
-            use_ha=use_ha,
-        )
-
-        active_trade = ACTIVE_TRADES.get(coin)
-        closed_for_symbol = [
-            t for t in CLOSED_TRADES_HISTORY
-            if str(t.get("symbol", "")).upper() in {coin, symbol}
-        ]
-        segments = []
-        if active_trade:
-            segments.append({
-                "entry_ts": int(safe_float(active_trade.get("bought_at_ts"), 0)),
-                "exit_ts": 0,
-                "entry_price": safe_float(active_trade.get("entry_price"), 0.0),
-                "exit_price": 0.0,
-                "active": True,
-                "reason": "OPEN",
-            })
-        for trade in reversed(closed_for_symbol):
-            if safe_float(trade.get("entry_ts")) > 0 and safe_float(trade.get("exit_ts")) > 0:
-                segments.append({
-                    "entry_ts": int(safe_float(trade.get("entry_ts"))),
-                    "exit_ts": int(safe_float(trade.get("exit_ts"))),
-                    "entry_price": safe_float(trade.get("entry_price")),
-                    "exit_price": safe_float(trade.get("exit_price")),
-                    "active": False,
-                    "reason": str(trade.get("reason", "EXIT")),
-                })
-        trade_levels = []
-        if active_trade:
-            for key, label, color in [
-                ("entry_price", "ENTRY", "#19d66b"),
-                ("current_price", "LIVE", "#ff9824"),
-                ("active_stop_price", str(active_trade.get("active_stop_type") or "SL"), "#ef4444"),
-                ("be_stop_price", "BE", "#38bdf8"),
-            ]:
-                value = safe_float(active_trade.get(key), 0.0)
-                if value > 0:
-                    trade_levels.append({"price": value, "title": label, "color": color})
-            if bool(active_trade.get("ttp_active")):
-                ttp_stop = safe_float(active_trade.get("ttp_stop_price"), 0.0)
-                if ttp_stop > 0:
-                    trade_levels.append({"price": ttp_stop, "title": "TTP", "color": "#c084fc"})
-        return JSONResponse({
-            "symbol": symbol, "timeframe": tf, "candle_mode": "HA" if use_ha else "NORMAL",
-            "candles": candles_out, "hma": hma_out, "rsi": rsi_out,
-            "hma_length": hma_len, "hma_color": trend.get("color_label", "NEUTRAL"),
-            "rsi_length": rsi_len,
-            "rsi_levels": [safe_float(SETTINGS.get("rsi_buy1_level"), 30),
-                           safe_float(SETTINGS.get("rsi_buy2_level"), 40),
-                           safe_float(SETTINGS.get("rsi_buy3_level"), 50)],
-            "trade_segments": segments,
-            "trade_levels": trade_levels,
-            "active": bool(active_trade),
-            "source": "OKX LIVE market candles",
-        })
-    except Exception as exc:
-        log_event(f"Graf {symbol}: chyba načítania dát: {exc}")
-        return JSONResponse({"error": "Chyba pri načítaní grafu."}, status_code=500)
-
-
-
-
 HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 <html lang="sk">
 <head>
@@ -4525,26 +4368,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             .bottom-metric { border-left: none; padding-left: 0; }
         }
 
-        .apex-chart-card { margin: 18px 0 22px; padding: 16px; background: linear-gradient(180deg,#101014,#09090c); border: 1px solid var(--border-orange); border-radius: 16px; box-shadow: var(--card-shadow); }
-        .apex-chart-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
-        .apex-chart-title { color:var(--text-white); font-weight:800; letter-spacing:.03em; }
-        .apex-chart-meta { color:var(--text-muted); font: 11px var(--font-mono); margin-top:4px; }
-        .apex-chart-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-        .apex-chart-tools select,.apex-chart-tools button { background:#151519; color:#f8fafc; border:1px solid rgba(255,138,28,.45); border-radius:8px; padding:8px 10px; font:12px var(--font-mono); }
-        #apex-price-chart { width:100%; height:390px; position:relative; }
-        #apex-hma-pulse-dot { position:absolute; width:9px; height:9px; border-radius:50%; pointer-events:none; z-index:5; transform:translate(-50%,-50%); animation:hmaPulse 1.8s ease-in-out infinite; display:none; }
-        #apex-open-summaries { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 10px; }
-        .apex-open-summary { cursor:pointer; border:1px solid rgba(255,138,28,.32); border-radius:8px; padding:7px 10px; background:#0b0b0e; color:#f8fafc; font:11px var(--font-mono); }
-        .apex-open-summary.active { border-color:#ff9824; box-shadow:0 0 10px rgba(255,123,0,.15); }
-        .apex-measure-value { color:#ffb15c; font:11px var(--font-mono); }
-        #apex-rsi-chart { width:100%; height:125px; margin-top:6px; }
-        .apex-chart-foot { display:flex; gap:16px; flex-wrap:wrap; color:var(--text-muted); font:11px var(--font-mono); margin-top:8px; }
-        .apex-chart-foot b { color:#f8fafc; font-weight:600; }
-        .hma-pulse { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; animation:hmaPulse 1.8s ease-in-out infinite; }
-        .hma-pulse.green { background:#19d66b; box-shadow:0 0 5px #19d66b; }
-        .hma-pulse.red { background:#ef4444; box-shadow:0 0 5px #ef4444; }
-        @keyframes hmaPulse { 0%,100% { opacity:.45; transform:scale(.85); } 50% { opacity:1; transform:scale(1.25); } }
-        @media(max-width:700px) { #apex-price-chart{height:310px;} #apex-rsi-chart{height:110px;} .apex-chart-card{padding:10px;} }
     </style>
 </head>
 <body>
@@ -4596,31 +4419,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 </button>
             </div>
         </header>
-
-        <section class="apex-chart-card" id="apex-chart-card">
-            <div class="apex-chart-head">
-                <div>
-                    <div class="apex-chart-title">APEX LIVE CHART <span style="color:var(--orange-bright);font-size:11px;">· OKX LIVE</span></div>
-                    <div class="apex-chart-meta" id="apex-chart-meta">Čakám na trhové dáta…</div>
-                </div>
-                <div class="apex-chart-tools">
-                    <select id="apex-chart-symbol" aria-label="Vyber token pre graf"></select>
-                    <button type="button" onclick="apexChartFit()">FIT</button>
-                    <button type="button" onclick="apexToggleMeasure()" id="apex-measure-btn">MERANIE</button>
-                    <button type="button" onclick="apexChartFullscreen()">FULLSCREEN</button>
-                </div>
-            </div>
-            <div id="apex-open-summaries"></div>
-            <div id="apex-price-chart"><div id="apex-hma-pulse-dot"></div></div>
-            <div class="apex-measure-value" id="apex-measure-value">Meranie: klikni na tlačidlo MERANIE a potom na dva body grafu.</div>
-            <div id="apex-rsi-chart"></div>
-            <div class="apex-chart-foot">
-                <span><b>SVIEČKY:</b> <span id="apex-chart-candle-mode">—</span></span>
-                <span><b>HMA:</b> <span id="apex-chart-hma-label">—</span></span>
-                <span><b>RSI:</b> <span id="apex-chart-rsi-label">—</span></span>
-                <span><b>OBCHOD:</b> <span id="apex-chart-trade-label">—</span></span>
-            </div>
-        </section>
 
         <!-- 4 KPI SUMMARY CARDS -->
         <section class="kpi-row">
@@ -5278,7 +5076,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
     <div class="toast-wrap" id="toast-wrap"></div>
 
-    <script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
     <script>
         let latestState = null;
         let showAllTokens = false;
@@ -5871,169 +5668,12 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
         }
 
 
-        let apexPriceChart = null, apexRsiChart = null, apexCandleSeries = null, apexHmaSeries = null, apexRsiSeries = null;
-        let apexChartResizeObserver = null, apexChartSymbol = "", apexChartLastData = null, apexRsiLevelLines = [];
-        let apexMeasureEnabled = false, apexMeasureFirst = null, apexTradePriceLines = [];
-        function apexInitCharts() {
-            if (apexPriceChart || !window.LightweightCharts) return;
-            const common = { layout:{background:{color:"#09090c"},textColor:"#cbd5e1"}, grid:{vertLines:{color:"rgba(255,255,255,.045)"},horzLines:{color:"rgba(255,255,255,.045)"}}, rightPriceScale:{borderColor:"rgba(255,255,255,.12)"}, timeScale:{borderColor:"rgba(255,255,255,.12)",timeVisible:true,secondsVisible:false}, crosshair:{mode:LightweightCharts.CrosshairMode.Normal} };
-            apexPriceChart = LightweightCharts.createChart(document.getElementById("apex-price-chart"), Object.assign({},common,{height:390}));
-            apexCandleSeries = apexPriceChart.addCandlestickSeries({upColor:"#f4f4f5",downColor:"#050505",borderUpColor:"#f4f4f5",borderDownColor:"#f4f4f5",wickUpColor:"#f4f4f5",wickDownColor:"#f4f4f5"});
-            apexHmaSeries = apexPriceChart.addLineSeries({lineWidth:2,priceLineVisible:false,lastValueVisible:true});
-            apexRsiChart = LightweightCharts.createChart(document.getElementById("apex-rsi-chart"), Object.assign({},common,{height:125,rightPriceScale:{borderColor:"rgba(255,255,255,.12)",scaleMargins:{top:.08,bottom:.08}},timeScale:{visible:false}}));
-            apexRsiSeries = apexRsiChart.addLineSeries({color:"#ff9824",lineWidth:2,priceLineVisible:false,lastValueVisible:true});
-            apexPriceChart.subscribeClick(param => {
-                if(!apexMeasureEnabled || !param.point) return;
-                const price=apexCandleSeries.coordinateToPrice(param.point.y);
-                if(price===null || price===undefined) return;
-                if(!apexMeasureFirst) {
-                    apexMeasureFirst={price:Number(price)};
-                    document.getElementById("apex-measure-value").textContent="Prvý bod: "+Number(price).toPrecision(8)+" · klikni na druhý bod.";
-                } else {
-                    const pct=(Number(price)/apexMeasureFirst.price-1)*100;
-                    document.getElementById("apex-measure-value").textContent="Zmena: "+(pct>=0?"+":"")+pct.toFixed(3)+" % · "+apexMeasureFirst.price.toPrecision(8)+" → "+Number(price).toPrecision(8);
-                    apexMeasureFirst=null;
-                }
-            });
-            apexPriceChart.timeScale().subscribeVisibleLogicalRangeChange(range => { if(range && apexRsiChart) apexRsiChart.timeScale().setVisibleLogicalRange(range); });
-            apexRsiChart.timeScale().subscribeVisibleLogicalRangeChange(range => { if(range && apexPriceChart) apexPriceChart.timeScale().setVisibleLogicalRange(range); });
-            if (window.ResizeObserver) {
-                apexChartResizeObserver = new ResizeObserver(entries => {
-                    for (const e of entries) {
-                        const w = Math.max(300, Math.floor(e.contentRect.width));
-                        apexPriceChart.applyOptions({width:w}); apexRsiChart.applyOptions({width:w});
-                    }
-                });
-                apexChartResizeObserver.observe(document.getElementById("apex-price-chart"));
-            }
-        }
-        function apexChartFit() { if(apexPriceChart) apexPriceChart.timeScale().fitContent(); if(apexRsiChart) apexRsiChart.timeScale().fitContent(); }
-        async function apexChartFullscreen() {
-            const el = document.getElementById("apex-chart-card");
-            try { if(!document.fullscreenElement) await el.requestFullscreen(); else await document.exitFullscreen(); } catch(e) { console.warn(e); }
-        }
-        function apexSetChartSymbols(data) {
-            const sel = document.getElementById("apex-chart-symbol");
-            const active = Object.keys(data.active_trades || {});
-            const scanned = Object.keys(data.scanner || {});
-            const symbols = [...new Set([...active, ...scanned])];
-            if (!symbols.length) return;
-            const previous = apexChartSymbol || sel.value;
-            sel.innerHTML = symbols.map(c => '<option value="'+esc(c)+'">'+esc(c+'-USDC')+(active.includes(c) ? ' · OPEN' : '')+'</option>').join("");
-            apexChartSymbol = symbols.includes(previous) ? previous : (active[0] || symbols[0]);
-            sel.value = apexChartSymbol;
-            if (!sel.dataset.bound) {
-                sel.addEventListener("change", () => { apexChartSymbol=sel.value; apexLoadChart(); });
-                sel.dataset.bound = "1";
-            }
-        }
-        function apexToggleMeasure() {
-            apexMeasureEnabled=!apexMeasureEnabled; apexMeasureFirst=null;
-            const btn=document.getElementById("apex-measure-btn");
-            btn.textContent=apexMeasureEnabled?"MERANIE: ON":"MERANIE";
-            document.getElementById("apex-measure-value").textContent=apexMeasureEnabled?"Klikni na prvý bod grafu.":"Meranie vypnuté.";
-        }
-        function apexRenderOpenSummaries(data) {
-            const box=document.getElementById("apex-open-summaries");
-            const act=data.active_trades||{};
-            const keys=Object.keys(act);
-            box.innerHTML=keys.map(c=>{
-                const t=act[c], pnl=Number(t.live_pnl_pct||0), color=pnl>=0?"#19d66b":"#ef4444";
-                return '<button class="apex-open-summary '+(c===apexChartSymbol?'active':'')+'" type="button" onclick="apexChartSymbol=\''+esc(c)+'\';document.getElementById(\'apex-chart-symbol\').value=\''+esc(c)+'\';apexLoadChart();apexRenderOpenSummaries(window._apexStatusData||{});">'+esc(c)+' · '+(pnl>=0?"+":"")+pnl.toFixed(2)+'%</button>';
-            }).join("");
-        }
-        function apexTfSeconds(tf) {
-            const m=String(tf||"").toLowerCase().match(/^(\d+)(m|h|d)$/);
-            if(!m) return 60;
-            return Number(m[1])*(m[2]==="h"?3600:(m[2]==="d"?86400:60));
-        }
-        async function apexLoadChart() {
-            if (!apexChartSymbol) return;
-            if (!window.LightweightCharts) { document.getElementById("apex-chart-meta").textContent="Grafická knižnica sa nenačítala."; return; }
-            apexInitCharts();
-            try {
-                const r = await fetch("/api/chart/"+encodeURIComponent(apexChartSymbol)+"?t="+Date.now(),{cache:"no-store"});
-                const d = await r.json();
-                if(!r.ok || d.error) throw new Error(d.error || "Grafové dáta nie sú dostupné.");
-                apexChartLastData=d;
-                const segments=d.trade_segments || [];
-                const activeSeg=segments.find(x=>x.active);
-                const candleData=(d.candles||[]).map(c=>{
-                    let color="#f4f4f5", border="#f4f4f5", wick="#f4f4f5";
-                    const tfSeconds = apexTfSeconds(d.timeframe);
-                    for(const seg of segments) {
-                        if(seg.entry_ts && (c.time + tfSeconds) > seg.entry_ts && (!seg.exit_ts || c.time < seg.exit_ts)) {
-                            color="#19d66b"; border="#19d66b"; wick="#19d66b";
-                        }
-                        if(seg.exit_ts && c.time <= seg.exit_ts && (c.time + tfSeconds) > seg.exit_ts) {
-                            color="#ef4444"; border="#ef4444"; wick="#ef4444";
-                        }
-                    }
-                    return Object.assign({},c,{color,borderColor:border,wickColor:wick});
-                });
-                apexCandleSeries.setData(candleData);
-                apexTradePriceLines.forEach(line => { try { apexCandleSeries.removePriceLine(line); } catch(e) {} });
-                apexTradePriceLines = (d.trade_levels||[]).map(level => apexCandleSeries.createPriceLine({
-                    price:level.price,color:level.color,lineWidth:1,lineStyle:LightweightCharts.LineStyle.Dashed,
-                    axisLabelVisible:true,title:level.title
-                }));
-                apexHmaSeries.setData(d.hma||[]);
-                const pulse=document.getElementById("apex-hma-pulse-dot");
-                const lastHma=(d.hma||[]).length?(d.hma||[])[(d.hma||[]).length-1]:null;
-                if(lastHma) {
-                    const x=apexPriceChart.timeScale().timeToCoordinate(lastHma.time);
-                    const y=apexHmaSeries.priceToCoordinate(lastHma.value);
-                    if(x!==null && y!==null) {
-                        pulse.style.display="block"; pulse.style.left=x+"px"; pulse.style.top=y+"px";
-                        pulse.style.background=lastHma.color; pulse.style.boxShadow="0 0 10px "+lastHma.color;
-                    } else pulse.style.display="none";
-                } else pulse.style.display="none";
-                apexRsiSeries.setData(d.rsi||[]);
-                const markers=[];
-                for(const seg of segments) {
-                    if(seg.entry_ts) {
-                        const t=(d.candles||[]).find(c=>c.time<=seg.entry_ts && c.time+apexTfSeconds(d.timeframe)>seg.entry_ts) || (d.candles||[]).find(c=>c.time>=seg.entry_ts);
-                        if(t) markers.push({time:t.time,position:"belowBar",color:"#19d66b",shape:"arrowUp",text:"BUY fill"});
-                    }
-                    if(seg.exit_ts) {
-                        const t=(d.candles||[]).find(c=>c.time<=seg.exit_ts && c.time+apexTfSeconds(d.timeframe)>seg.exit_ts) || (d.candles||[]).find(c=>c.time>=seg.exit_ts);
-                        if(t) markers.push({time:t.time,position:"aboveBar",color:"#ef4444",shape:"arrowDown",text:"SELL fill"});
-                    }
-                }
-                apexCandleSeries.setMarkers(markers.sort((a,b)=>a.time-b.time));
-                const levels=d.rsi_levels||[30,40,50];
-                apexRsiLevelLines.forEach(line => { try { apexRsiSeries.removePriceLine(line); } catch(e) {} });
-                apexRsiLevelLines = levels.map((value,idx) => apexRsiSeries.createPriceLine({
-                    price:value,color:"rgba(255,255,255,.35)",lineWidth:1,
-                    lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,
-                    title:"BUY"+(idx+1)
-                }));
-                apexRsiLevelLines.push(apexRsiSeries.createPriceLine({
-                    price:50,color:"rgba(255,255,255,.14)",lineWidth:1,
-                    lineStyle:LightweightCharts.LineStyle.Dotted,axisLabelVisible:false,title:""
-                }));
-                document.getElementById("apex-chart-meta").textContent=d.symbol+" · "+d.timeframe.toUpperCase()+" · "+d.source;
-                document.getElementById("apex-chart-candle-mode").textContent=d.candle_mode;
-                document.getElementById("apex-chart-hma-label").innerHTML='<span class="hma-pulse '+(d.hma_color==="ZELENA"?"green":"red")+'"></span>HMA('+d.hma_length+') '+d.hma_color;
-                document.getElementById("apex-chart-rsi-label").textContent="RSI("+d.rsi_length+") · BUY "+levels.join(" / ");
-                document.getElementById("apex-chart-trade-label").textContent=activeSeg?"OTVORENÝ · zelená zóna":(segments.length?"HISTÓRIA":"BEZ OBCHODU");
-                if(!apexPriceChart._fitDone) { apexChartFit(); apexPriceChart._fitDone=true; }
-            } catch(e) { document.getElementById("apex-chart-meta").textContent=e.message; }
-        }
-
         async function refreshStatus() {
             try {
                 const r = await fetch("/api/status?t=" + Date.now(), { cache: "no-store" });
                 if (!r.ok) return;
                 const data = await r.json();
                 renderDashboard(data);
-                window._apexStatusData=data;
-                apexSetChartSymbols(data);
-                apexRenderOpenSummaries(data);
-                if (!window._apexChartRefreshAt || Date.now()-window._apexChartRefreshAt>15000) {
-                    window._apexChartRefreshAt=Date.now();
-                    apexLoadChart();
-                }
             } catch (e) {
                 console.error("Status fetch error:", e);
             }
@@ -6041,7 +5681,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         refreshStatus();
         setInterval(refreshStatus, 4000);
-        setInterval(apexLoadChart, 15000);
     </script>
 </body>
 </html>"""
