@@ -123,6 +123,7 @@ LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
 AWAITING_FRESH_BUY_AFTER_EXIT: dict[str, bool] = {}
 RSI_WAS_BELOW_BUY_LEVEL: dict[str, bool] = {}
 HMA_WAS_RED_AFTER_EXIT: dict[str, bool] = {}
+HMA_CYCLE_RESET_SEEN: dict[str, bool] = {}  # per-symbol reset after switching to HMA
 CLOSED_TRADES_HISTORY: list[dict] = []
 MARKET_SCANNER_CACHE: dict[str, dict] = {}
 SYSTEM_LOG_ENTRIES: list[dict] = []
@@ -268,6 +269,7 @@ def save_persistent_data():
             "awaiting_fresh_buy_after_exit": AWAITING_FRESH_BUY_AFTER_EXIT,
             "rsi_was_below_buy_level": RSI_WAS_BELOW_BUY_LEVEL,
             "hma_was_red_after_exit": HMA_WAS_RED_AFTER_EXIT,
+            "hma_cycle_reset_seen": HMA_CYCLE_RESET_SEEN,
             "history": CLOSED_TRADES_HISTORY[:100],
             "logs": SYSTEM_LOGS[:100],
             "log_entries": SYSTEM_LOG_ENTRIES[:100],
@@ -300,6 +302,8 @@ def load_persistent_data():
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
             if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
                 SETTINGS["candle_type"] = "normal"
+            saved_budget = int(safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
+            SETTINGS["max_budget_cap"] = float(saved_budget if saved_budget in ALLOWED_BUDGET_CAPS else 1000)
             if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
@@ -359,6 +363,10 @@ def load_persistent_data():
         if isinstance(saved_hma_red, dict):
             HMA_WAS_RED_AFTER_EXIT.clear()
             HMA_WAS_RED_AFTER_EXIT.update({str(k): bool(v) for k, v in saved_hma_red.items()})
+        saved_hma_cycle_reset = payload.get("hma_cycle_reset_seen")
+        if isinstance(saved_hma_cycle_reset, dict):
+            HMA_CYCLE_RESET_SEEN.clear()
+            HMA_CYCLE_RESET_SEEN.update({str(k): bool(v) for k, v in saved_hma_cycle_reset.items()})
         saved_history = payload.get("history")
         if isinstance(saved_history, list):
             CLOSED_TRADES_HISTORY[:] = saved_history[:200]
@@ -1735,13 +1743,30 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
             close_above_hma = ma_value > 0 and hma_close > ma_value
             close_below_hma = ma_value > 0 and hma_close < ma_value
 
-            # Po predaji čakáme na návrat pod HMA/červený trend a následný platný zelený BUY.
-            if t_state == -1 or close_below_hma:
-                RSI_WAS_BELOW_BUY_LEVEL[coin_key] = True
+            # Po prepnutí RSI -> HMA sa každý token musí najskôr dostať do resetu:
+            # uzavretá sviečka POD HMA alebo potvrdený ČERVENÝ stav HMA.
+            # Až na neskoršej sviečke, ktorá sa uzavrie NAD HMA pri ZELENEJ HMA,
+            # vznikne nový BUY. Tým sa zakáže nákup uprostred už rozbehnutého trendu.
+            cycle_reset_seen = bool(HMA_CYCLE_RESET_SEEN.get(coin_key, False))
+            reset_condition = (t_state == -1) or close_below_hma
+            if reset_condition and not cycle_reset_seen:
+                HMA_CYCLE_RESET_SEEN[coin_key] = True
+                cycle_reset_seen = True
+                save_persistent_data()
+                log_event(
+                    f"HMA CYKLUS RESET [{coin_key}]: potvrdený pokles pod HMA({trend_ma_len}) "
+                    f"alebo červená HMA; čakám na nový uzavretý návrat nad zelenú HMA.",
+                    persist=True,
+                )
 
             if close_above_hma and t_state == 1:
                 if coin_key in ACTIVE_TRADES:
                     block_reason = "Token už je nakúpený"
+                elif not cycle_reset_seen:
+                    block_reason = (
+                        f"Po prepnutí na HMA čakám na dokončenie cyklu: najprv uzavretie pod "
+                        f"HMA({trend_ma_len}) alebo červenú HMA, potom nový návrat nad zelenú HMA"
+                    )
                 elif LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_key) == signal_candle_ts:
                     block_reason = "Čakám na nový uzavretý HMA BUY signál po predaji"
                 elif AWAITING_FRESH_BUY_AFTER_EXIT.get(coin_key, False) and not RSI_WAS_BELOW_BUY_LEVEL.get(coin_key, False):
@@ -1753,7 +1778,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                     AWAITING_FRESH_BUY_AFTER_EXIT[coin_key] = False
                     RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                     buy_signal = True
-                    matched_buy_zone = f"HMA({trend_ma_len}) NAD ČIAROU + ZELENÁ"
+                    matched_buy_zone = f"HMA({trend_ma_len}) NOVÝ CYKLUS: NAD ČIAROU + ZELENÁ"
 
             # Predaj pri ktorejkoľvek z podmienok: uzavretie pod čiarou ALEBO červená HMA.
             if (close_below_hma or t_state == -1) and LAST_EXECUTED_SELL_CANDLE_TS.get(coin_key) != signal_candle_ts:
@@ -2002,7 +2027,10 @@ def _check_rsi_hma_green_now_impl(symbol: str) -> tuple[bool, str]:
     slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("trend_ma_slope_bars"), 1))))
     require_price_pos = bool(SETTINGS.get("trend_ma_require_price_pos", True))
     use_ha = str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi"
-    only_conf = bool(SETTINGS.get("rsi_only_confirmed", True))
+    strategy_mode = str(SETTINGS.get("strategy_mode", "RSI")).upper().strip()
+    if strategy_mode == "RSI" and not bool(SETTINGS.get("hma_rsi_filter_enabled", True)):
+        return True, "RSI režim: HMA nákupná poistka je vypnutá"
+    only_conf = (strategy_mode == "HMA") or bool(SETTINGS.get("rsi_only_confirmed", True))
     min_needed = max(35, ma_len + slope_bars + 15)
 
     res = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar={tf}&limit=300")
@@ -2021,6 +2049,16 @@ def _check_rsi_hma_green_now_impl(symbol: str) -> tuple[bool, str]:
     )
     if not info.get("ready") or int(info.get("trend_state", 0)) != 1:
         return False, f"HMA poistka: HMA({ma_len}) je {info.get('color_label', 'NEUTRAL')} – BUY zablokovany"
+
+    # V čistej HMA stratégii nesmie ani manuálny/sekundárny BUY obísť
+    # ochranu nového cyklu po prepnutí RSI -> HMA.
+    if strategy_mode == "HMA":
+        coin_key = symbol.split("-")[0]
+        if not bool(HMA_CYCLE_RESET_SEEN.get(coin_key, False)):
+            return False, (
+                f"HMA nový cyklus ešte nie je potvrdený pre {coin_key}: "
+                f"najprv čakám na uzavretie pod HMA({ma_len}) alebo červenú HMA"
+            )
 
     # Pôvodná doplnková 15M HMA poistka pre 3m/5m ostáva zachovaná.
     if tf in {"3m", "5m"}:
@@ -2061,17 +2099,26 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
         log_event(f"BUY kontrola {okx_symbol}: {hma_message}.")
 
-        free_capital = await fetch_account_capital("USDC")
-        budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-        allocated_capital_base = free_capital / max(1, max_allowed)
+        free_capital = await fetch_account_capital("USDC", force_refresh=True)
+        budget_cap = max(5.0, safe_float(SETTINGS.get("max_budget_cap"), 1000.0))
 
-        if SETTINGS.get("compounding_enabled", False):
-            safe_budget = allocated_capital_base * 0.98
-        else:
-            safe_budget = min(allocated_capital_base * 0.98, budget_cap)
+        # Tvrdý limit na JEDEN nákup. Compounding nesmie tento strop obísť.
+        # OKX SPOT market buy s tgtCcy=quote_ccy zadáva priamo sumu USDC,
+        # nie množstvo coinov, takže pohyb ceny medzi výpočtom a fillom
+        # nemení zadanú quote sumu. Rezerva pokrýva poplatok a drobnú odchýlku.
+        configured_fee_rate = max(0.0, safe_float(SETTINGS.get("taker_fee_pct"), 0.10)) / 100.0
+        fee_reserve_rate = max(configured_fee_rate, 0.005)  # najmenej 0,50 % na poplatok
+        execution_reserve_rate = 0.005  # ďalších 0,50 % bezpečnostná rezerva
+        total_cost_factor = 1.0 + fee_reserve_rate + execution_reserve_rate
+        spendable_quote = min(budget_cap, free_capital) / total_cost_factor
+        quote_order_amount = math.floor(spendable_quote * 100.0) / 100.0
 
-        if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na demo ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
+        if quote_order_amount < 5.0:
+            log_event(
+                f"Nedostatok dostupných USDC na bezpečný BUY {okx_symbol}: "
+                f"voľné {free_capital:.2f}, limit {budget_cap:.2f} USDC.",
+                persist=True,
+            )
             return
 
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
@@ -2083,12 +2130,17 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if current_price <= 0:
             return
 
-        raw_amount = safe_budget / current_price
+        # Pred odoslaním overíme, že odhadované množstvo spĺňa minSz burzy.
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-        if not formatted_sz:
-            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
+        estimated_base_amount = quote_order_amount / current_price
+        if estimated_base_amount + 1e-12 < min_sz:
+            log_event(
+                f"BUY {okx_symbol} zablokovaný: suma {quote_order_amount:.2f} USDC "
+                f"nedosahuje minimálne množstvo burzy ({min_sz} {coin_name}).",
+                persist=True,
+            )
             return
+        formatted_quote_sz = f"{quote_order_amount:.2f}"
 
         # Posledna kontrola tesne pred API POST; ak sa trend medzi vypoctom
         # rozpoctu a odoslanim zmenil, objednavku neposielame.
@@ -2099,7 +2151,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
 
         order_body = json.dumps({
             "instId": okx_symbol, "tdMode": "cash", "side": "buy",
-            "ordType": "market", "tgtCcy": "base_ccy", "sz": formatted_sz,
+            "ordType": "market", "tgtCcy": "quote_ccy", "sz": formatted_quote_sz,
+            "banAmend": True,
         })
         order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
         accepted, err_msg = _order_item_accepted(order_res)
@@ -2108,7 +2161,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Par {okx_symbol} odmietnuty: {err_msg}; odpoved={json.dumps(order_res, ensure_ascii=False)[:700]} - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.", persist=True)
             return
 
-        order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_sz, source)
+        order_id = tax_record_order(order_res, okx_symbol, "buy", formatted_quote_sz, source)
         if not order_id:
             log_event(f"KRITICKE: BUY {okx_symbol} prijaty OKX, ale chyba ordId; pozastavujem dalsi nakup tohto paru.", persist=True)
             DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
@@ -2162,6 +2215,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         AWAITING_FRESH_BUY_AFTER_EXIT[coin_name] = False
         RSI_WAS_BELOW_BUY_LEVEL[coin_name] = False
         HMA_WAS_RED_AFTER_EXIT[coin_name] = False
+        # Po potvrdenom BUY sa čaká na nový reset až po ďalšom predaji.
+        HMA_CYCLE_RESET_SEEN[coin_name] = False
 
         zone_suffix = f" · {buy_zone}" if buy_zone else ""
         ACTIVE_TRADES[coin_name] = {
@@ -2841,6 +2896,7 @@ async def toggle_compounding():
 async def set_budget(amount: int):
     if amount in ALLOWED_BUDGET_CAPS:
         SETTINGS["max_budget_cap"] = float(amount)
+        save_persistent_data()
         log_event(f"Maximalny rozpocet zmeneny na: {amount} {ACTIVE_BALANCE_CCY}", persist=True)
         return JSONResponse({"status": "success", "max_budget_cap": amount})
     return JSONResponse({"status": "error", "message": "Neplatna hodnota rozpoctu."})
@@ -2882,12 +2938,22 @@ async def update_engine_settings(request: Request):
         if req_mode in {"normal", "heikin_ashi"}:
             SETTINGS["candle_type"] = req_mode
 
+        previous_strategy_mode = str(SETTINGS.get("strategy_mode", "RSI")).upper().strip()
         requested_mode = str(p.get("strategy_mode", SETTINGS.get("strategy_mode", "RSI"))).upper().strip()
         if requested_mode not in {"RSI", "HMA"}:
             requested_mode = "RSI"
         # Ak starší klient pošle iba RSI prepínač, zachováme kompatibilitu.
         if "strategy_mode" not in p and "rsi_enabled" in p:
             requested_mode = "RSI" if bool(p.get("rsi_enabled")) else "HMA"
+        if requested_mode != previous_strategy_mode:
+            # Každé prepnutie režimu začne pre HMA nové sledovanie cyklu.
+            # Mapa ostane prázdna, takže žiadny token nekúpi, kým nepreukáže reset.
+            HMA_CYCLE_RESET_SEEN.clear()
+            log_event(
+                f"Zmena stratégie {previous_strategy_mode} -> {requested_mode}: "
+                f"HMA nákupný cyklus resetovaný pre všetky tokeny.",
+                persist=False,
+            )
         SETTINGS["strategy_mode"] = requested_mode
         SETTINGS["rsi_enabled"] = requested_mode == "RSI"
         SETTINGS["trend_ma_enabled"] = requested_mode == "HMA"
@@ -5380,7 +5446,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 const candle = s.candle_type === "heikin_ashi" ? "Heikin Ashi" : "Normal";
                 const common = `<li>Timeframe: ${String(d.tf || "15m")}; sviečky: ${candle}; cooldown: ${Number(s.reentry_cooldown_sec || 0)} s.</li><li>Ochrany podľa prepínačov: SL ${s.sl_enabled ? Number(s.sl_pct).toFixed(2)+"%" : "OFF"}; BE ${s.be_enabled ? Number(s.be_activation_pct).toFixed(2)+"%" : "OFF"}; TTP ${s.ttp_enabled ? Number(s.ttp_lock_pct).toFixed(2)+"% / trailing "+Number(s.ttp_trail_pct).toFixed(2)+"%" : "OFF"}.</li><li>Limit pozícií: ${Number(s.max_parallel || 0)}; rozpočet: ${Number(s.max_budget_cap || 0)} USDC.</li>`;
                 if (mode === "HMA") {
-                    doc.innerHTML = `<h3>HMA STRATÉGIA – aktívna</h3><b>NÁKUP</b><ul><li>Uzavretá sviečka nad ${hma} a HMA je zelená.</li><li>Na tokene nie je otvorená pozícia; po predaji sa čaká na nový cyklus a cooldown.</li></ul><b>PREDAJ</b><ul><li>Uzavretá sviečka pod ${hma}, aj keď je čiara ešte zelená; ALEBO</li><li>HMA je červená.</li></ul><p>RSI podmienky sa v tomto režime nepoužívajú.</p><b>SPOLOČNÉ OCHRANY</b><ul>${common}</ul>`;
+                    doc.innerHTML = `<h3>HMA STRATÉGIA – aktívna</h3><b>NÁKUP</b><ul><li>Po prepnutí na HMA sa najprv musí dokončiť reset cyklu: uzavretá sviečka pod ${hma} alebo potvrdená červená HMA.</li><li>Až potom nákup pri neskoršej uzavretej sviečke nad ${hma}, keď je HMA zelená.</li><li>Samotná cena nad zelenou HMA v čase prepnutia nestačí – bot nekupuje uprostred rozbehnutého trendu.</li><li>Na tokene nesmie byť otvorená pozícia; platí cooldown a limit pozícií.</li></ul><b>PREDAJ</b><ul><li>Uzavretá sviečka pod ${hma}, aj keď je čiara ešte zelená; ALEBO</li><li>HMA je červená.</li></ul><p>RSI podmienky sa v tomto režime nepoužívajú.</p><b>SPOLOČNÉ OCHRANY</b><ul>${common}</ul>`;
                 } else {
                     const zones = [1,2,3].filter(i => s[`rsi_buy${i}_enabled`]).map(i => Number(s[`rsi_buy${i}_level`]).toFixed(1)).join(" / ") || "žiadna aktívna";
                     doc.innerHTML = `<h3>RSI STRATÉGIA – aktívna</h3><b>NÁKUP</b><ul><li>RSI(${Number(s.rsi_len || 14)}) prekročí aktívnu BUY úroveň zdola nahor: ${zones}.</li><li>HMA nákupná poistka ${s.hma_rsi_filter_enabled ? "ZAPNUTÁ – nákup iba pri zelenej "+hma : "VYPNUTÁ"}.</li><li>Platí cooldown, limit pozícií a pravidlo nového signálu po predaji.</li></ul><b>PREDAJ</b><ul><li>RSI SELL ${s.rsi_sell_exit_enabled ? "ZAPNUTÝ – prechod pod "+Number(s.rsi_sell_level).toFixed(1) : "VYPNUTÝ"}.</li><li>HMA RED EXIT ${s.hma_rsi_red_exit_enabled ? "ZAPNUTÝ – predaj po uzavretí sviečky pri červenej "+hma : "VYPNUTÝ"}.</li></ul><b>SPOLOČNÉ OCHRANY</b><ul>${common}</ul>`;
