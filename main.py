@@ -424,6 +424,55 @@ def _load_tax_archives_into_ledger():
         log_event(f"CHYBA obnovy daňového archívu: {exc}")
 
 
+def _backfill_monthly_tax_archives():
+    """Backfill legacy ledger rows in one write per month, preserving archived fills."""
+    try:
+        rows_by_month = {}
+        for row in ACCOUNTING_LEDGER:
+            if isinstance(row, dict):
+                month = _tax_month_for_row(row)
+                rows_by_month.setdefault(month, []).append(row)
+
+        os.makedirs(TAX_ARCHIVE_DIR, exist_ok=True)
+        for month, ledger_rows in rows_by_month.items():
+            json_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.json")
+            csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_{month}.csv")
+            month_rows = []
+            if os.path.isfile(json_path):
+                try:
+                    with open(json_path, "r", encoding="utf-8") as f:
+                        payload = json.load(f)
+                    if isinstance(payload, dict) and isinstance(payload.get("trades"), list):
+                        month_rows = [x for x in payload["trades"] if isinstance(x, dict)]
+                except Exception as exc:
+                    log_event(f"CHYBA čítania archívu pri doplnení {month}: {exc}")
+                    continue
+
+            known = {_accounting_row_key(x) for x in month_rows}
+            added = False
+            for row in ledger_rows:
+                key = _accounting_row_key(row)
+                if key not in known:
+                    month_rows.append(row)
+                    known.add(key)
+                    added = True
+
+            # Existing complete archives are left untouched. Missing CSV files are rebuilt.
+            if added or not os.path.isfile(json_path) or not os.path.isfile(csv_path):
+                month_rows.sort(key=lambda x: str(x.get("UTC_Time", "")))
+                payload = {
+                    "archive": "APEX OKX monthly accounting",
+                    "month_utc": month,
+                    "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "trade_count": len(month_rows),
+                    "trades": month_rows,
+                }
+                _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+                _atomic_write_text(csv_path, _build_tax_csv_content(month_rows))
+    except Exception as exc:
+        log_event(f"CHYBA DOPLNENIA MESAČNÝCH DAŇOVÝCH ARCHÍVOV: {exc}")
+
+
 
 def _movement_row_key(row: dict) -> tuple[str, str]:
     return (str(row.get("movement_type", "")), str(row.get("movement_id", "")))
@@ -717,13 +766,8 @@ def load_persistent_data():
             ACCOUNTING_MOVEMENTS[:] = saved_movements[-20000:]
         _load_tax_archives_into_ledger()
         _load_movement_archives()
-        # Backfill monthly archives from any older ledger rows saved before monthly archiving existed.
-        for archived_row in ACCOUNTING_LEDGER:
-            if isinstance(archived_row, dict):
-                try:
-                    _write_monthly_tax_archive(archived_row)
-                except Exception as exc:
-                    log_event(f"CHYBA DOPLNENIA MESAČNÉHO ARCHÍVU: {exc}")
+        # Backfill legacy rows once per month instead of rewriting the month for every row.
+        _backfill_monthly_tax_archives()
         saved_log_24h = payload.get("log_entries_24h")
         if isinstance(saved_log_24h, list):
             SYSTEM_LOG_24H_ENTRIES[:] = saved_log_24h[:2000]
@@ -2498,25 +2542,32 @@ async def top_symbols_updater_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Load local state first; do not wait for remote OKX/Telegram calls before opening the port.
     load_persistent_data()
     if ACTIVE_TRADES:
         log_event(f"Obnovenych {len(ACTIVE_TRADES)} otvorenych pozicii z pamate: {', '.join(ACTIVE_TRADES.keys())}", persist=True)
-    await update_top_liquid_symbols()
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
     log_event(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl} · Live market data / {OKX_ACCOUNT_MODE} ucet) spusteny | Stav: {STATE_FILE}", persist=True)
+
+    # The scanner starts immediately with the saved/default symbol list. Refreshing TOP 20
+    # happens asynchronously and cannot hold up FastAPI/Render health checks.
+    updater_task = asyncio.create_task(top_symbols_updater_loop())
     monitor_task = asyncio.create_task(positions_exit_monitor_loop())
     scanner_task = asyncio.create_task(autonomous_scanner_loop())
-    updater_task = asyncio.create_task(top_symbols_updater_loop())
     # Reconcile APEX-tagged OKX fills in the background; do not delay strategy startup.
     accounting_sync_task = asyncio.create_task(accounting_reconciliation_loop())
-    send_telegram_msg(f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!")
+    telegram_task = asyncio.create_task(asyncio.to_thread(
+        send_telegram_msg,
+        f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!",
+    ))
+    tasks = (monitor_task, scanner_task, updater_task, accounting_sync_task, telegram_task)
     try:
         yield
     finally:
         save_persistent_data()
-        for task in (monitor_task, scanner_task, updater_task, accounting_sync_task):
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(monitor_task, scanner_task, updater_task, accounting_sync_task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan)
