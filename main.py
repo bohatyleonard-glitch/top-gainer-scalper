@@ -1,7 +1,9 @@
 import asyncio
 import base64
 import csv
+import gzip
 import io
+import zipfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -130,6 +132,8 @@ INITIAL_TOP_SYMBOLS = [
 TOP_LIQUID_SYMBOLS: list[str] = [s for s in INITIAL_TOP_SYMBOLS if s not in EXCLUDED_SYMBOLS]
 
 ACTIVE_TRADES: dict[str, dict] = {}
+# Neuzavreté BUY objednávky: blokujú opakované zadanie, kým OKX nepotvrdí konečný stav.
+PENDING_BUY_ORDERS: dict[str, dict] = {}
 LAST_TRADE_TIME: dict[str, float] = {}
 LAST_EXECUTED_SIGNAL_CANDLE_TS: dict[str, str] = {}
 LAST_EXECUTED_SELL_CANDLE_TS: dict[str, str] = {}
@@ -262,17 +266,21 @@ def _ensure_parent_dir(file_path: str):
 
 
 def _accounting_row_key(row: dict) -> tuple[str, str, str, str, str, str]:
+    """Stable idempotency key: account + instrument + OKX tradeId.
+
+    tradeId is the execution identity; ordId is retained as a relationship, not
+    used to split or duplicate a fill. Legacy order summaries keep their old key.
+    """
     trade_id = str(row.get("OKX_Trade_ID", row.get("tradeId", "")) or "")
     if trade_id:
         return (
-            "FILL", trade_id, str(row.get("side", "")).upper(),
-            str(row.get("symbol", "")), str(row.get("OKX_Order_ID", "")), "",
+            "FILL", str(row.get("account_mode", OKX_ACCOUNT_MODE)).upper(),
+            str(row.get("symbol", row.get("instId", ""))).upper(), trade_id, "", "",
         )
-    # Backward compatibility for legacy order-summary rows without tradeId.
     return (
-        "ORDER", str(row.get("side", "")).upper(), str(row.get("symbol", "")),
+        "ORDER", str(row.get("account_mode", OKX_ACCOUNT_MODE)).upper(),
+        str(row.get("side", "")).upper(), str(row.get("symbol", "")),
         str(row.get("OKX_Order_ID", "")), str(row.get("Client_Order_ID", "")),
-        str(row.get("UTC_Time", "")),
     )
 
 
@@ -682,6 +690,7 @@ def save_persistent_data():
         payload = {
             "settings": SETTINGS,
             "active_trades": ACTIVE_TRADES,
+            "pending_buy_orders": PENDING_BUY_ORDERS,
             "last_signal_ts": LAST_EXECUTED_SIGNAL_CANDLE_TS,
             "last_sell_signal_ts": LAST_EXECUTED_SELL_CANDLE_TS,
             "awaiting_fresh_buy_after_exit": AWAITING_FRESH_BUY_AFTER_EXIT,
@@ -702,7 +711,7 @@ def save_persistent_data():
 
 
 def load_persistent_data():
-    global SETTINGS, ACTIVE_TRADES, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, ACCOUNTING_MOVEMENTS, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
+    global SETTINGS, ACTIVE_TRADES, PENDING_BUY_ORDERS, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, ACCOUNTING_MOVEMENTS, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -739,6 +748,10 @@ def load_persistent_data():
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
             ACTIVE_TRADES.update(saved_active)
+        saved_pending_buys = payload.get("pending_buy_orders")
+        if isinstance(saved_pending_buys, dict):
+            PENDING_BUY_ORDERS.clear()
+            PENDING_BUY_ORDERS.update(saved_pending_buys)
         saved_sig_ts = payload.get("last_signal_ts")
         if isinstance(saved_sig_ts, dict):
             LAST_EXECUTED_SIGNAL_CANDLE_TS.clear()
@@ -1059,6 +1072,58 @@ async def fetch_order_execution_details(inst_id: str, ord_id: str, retries: int 
     return last_res
 
 
+async def fetch_order_by_client_id(inst_id: str, client_order_id: str, retries: int = 4) -> dict:
+    """Recover an order after a timeout/uncertain POST using its unique clOrdId."""
+    if not inst_id or not client_order_id:
+        return {"code": "-1", "msg": "Chýba instId alebo clOrdId", "data": []}
+    path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": inst_id, "clOrdId": client_order_id})
+    last_res = {"code": "-1", "msg": "Objednávka podľa clOrdId zatiaľ nebola nájdená", "data": []}
+    for attempt in range(max(1, retries)):
+        last_res = await okx_request("GET", path)
+        if last_res.get("code") == "0" and last_res.get("data"):
+            return last_res
+        if attempt + 1 < retries:
+            await asyncio.sleep(0.5)
+    return last_res
+
+
+async def wait_for_order_terminal(inst_id: str, ord_id: str, max_wait_sec: float = 5.0) -> tuple[dict | None, bool]:
+    """Wait for a single order to finish; cancel only its unfilled remainder.
+
+    Returns (order_detail, terminal_confirmed). Never permits a replacement order
+    while the original order can still execute.
+    """
+    if not inst_id or not ord_id:
+        return None, False
+    deadline = time.time() + max(0.5, max_wait_sec)
+    last_detail = None
+    terminal_states = {"filled", "canceled", "mmp_canceled"}
+    while time.time() < deadline:
+        res = await fetch_order_execution_details(inst_id, ord_id, retries=1)
+        if res.get("code") == "0" and res.get("data"):
+            last_detail = res["data"][0]
+            state = str(last_detail.get("state") or "").lower()
+            if state in terminal_states:
+                return last_detail, True
+        await asyncio.sleep(0.35)
+
+    # The order is still live/partially filled: cancel only the remainder of this ordId.
+    cancel_body = json.dumps({"instId": inst_id, "ordId": ord_id})
+    cancel_res = await okx_request("POST", "/api/v5/trade/cancel-order", cancel_body)
+    if cancel_res.get("code") != "0":
+        return last_detail, False
+
+    for _ in range(12):
+        res = await fetch_order_execution_details(inst_id, ord_id, retries=1)
+        if res.get("code") == "0" and res.get("data"):
+            last_detail = res["data"][0]
+            state = str(last_detail.get("state") or "").lower()
+            if state in terminal_states:
+                return last_detail, True
+        await asyncio.sleep(0.4)
+    return last_detail, False
+
+
 def normalize_order_execution(detail: dict, side: str, inst_id: str) -> dict:
     base_ccy, quote_ccy = (inst_id.split("-", 1) + [""])[:2]
     filled_qty = safe_float(detail.get("accFillSz"), 0.0)
@@ -1288,6 +1353,168 @@ async def sync_recent_apex_fills(days_back: int = 90) -> int:
         log_event(f"OKX účtovníctvo: doplnených {added_total} SPOT fillov (APEX aj ručné obchody).", persist=True)
     return added_total
 
+def _historical_archive_state_path() -> str:
+    return os.path.join(TAX_ARCHIVE_DIR, "APEX_OKX_HISTORICAL_SYNC_STATE.json")
+
+
+def _load_historical_archive_state() -> dict:
+    path = _historical_archive_state_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {"requested_quarter": "", "requested_at": 0, "completed": [], "last_request_at": 0}
+    except Exception as exc:
+        log_event(f"OKX historický archív: stav sa nedá načítať ({exc}).", persist=True)
+        return {"requested_quarter": "", "requested_at": 0, "completed": [], "last_request_at": 0}
+
+
+def _save_historical_archive_state(state: dict):
+    _atomic_write_text(_historical_archive_state_path(), json.dumps(state, ensure_ascii=False, indent=2))
+
+
+def _historical_quarters_until_now() -> list[str]:
+    now = datetime.now(timezone.utc)
+    last_completed_quarter = (now.month - 1) // 3
+    if last_completed_quarter == 0:
+        year, quarter = now.year - 1, 4
+    else:
+        year, quarter = now.year, last_completed_quarter
+    result = []
+    for year_value in range(2021, year + 1):
+        for q in range(1, 5):
+            if (year_value, q) > (year, quarter):
+                break
+            if year_value == 2021 and q == 1:
+                # OKX archive begins on 1 February 2021; Q1 is still requested.
+                pass
+            result.append(f"{year_value}-Q{q}")
+    return result
+
+
+def _decode_okx_archive_payload(raw: bytes) -> str:
+    """OKX may return a plain CSV, ZIP, or gzip-compressed CSV."""
+    if raw[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = [n for n in zf.namelist() if not n.endswith("/")]
+            if not names:
+                raise ValueError("OKX archív ZIP neobsahuje CSV súbor")
+            raw = zf.read(names[0])
+    elif raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _persist_historical_bill_rows(quarter: str, rows: list[dict]) -> int:
+    """Keep every OKX bill row verbatim; only promote rows with proven fill fields."""
+    year, q = quarter.split("-Q", 1)
+    json_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_BILLS_{year}_Q{q}.json")
+    csv_path = os.path.join(TAX_ARCHIVE_DIR, f"APEX_OKX_BILLS_{year}_Q{q}.csv")
+    # Replace atomically with the complete quarterly source export (not append-only).
+    payload = {
+        "archive": "OKX account bills history archive (raw source)",
+        "quarter": quarter,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "row_count": len(rows),
+        "rows": rows,
+    }
+    _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    if rows:
+        out = io.StringIO(newline="")
+        fields = list(dict.fromkeys(k for row in rows for k in row.keys()))
+        writer = csv.DictWriter(out, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+        _atomic_write_text(csv_path, "\ufeff" + out.getvalue())
+    else:
+        _atomic_write_text(csv_path, "\ufeff")
+
+    # The archive CSV is a bill ledger, not guaranteed to expose a side for every
+    # subtype. Never invent BUY/SELL: only promote rows where side is explicit.
+    fills = []
+    for item in rows:
+        if str(item.get("instType", "")).upper() != "SPOT":
+            continue
+        side = str(item.get("side", "")).lower()
+        if side not in {"buy", "sell"}:
+            continue
+        if not (item.get("tradeId") and item.get("ordId") and item.get("fillSz") and item.get("fillPx")):
+            continue
+        fill = dict(item)
+        fill.setdefault("feeCcy", item.get("feeCcy") or item.get("ccy", ""))
+        fill.setdefault("fillTime", item.get("fillTime") or item.get("ts", ""))
+        fill.setdefault("billId", item.get("billId", ""))
+        fills.append(fill)
+    if fills:
+        append_accounting_fills(fills, source="OKX_HISTORICAL_BILL_ARCHIVE")
+    return len(rows)
+
+
+async def sync_one_historical_bill_quarter() -> dict:
+    """Advance one OKX quarterly archive job; OKX limits archive requests to 12/day."""
+    if not (OKX_API_KEY and OKX_SECRET and OKX_PASSPHRASE):
+        return {"status": "disabled", "reason": "missing_api_credentials"}
+    state = _load_historical_archive_state()
+    completed = set(str(x) for x in state.get("completed", []) if x)
+    requested = str(state.get("requested_quarter") or "")
+    now_ts = time.time()
+
+    if requested:
+        year, quarter = requested.split("-Q", 1)
+        query = urllib.parse.urlencode({"year": year, "quarter": f"Q{quarter}"})
+        response = await okx_request("GET", f"/api/v5/account/bills-history-archive?{query}")
+        if response.get("code") != "0":
+            log_event(f"OKX historický archív {requested}: kontrola zlyhala ({response.get('msg')}).", persist=True)
+            return {"status": "error", "quarter": requested, "message": response.get("msg", "")}
+        data = (response.get("data") or [{}])[0]
+        if data.get("state") == "finished" and data.get("fileHref"):
+            try:
+                def _download_archive(url: str) -> bytes:
+                    req = urllib.request.Request(url, headers={"User-Agent": "APEX-OKX-accounting/1.0"})
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        return resp.read()
+                raw = await asyncio.to_thread(_download_archive, str(data["fileHref"]))
+                csv_text = _decode_okx_archive_payload(raw)
+                parsed = list(csv.DictReader(io.StringIO(csv_text)))
+                row_count = _persist_historical_bill_rows(requested, parsed)
+                completed.add(requested)
+                state.update({"completed": sorted(completed), "requested_quarter": "", "requested_at": 0})
+                _save_historical_archive_state(state)
+                log_event(f"OKX historický archív {requested}: uložených {row_count} pôvodných bill záznamov.", persist=True)
+                return {"status": "completed", "quarter": requested, "rows": row_count}
+            except Exception as exc:
+                log_event(f"OKX historický archív {requested}: stiahnutie/spracovanie zlyhalo ({exc}).", persist=True)
+                return {"status": "error", "quarter": requested, "message": str(exc)}
+        if data.get("state") == "failed":
+            state["requested_quarter"] = ""
+            state["requested_at"] = 0
+            _save_historical_archive_state(state)
+            return {"status": "failed", "quarter": requested}
+        return {"status": "waiting", "quarter": requested, "okx_state": data.get("state", "ongoing")}
+
+    # Respect OKX's 12 requests/day limit: at most one new quarter per 2 hours.
+    if now_ts - safe_float(state.get("last_request_at"), 0.0) < 7200:
+        return {"status": "throttled"}
+    next_quarter = next((q for q in _historical_quarters_until_now() if q not in completed), "")
+    if not next_quarter:
+        state["all_historical_quarters_complete"] = True
+        _save_historical_archive_state(state)
+        return {"status": "complete", "quarters": len(completed)}
+    year, quarter = next_quarter.split("-Q", 1)
+    body = json.dumps({"year": year, "quarter": f"Q{quarter}"}, separators=(",", ":"))
+    response = await okx_request("POST", "/api/v5/account/bills-history-archive", body)
+    if response.get("code") != "0":
+        # Back off even on unsupported-account/API errors; do not hammer OKX.
+        state["last_request_at"] = now_ts
+        _save_historical_archive_state(state)
+        log_event(f"OKX historický archív {next_quarter}: požiadavka zlyhala ({response.get('msg')}).", persist=True)
+        return {"status": "error", "quarter": next_quarter, "message": response.get("msg", "")}
+    state.update({"requested_quarter": next_quarter, "requested_at": now_ts, "last_request_at": now_ts})
+    _save_historical_archive_state(state)
+    return {"status": "requested", "quarter": next_quarter}
+
+
 async def accounting_reconciliation_loop():
     initial_sync_done = False
     while True:
@@ -1297,6 +1524,8 @@ async def accounting_reconciliation_loop():
             movement_result = await sync_recent_account_movements(days_back=lookback)
             if result >= 0 and movement_result >= 0:
                 initial_sync_done = True
+            # Historical archive is advanced independently; failures never block live trading.
+            await sync_one_historical_bill_quarter()
         except Exception as exc:
             log_event(f"Chyba pravidelnej OKX účtovnej synchronizácie: {exc}", persist=True)
         await asyncio.sleep(900)
@@ -1933,33 +2162,77 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
             return
 
-        client_order_id = make_client_order_id("buy")
-        order_body = json.dumps({
-            "instId": okx_symbol,
-            "tdMode": "cash",
-            "side": "buy",
-            "ordType": "market",
-            "sz": formatted_sz,
-            "tgtCcy": "base_ccy",
-            "clOrdId": client_order_id,
-        })
-        order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-        if order_res.get("code") != "0" or not order_res.get("data"):
-            err_msg = order_res.get("msg", "Neznama chyba OKX")
-            rejected_at_ts = time.time()
-            DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
-            log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
-            return
+        # Ak predchádzajúci pokus skončil neistým stavom, najprv obnov tú istú
+        # objednávku cez clOrdId. Nikdy neposielaj druhý BUY len preto, že POST timeoutol.
+        pending_buy = PENDING_BUY_ORDERS.get(coin_name)
+        if pending_buy:
+            client_order_id = str(pending_buy.get("clOrdId") or "")
+            ord_id = str(pending_buy.get("ordId") or "")
+            if not ord_id and client_order_id:
+                recovered = await fetch_order_by_client_id(okx_symbol, client_order_id, retries=4)
+                if recovered.get("code") == "0" and recovered.get("data"):
+                    ord_id = str(recovered["data"][0].get("ordId") or "")
+                    if ord_id:
+                        pending_buy["ordId"] = ord_id
+                        save_persistent_data()
+            if not ord_id:
+                log_event(f"BUY {okx_symbol}: čakám na overenie predchádzajúcej objednávky clOrdId={client_order_id}; nový BUY neposielam.", persist=True)
+                return
+        else:
+            client_order_id = make_client_order_id("buy")
+            PENDING_BUY_ORDERS[coin_name] = {
+                "instId": okx_symbol, "clOrdId": client_order_id, "ordId": "",
+                "created_at": time.time(), "source": source, "buy_zone": buy_zone,
+                "signal_candle_ts": signal_candle_ts,
+            }
+            save_persistent_data()
+            order_body = json.dumps({
+                "instId": okx_symbol,
+                "tdMode": "cash",
+                "side": "buy",
+                "ordType": "market",
+                "sz": formatted_sz,
+                "tgtCcy": "base_ccy",
+                "clOrdId": client_order_id,
+            })
+            order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+            if order_res.get("code") == "0" and order_res.get("data"):
+                order_ack = order_res["data"][0]
+                ord_id = str(order_ack.get("ordId") or "")
+            else:
+                # Pri nejednoznačnej chybe siete over, či OKX objednávku prijalo.
+                recovered = await fetch_order_by_client_id(okx_symbol, client_order_id, retries=4)
+                if recovered.get("code") == "0" and recovered.get("data"):
+                    ord_id = str(recovered["data"][0].get("ordId") or "")
+                elif str(order_res.get("code")) not in {"-1", ""}:
+                    PENDING_BUY_ORDERS.pop(coin_name, None)
+                    save_persistent_data()
+                    err_msg = order_res.get("msg", "Neznama chyba OKX")
+                    rejected_at_ts = time.time()
+                    DEMO_REJECTED_COOLDOWN[okx_symbol] = rejected_at_ts + DEMO_REJECTED_COOLDOWN_SEC
+                    log_event(f"Par {okx_symbol} odmietnuty ({err_msg}) - pauza {int(DEMO_REJECTED_COOLDOWN_SEC // 60)} min.")
+                    return
+                else:
+                    log_event(f"BUY {okx_symbol}: výsledok odoslania je neistý; clOrdId={client_order_id}. Nový BUY neposielam, kým OKX nepotvrdí stav.", persist=True)
+                    return
 
-        order_ack = order_res["data"][0]
-        ord_id = str(order_ack.get("ordId") or "")
+            if not ord_id:
+                log_event(f"OKX BUY {okx_symbol}: chýba ordId; clOrdId={client_order_id} zostáva blokovaný do overenia na OKX.", persist=True)
+                return
+            PENDING_BUY_ORDERS[coin_name]["ordId"] = ord_id
+            save_persistent_data()
+
         if not ord_id:
-            log_event(f"OKX BUY {okx_symbol}: burza nevratila ordId; pozicia nebola lokalne vytvorena.", persist=True)
+            log_event(f"OKX BUY {okx_symbol}: burza nevrátila ordId; nový BUY je zablokovaný do overenia clOrdId={client_order_id}.", persist=True)
             return
 
-        details_res = await fetch_order_execution_details(okx_symbol, ord_id)
+        final_detail, terminal_confirmed = await wait_for_order_terminal(okx_symbol, ord_id, max_wait_sec=5.0)
+        if not terminal_confirmed:
+            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: konečný stav sa nepodarilo potvrdiť. Ďalší BUY je zablokovaný, aby sa objednávky neprekrývali.", persist=True)
+            return
+        details_res = {"code": "0", "msg": "", "data": [final_detail]} if final_detail else await fetch_order_execution_details(okx_symbol, ord_id)
         if details_res.get("code") != "0" or not details_res.get("data"):
-            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: nepodarilo sa nacitat skutocnu exekuciu ({details_res.get('msg')}). Pozicia nebola lokalne vytvorena.", persist=True)
+            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: nepodarilo sa načítať konečnú exekúciu ({details_res.get('msg')}). Ďalší BUY je zablokovaný.", persist=True)
             return
 
         execution = normalize_order_execution(details_res["data"][0], "buy", okx_symbol)
@@ -1967,7 +2240,9 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         current_price = safe_float(execution.get("avgPx"), 0.0)
         actual_spent_usdc = safe_float(execution.get("quote_value"), 0.0)
         if coin_amount < min_sz or current_price <= 0 or actual_spent_usdc <= 0:
-            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: exekvovane mnozstvo/cena je neplatna; pozicia nebola vytvorena.", persist=True)
+            PENDING_BUY_ORDERS.pop(coin_name, None)
+            save_persistent_data()
+            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: objednávka skončila bez platného fillu; ďalší BUY môže vzniknúť až po novom signále.", persist=True)
             return
 
         entry_fee_usdc = safe_float(execution.get("quote_fee"), 0.0)
@@ -2046,6 +2321,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             append_accounting_fills(buy_fills, source=source, reason=buy_zone, client_order_id_override=client_order_id)
         else:
             log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
+        PENDING_BUY_ORDERS.pop(coin_name, None)
         save_persistent_data()
 
         sl_info = ""
@@ -2750,10 +3026,103 @@ async def api_reset_page():
     })
 
 
+def _load_all_archived_accounting_rows() -> list[dict]:
+    """Read the complete persistent monthly ledger; in-memory cache is intentionally capped."""
+    merged = {}
+    try:
+        for name in sorted(os.listdir(TAX_ARCHIVE_DIR)):
+            if not (name.startswith("APEX_OKX_") and name.endswith(".json")):
+                continue
+            path = os.path.join(TAX_ARCHIVE_DIR, name)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+                rows = payload.get("trades", []) if isinstance(payload, dict) else []
+                for row in rows if isinstance(rows, list) else []:
+                    if isinstance(row, dict):
+                        merged[_accounting_row_key(row)] = row
+            except Exception as exc:
+                log_event(f"Export: archív {name} sa nedá prečítať ({exc}).", persist=True)
+    except Exception as exc:
+        log_event(f"Export: archívny priečinok sa nedá načítať ({exc}).", persist=True)
+    for row in ACCOUNTING_LEDGER:
+        if isinstance(row, dict):
+            merged.setdefault(_accounting_row_key(row), row)
+    return sorted(merged.values(), key=lambda x: str(x.get("UTC_Time", "")))
+
+
+def _build_order_summary_csv(rows: list[dict]) -> str:
+    """One audit row per OKX order; never mix these summaries into tax fill rows."""
+    grouped = {}
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("OKX_Trade_ID"):
+            continue
+        key = (str(row.get("account_mode", "")), str(row.get("symbol", "")),
+               str(row.get("side", "")).upper(), str(row.get("OKX_Order_ID", "")))
+        if not key[-1]:
+            continue
+        item = grouped.setdefault(key, {
+            "Account_Mode": key[0], "Asset": key[1], "Side": key[2], "OKX_Order_ID": key[3],
+            "Fill_Count": 0, "Quantity": 0.0, "Quote_Value": 0.0, "Fee_By_Currency": {},
+            "First_Fill_UTC": "", "Last_Fill_UTC": "", "Trade_IDs": [],
+        })
+        qty = safe_float(row.get("quantity"), 0.0)
+        item["Fill_Count"] += 1
+        item["Quantity"] += qty
+        item["Quote_Value"] += safe_float(row.get("gross_quote_value"), qty * safe_float(row.get("price"), 0.0))
+        fee_ccy = str(row.get("fee_ccy") or "UNKNOWN")
+        item["Fee_By_Currency"][fee_ccy] = item["Fee_By_Currency"].get(fee_ccy, 0.0) + safe_float(row.get("fee"), 0.0)
+        ts = str(row.get("UTC_Time", ""))
+        item["First_Fill_UTC"] = min(filter(None, [item["First_Fill_UTC"], ts]), default=ts)
+        item["Last_Fill_UTC"] = max(item["Last_Fill_UTC"], ts)
+        item["Trade_IDs"].append(str(row.get("OKX_Trade_ID", "")))
+    out = io.StringIO(newline="")
+    fields = ["Account_Mode", "Asset", "Side", "OKX_Order_ID", "Fill_Count", "Quantity", "Weighted_Average_Price", "Quote_Value", "Fees_By_Currency", "First_Fill_UTC", "Last_Fill_UTC", "Trade_IDs"]
+    writer = csv.DictWriter(out, fieldnames=fields)
+    writer.writeheader()
+    for item in sorted(grouped.values(), key=lambda x: (x["First_Fill_UTC"], x["OKX_Order_ID"])):
+        item["Weighted_Average_Price"] = item["Quote_Value"] / item["Quantity"] if item["Quantity"] else 0.0
+        item["Fees_By_Currency"] = "; ".join(f"{ccy}:{amount:.12g}" for ccy, amount in sorted(item["Fee_By_Currency"].items()))
+        item["Trade_IDs"] = ";".join(item["Trade_IDs"])
+        writer.writerow({k: item.get(k, "") for k in fields})
+    return "\ufeff" + out.getvalue()
+
+
+@app.get("/api/export-tax-orders-csv")
+async def export_tax_orders_csv():
+    rows = _load_all_archived_accounting_rows()
+    content = _build_order_summary_csv(rows)
+    filename = f"apex_okx_order_summaries_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}Z.csv"
+    return PlainTextResponse(content=content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/tax-sync-status")
+async def tax_sync_status():
+    state = _load_historical_archive_state()
+    expected = _historical_quarters_until_now()
+    completed = set(str(x) for x in state.get("completed", []) if x)
+    return JSONResponse({
+        "status": "success",
+        "account_mode": OKX_ACCOUNT_MODE,
+        "recent_spot_fill_sync": "fills-history (last 3 months), with 7-day rolling overlap after initial sync",
+        "historical_bills_archive": {
+            "completed_quarters": len(completed),
+            "expected_quarters": len(expected),
+            "missing_quarters": [q for q in expected if q not in completed],
+            "currently_requested": state.get("requested_quarter") or None,
+            "all_quarters_complete": bool(expected) and all(q in completed for q in expected),
+        },
+        "fill_rows_in_memory": len(ACCOUNTING_LEDGER),
+        "movement_rows_in_memory": len(ACCOUNTING_MOVEMENTS),
+        "archive_directory": TAX_ARCHIVE_DIR,
+        "important_note": "Quarterly OKX bill archives are retained as raw source records. They are promoted to individual tax fill rows only when the archive explicitly contains side, tradeId, ordId, fillSz and fillPx; raw bill rows are not silently guessed into BUY/SELL trades.",
+    })
+
+
 @app.get("/api/export-tax-csv")
 async def export_tax_csv():
-    """Export all BUY/SELL fill rows with Blockpit columns and OKX audit fields."""
-    csv_content = _build_tax_csv_content(ACCOUNTING_LEDGER)
+    """Export all BUY/SELL fill rows from every persistent monthly archive."""
+    csv_content = _build_tax_csv_content(_load_all_archived_accounting_rows())
     filename = f"apex_blockpit_accounting_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}Z.csv"
     return PlainTextResponse(
         content=csv_content,
@@ -2777,9 +3146,31 @@ async def list_tax_archives():
                 month = name[len("APEX_MOVEMENTS_"):-len(".csv")]
                 path = os.path.join(TAX_ARCHIVE_DIR, name)
                 archives.append({"month": month, "kind": "movements", "size_bytes": os.path.getsize(path)})
+            elif name.startswith("APEX_OKX_BILLS_") and name.endswith(".csv"):
+                quarter = name[len("APEX_OKX_BILLS_"):-len(".csv")]
+                path = os.path.join(TAX_ARCHIVE_DIR, name)
+                archives.append({"month": quarter, "kind": "raw_bills", "size_bytes": os.path.getsize(path)})
     except Exception as exc:
         return JSONResponse({"status": "error", "message": str(exc), "archives": []}, status_code=500)
     return JSONResponse({"status": "success", "archive_dir": TAX_ARCHIVE_DIR, "archives": archives})
+
+
+@app.get("/api/tax-bill-archives/{quarter}")
+async def download_quarterly_bill_archive(quarter: str):
+    """Download the original quarterly OKX bills CSV for independent audit."""
+    if not __import__("re").fullmatch(r"20\d{2}-Q[1-4]", quarter):
+        return JSONResponse({"status": "error", "message": "Neplatný formát štvrťroka YYYY-Qn."}, status_code=400)
+    filename = f"APEX_OKX_BILLS_{quarter.replace('-', '_')}.csv"
+    path = os.path.join(TAX_ARCHIVE_DIR, filename)
+    if not os.path.isfile(path):
+        # Stored naming uses YYYY_Qn.
+        filename = f"APEX_OKX_BILLS_{quarter.replace('-', '_')}.csv"
+        path = os.path.join(TAX_ARCHIVE_DIR, filename)
+    if not os.path.isfile(path):
+        return JSONResponse({"status": "error", "message": "Štvrťročný OKX archív zatiaľ nie je dostupný."}, status_code=404)
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    return PlainTextResponse(content=content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/tax-archives/{month}")
