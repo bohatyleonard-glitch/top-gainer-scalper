@@ -256,6 +256,9 @@ SETTINGS = {
     # Maximum permitted DEMO limit price above the current OKX LIVE best ask.
     # This is NOT a deviation check against the signal candle close.
     "demo_live_max_ask_premium_pct": 0.10,
+    # Minimálne 95 % plánovaného množstva musí IOC BUY naplniť, inak sa pozícia
+    # označí na okamžitý unwind; stratégia RSI/HMA sa tým nemení.
+    "min_buy_fill_pct": 95.0,
     "compounding_enabled": False,
     "reentry_cooldown_sec": 900,
     "require_fresh_buy_after_exit": True,
@@ -927,6 +930,9 @@ def load_persistent_data():
             SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", True))
             SETTINGS["be_activation_pct"] = max(0.05, min(50.0, safe_float(SETTINGS.get("be_activation_pct"), 0.6)))
             SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.45)))
+            # Migration: the previous build used 50%; enforce the approved 95% minimum
+            # even when an older persistent state still contains the former value.
+            SETTINGS["min_buy_fill_pct"] = max(95.0, min(100.0, safe_float(SETTINGS.get("min_buy_fill_pct"), 95.0)))
             # Do not migrate by numeric value: 0.10% is a valid user-selected
             # reserve. Missing legacy values already receive the 0.45% default above.
         saved_active = payload.get("active_trades")
@@ -1880,6 +1886,7 @@ def record_closed_trade(
     fee_quote: float = 0.0,
     persist: bool = False,
     quote_ccy: str = "USDC",
+    excluded_from_stats: bool = False,
 ):
     quote = str(quote_ccy or "USDC").upper()
     pnl_quote = safe_float(pnl_quote, 0.0)
@@ -1902,6 +1909,7 @@ def record_closed_trade(
         "gross_pnl_usdc": round(gross_quote, 8) if is_usdc else 0.0,
         "fee_usdc": round(fee_quote, 8) if is_usdc else 0.0,
         "reason": reason,
+        "excluded_from_stats": bool(excluded_from_stats),
     }
     CLOSED_TRADES_HISTORY.insert(0, trade_rec)
     if len(CLOSED_TRADES_HISTORY) > 200:
@@ -1913,13 +1921,15 @@ def record_closed_trade(
 def calculate_stats() -> dict:
     # Never add unlike quote currencies together. Legacy records without quote_ccy are USDC.
     usdc_trades = [t for t in CLOSED_TRADES_HISTORY if str(t.get("quote_ccy") or "USDC").upper() == "USDC"]
-    total = len(usdc_trades)
-    wins = sum(1 for t in usdc_trades if safe_float(t.get("pnl_quote", t.get("pnl_usdc"))) > 0)
+    # Zlomkové (okamžite zrušené) obchody nevstupujú do počtu/win rate, ale ich PnL a poplatky áno.
+    counted_trades = [t for t in usdc_trades if not t.get("excluded_from_stats")]
+    total = len(counted_trades)
+    wins = sum(1 for t in counted_trades if safe_float(t.get("pnl_quote", t.get("pnl_usdc"))) > 0)
     losses = total - wins
     total_pnl = sum(safe_float(t.get("pnl_quote", t.get("pnl_usdc"))) for t in usdc_trades)
     gross_pnl = sum(safe_float(t.get("gross_pnl_quote", t.get("gross_pnl_usdc", t.get("pnl_usdc")))) for t in usdc_trades)
     total_fees = sum(safe_float(t.get("fee_quote", t.get("fee_usdc")), 0.0) for t in usdc_trades)
-    win_rate = (wins / len(usdc_trades) * 100.0) if usdc_trades else 0.0
+    win_rate = (wins / total * 100.0) if total else 0.0
     return {
         "total_trades": total,
         "wins": wins,
@@ -2652,6 +2662,7 @@ async def build_live_ioc_buy_plan_for_symbol(inst_id: str, quote_budget: float, 
 
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = "", signal_reference_price: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
+    unwind_coin = ""
     async with trade_lock:
         if not STATE_PERSISTENCE_OK:
             log_event("BUY zablokovaný: stav bota sa nepodarilo bezpečne uložiť na disk.", persist=False)
@@ -2670,7 +2681,9 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         quote_ccy = okx_symbol.split("-")[-1].upper()
         free_capital = await fetch_account_capital(quote_ccy)
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
-        allocated_capital_base = free_capital / max(1, max_allowed)
+        # Delíme počtom VOĽNÝCH slotov (nie max_parallel), inak by každá ďalšia pozícia bola menšia.
+        open_slots = max(1, max_allowed - len(ACTIVE_TRADES))
+        allocated_capital_base = free_capital / open_slots
 
         if SETTINGS.get("compounding_enabled", False):
             safe_budget = allocated_capital_base * 0.98
@@ -2730,6 +2743,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
                 "created_at": time.time(), "source": source, "buy_zone": buy_zone,
                 "signal_candle_ts": signal_candle_ts,
                 "ordType": "ioc", "sz": formatted_sz,
+                "target_quote": safe_budget,
                 "limit_px": live_plan["limit_px_str"],
                 "live_best_ask": live_plan["best_ask"],
                 "live_estimated_vwap": live_plan["estimated_vwap"],
@@ -2812,6 +2826,14 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             )
             return
 
+        # Kontrola naplnenia: IOC objednávka sa môže vyplniť len sčasti (tenká kniha, pohyb ceny).
+        planned_qty = safe_float(formatted_sz, 0.0)
+        fill_ratio = (gross_filled_amount / planned_qty) if planned_qty > 0 else 1.0
+        target_quote = safe_float((pending_buy or {}).get("target_quote"), safe_budget)
+        min_fill_ratio = max(0.0, min(1.0, safe_float(SETTINGS.get("min_buy_fill_pct"), 95.0) / 100.0))
+        partial_fill = fill_ratio < 0.995
+        unwind_after_open = partial_fill and fill_ratio < min_fill_ratio
+
         entry_fee_quote = safe_float(execution.get("quote_fee"), 0.0)
         init_net_quote = -entry_fee_quote
         init_net_pct = (init_net_quote / actual_spent_quote * 100.0) if actual_spent_quote > 0 else 0.0
@@ -2893,6 +2915,11 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "entry_live_best_ask": safe_float((pending_buy or {}).get("live_best_ask"), safe_float((live_plan or {}).get("best_ask"), 0.0)),
             "entry_live_estimated_vwap": safe_float((pending_buy or {}).get("live_estimated_vwap"), safe_float((live_plan or {}).get("estimated_vwap"), 0.0)),
             "entry_limit_price_cap": safe_float((pending_buy or {}).get("limit_px"), safe_float((live_plan or {}).get("limit_px"), 0.0)),
+            "target_quote": target_quote,
+            "planned_qty": planned_qty,
+            "fill_ratio": round(fill_ratio, 4),
+            "partial_fill": partial_fill,
+            "partial_fill_unwind": unwind_after_open,
         }
         if not buy_fills:
             log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
@@ -2913,9 +2940,21 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             f"LIVE ASK: {live_best_ask_log:.8f} | LIVE cap: {live_limit_cap_log:.8f} | "
             f"Signálová sviečka: {signal_price_log:.8f} | Fill: {execution['accFillSz']:.8f} | "
             f"Net base: {coin_amount:.8f} | Fee: {execution['fee']} {execution['feeCcy']} | "
+            f"Naplnenie: {fill_ratio * 100:.1f}% ({actual_spent_quote:.2f}/{target_quote:.2f} {quote_ccy}) | "
             f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}{sl_info}",
             persist=True,
         )
+        if partial_fill:
+            log_event(
+                f"ČIASTOČNÝ FILL BUY {okx_symbol}: kúpené {actual_spent_quote:.2f} z plánovaných {target_quote:.2f} {quote_ccy} "
+                f"({fill_ratio * 100:.1f}%). "
+                + ("Pod limitom min_buy_fill_pct, pozícia sa hneď predá späť a nezapočíta do W/L."
+                   if unwind_after_open else "Pozícia sa ponecháva a spravuje normálne."),
+                persist=True,
+            )
+            if unwind_after_open:
+                DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+                unwind_coin = coin_name
         await asyncio.to_thread(
             send_telegram_msg,
             "\n".join([
@@ -2925,11 +2964,34 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
                 f"<b>LIVE ASK:</b> {live_best_ask_log:.8f}",
                 f"<b>LIVE cenový strop:</b> {live_limit_cap_log:.8f}",
                 f"<b>Net množstvo:</b> {coin_amount:.8f}",
+                f"<b>Naplnenie:</b> {fill_ratio * 100:.1f}% ({actual_spent_quote:.2f}/{target_quote:.2f} {quote_ccy})",
                 f"<b>Poplatok:</b> {execution['fee']} {execution['feeCcy']}",
                 f"<b>ordId:</b> {ord_id}",
                 f"<b>UTC:</b> {execution.get('fill_time_utc')}",
             ])
         )
+
+    # close_trade_position si berie trade_lock sám, preto unwind spúšťame až po jeho uvoľnení.
+    if unwind_coin:
+        await unwind_partial_buy(unwind_coin)
+
+
+async def unwind_partial_buy(coin: str):
+    """Predá späť zlomkový BUY fill (pod min_buy_fill_pct), aby drobná pozícia neblokovala slot."""
+    for attempt in range(3):
+        trade = ACTIVE_TRADES.get(coin)
+        if not trade:
+            return
+        pct = safe_float(trade.get("fill_ratio"), 0.0) * 100.0
+        await close_trade_position(coin, f"Čiastočný BUY fill {pct:.1f}% - okamžité zrušenie")
+        if coin not in ACTIVE_TRADES:
+            return
+        await asyncio.sleep(5.0)
+    if coin in ACTIVE_TRADES:
+        warn = (f"UPOZORNENIE {coin}: zlomkovú pozíciu sa nepodarilo okamžite predať. "
+                f"Spravuje ju bežný výstup (SL/TTP); skontroluj OKX.")
+        log_event(warn, persist=True)
+        await asyncio.to_thread(send_telegram_msg, warn)
 
 
 async def fetch_coin_balance_snapshot(coin_ccy: str) -> dict | None:
@@ -3195,6 +3257,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 fee_quote=total_fee_quote,
                 persist=True,
                 quote_ccy=quote_ccy,
+                excluded_from_stats=bool(trade.get("partial_fill_unwind")),
             )
             LAST_TRADE_TIME[coin] = time.time()
             AWAITING_FRESH_BUY_AFTER_EXIT[coin] = True
