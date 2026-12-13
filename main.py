@@ -260,7 +260,7 @@ SETTINGS = {
     "demo_live_max_ask_premium_pct": 0.10,
     # Minimálne 95 % plánovaného množstva musí IOC BUY naplniť, inak sa pozícia
     # označí na okamžitý unwind; stratégia RSI/HMA sa tým nemení.
-    "min_buy_fill_pct": 90.0,
+    "min_buy_fill_pct": 95.0,
     "compounding_enabled": False,
     "reentry_cooldown_sec": 900,
     "require_fresh_buy_after_exit": True,
@@ -284,7 +284,7 @@ SETTINGS = {
     "rsi_smooth_type": "EMA",
     "rsi_smooth_mode": "NONE",
     "rsi_smooth_len": 3,
-    "hma_enabled": True,
+    "hma_enabled": False,
     "hma_period": 65,
     "ma_type": "HMA",
     "ma_period": 65,
@@ -306,11 +306,11 @@ SETTINGS = {
     "be_reserve_pct": 0.45,
 }
 
-# APEX 8.12 strategy preset: použije sa len pri PRVOM štarte (keď ešte neexistuje uložený stav).
-# Po prvom uložení platia nastavenia z dashboardu aj po reštarte.
+# APEX 8.12 strategy preset: re-applied after loading persisted state on EVERY startup.
+# This intentionally resets strategy defaults while leaving accounting/execution modules untouched.
 APEX_812_STRATEGY_DEFAULTS = {
     "max_parallel": 4,
-    "max_budget_cap": 500.0,
+    "max_budget_cap": 1000.0,
     "compounding_enabled": False,
     "reentry_cooldown_sec": 900,
     "require_fresh_buy_after_exit": True,
@@ -335,7 +335,7 @@ APEX_812_STRATEGY_DEFAULTS = {
     "rsi_smooth_mode": "NONE",
     "rsi_smooth_len": 3,
     # HMA and 15M confirmation remain separate optional protections, not 8.12 core logic.
-    "hma_enabled": True,
+    "hma_enabled": False,
     "hma_period": 65,
     "ma_type": "HMA",
     "ma_period": 65,
@@ -358,7 +358,7 @@ APEX_812_STRATEGY_DEFAULTS = {
 }
 
 def apply_812_strategy_defaults():
-    """Použije profil 8.12 LEN pri prvom štarte (bez uloženého stavu). Uložené nastavenia z dashboardu majú prednosť."""
+    """Force the approved 8.12 strategy profile after every persisted-state load."""
     global CURRENT_TIMEFRAME
     SETTINGS.update(APEX_812_STRATEGY_DEFAULTS)
     CURRENT_TIMEFRAME = "15M"
@@ -994,10 +994,7 @@ def load_persistent_data():
             SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.45)))
             # Migration: the previous build used 50%; enforce the approved 95% minimum
             # even when an older persistent state still contains the former value.
-            _fill_pct = safe_float(SETTINGS.get("min_buy_fill_pct"), 90.0)
-            if _fill_pct in (50.0, 95.0):  # predchádzajúce predvolené hodnoty -> nové predvolené 90 %
-                _fill_pct = 90.0
-            SETTINGS["min_buy_fill_pct"] = max(50.0, min(100.0, _fill_pct))
+            SETTINGS["min_buy_fill_pct"] = max(95.0, min(100.0, safe_float(SETTINGS.get("min_buy_fill_pct"), 95.0)))
             # Do not migrate by numeric value: 0.10% is a valid user-selected
             # reserve. Missing legacy values already receive the 0.45% default above.
         saved_active = payload.get("active_trades")
@@ -1051,6 +1048,8 @@ def load_persistent_data():
         if not SYSTEM_LOG_24H_ENTRIES and SYSTEM_LOG_ENTRIES:
             SYSTEM_LOG_24H_ENTRIES[:] = list(SYSTEM_LOG_ENTRIES)
         _prune_old_logs()
+        # Persisted values from earlier builds must not override the 8.12 profile.
+        apply_812_strategy_defaults()
     except Exception as exc:
         print(f"[APEX CRITICAL] Obnova stavu zlyhala: {type(exc).__name__}: {exc}", flush=True)
         raise
@@ -1442,9 +1441,7 @@ def normalize_order_execution(detail: dict, side: str, inst_id: str) -> dict:
     quote_fee = fee_abs if fee_ccy.upper() == quote_ccy.upper() else (fee_abs * avg_px if base_fee else 0.0)
     if str(side).lower() == "buy":
         net_base_qty = max(0.0, filled_qty - base_fee)
-        # Poplatok v base coine je už odpočítaný z množstva (net_base_qty). Náklad = skutočne minuté USDC,
-        # inak by sa vstupný poplatok započítal dvakrát. Poplatok v quote mene sa k nákladu pripočíta.
-        quote_cost = filled_qty * avg_px + (fee_abs if (fee_ccy.upper() == quote_ccy.upper()) else 0.0)
+        quote_cost = filled_qty * avg_px + quote_fee
     else:
         net_base_qty = filled_qty + base_fee
         quote_cost = filled_qty * avg_px - quote_fee
@@ -2729,6 +2726,7 @@ async def build_live_ioc_buy_plan_for_symbol(inst_id: str, quote_budget: float, 
 
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = "", signal_reference_price: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
+    unwind_coin = ""
     async with trade_lock:
         if not STATE_PERSISTENCE_OK:
             log_event("BUY zablokovaný: stav bota sa nepodarilo bezpečne uložiť na disk.", persist=False)
@@ -2896,13 +2894,9 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         planned_qty = safe_float(formatted_sz, 0.0)
         fill_ratio = (gross_filled_amount / planned_qty) if planned_qty > 0 else 1.0
         target_quote = safe_float((pending_buy or {}).get("target_quote"), safe_budget)
-        min_fill_ratio = max(0.0, min(1.0, safe_float(SETTINGS.get("min_buy_fill_pct"), 90.0) / 100.0))
+        min_fill_ratio = max(0.0, min(1.0, safe_float(SETTINGS.get("min_buy_fill_pct"), 95.0) / 100.0))
         partial_fill = fill_ratio < 0.995
-        # A partial IOC fill is a real executed position. Keep it under normal SL/BE/TTP
-        # management; the configured threshold is informational only and must not trigger
-        # an automatic market sell (which can create fee/slippage churn).
-        partial_fill_below_threshold = partial_fill and fill_ratio < min_fill_ratio
-        unwind_after_open = False
+        unwind_after_open = partial_fill and fill_ratio < min_fill_ratio
 
         entry_fee_quote = safe_float(execution.get("quote_fee"), 0.0)
         init_net_quote = -entry_fee_quote
@@ -2989,8 +2983,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "planned_qty": planned_qty,
             "fill_ratio": round(fill_ratio, 4),
             "partial_fill": partial_fill,
-            "partial_fill_unwind": False,  # legacy compatibility: automatic unwind is disabled
-            "partial_fill_below_threshold": partial_fill_below_threshold,
+            "partial_fill_unwind": unwind_after_open,
         }
         if not buy_fills:
             log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
@@ -3019,10 +3012,13 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(
                 f"ČIASTOČNÝ FILL BUY {okx_symbol}: kúpené {actual_spent_quote:.2f} z plánovaných {target_quote:.2f} {quote_ccy} "
                 f"({fill_ratio * 100:.1f}%). "
-                + ("Pod informačným limitom min_buy_fill_pct; čiastočný fill zostáva otvorený a spravuje sa normálne."
-                   if partial_fill_below_threshold else "Čiastočný fill zostáva otvorený a spravuje sa normálne."),
+                + ("Pod limitom min_buy_fill_pct, pozícia sa hneď predá späť a nezapočíta do W/L."
+                   if unwind_after_open else "Pozícia sa ponecháva a spravuje normálne."),
                 persist=True,
             )
+            if unwind_after_open:
+                DEMO_REJECTED_COOLDOWN[okx_symbol] = time.time() + DEMO_REJECTED_COOLDOWN_SEC
+                unwind_coin = coin_name
         await asyncio.to_thread(
             send_telegram_msg,
             "\n".join([
@@ -3038,6 +3034,28 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
                 f"<b>UTC:</b> {execution.get('fill_time_utc')}",
             ])
         )
+
+    # close_trade_position si berie trade_lock sám, preto unwind spúšťame až po jeho uvoľnení.
+    if unwind_coin:
+        await unwind_partial_buy(unwind_coin)
+
+
+async def unwind_partial_buy(coin: str):
+    """Predá späť zlomkový BUY fill (pod min_buy_fill_pct), aby drobná pozícia neblokovala slot."""
+    for attempt in range(3):
+        trade = ACTIVE_TRADES.get(coin)
+        if not trade:
+            return
+        pct = safe_float(trade.get("fill_ratio"), 0.0) * 100.0
+        await close_trade_position(coin, f"Čiastočný BUY fill {pct:.1f}% - okamžité zrušenie")
+        if coin not in ACTIVE_TRADES:
+            return
+        await asyncio.sleep(5.0)
+    if coin in ACTIVE_TRADES:
+        warn = (f"UPOZORNENIE {coin}: zlomkovú pozíciu sa nepodarilo okamžite predať. "
+                f"Spravuje ju bežný výstup (SL/TTP); skontroluj OKX.")
+        log_event(warn, persist=True)
+        await asyncio.to_thread(send_telegram_msg, warn)
 
 
 async def fetch_coin_balance_snapshot(coin_ccy: str) -> dict | None:
@@ -5417,15 +5435,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 console.error("refreshStatus error:", err);
             }
         }
-
-        document.addEventListener("DOMContentLoaded", function () {
-            const taxSection = document.getElementById("tax-archive-section");
-            if (taxSection) {
-                taxSection.addEventListener("toggle", function () {
-                    if (taxSection.open) loadTaxArchives();
-                });
-            }
-        });
 
         function openTaxArchivePicker() {
             const section = document.getElementById("tax-archive-section");
