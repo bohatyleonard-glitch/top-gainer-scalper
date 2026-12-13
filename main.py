@@ -3,6 +3,7 @@ import base64
 import csv
 import gzip
 import io
+import re
 import zipfile
 import uuid
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from jinja2 import Template
+from jinja2 import Environment
 import uvicorn
 
 # --- OKX KLUCE & BEZPECNOST (NACITAVAJU SA Z ENV PREMENNYCH) ---
@@ -832,8 +833,18 @@ def _load_movement_archives():
 STATE_PERSISTENCE_OK = True
 
 
+# Ukladanie z log_event(persist=True) sa spojí: najviac raz za PERSIST_MIN_INTERVAL_SEC,
+# zvyšok doplní state_flush_loop(). Explicitné save_persistent_data() ukladá vždy hneď.
+PERSIST_MIN_INTERVAL_SEC = 3.0
+PERSIST_FLUSH_INTERVAL_SEC = 5.0
+_STATE_DIRTY = False
+_LAST_PERSIST_TS = 0.0
+
+
 def save_persistent_data():
-    global STATE_PERSISTENCE_OK
+    global STATE_PERSISTENCE_OK, _STATE_DIRTY, _LAST_PERSIST_TS
+    _STATE_DIRTY = False
+    _LAST_PERSIST_TS = time.time()
     try:
         _ensure_parent_dir(STATE_FILE)
         _prune_old_logs()
@@ -854,11 +865,12 @@ def save_persistent_data():
         }
         tmp_path = f"{STATE_FILE}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp_path, STATE_FILE)
         STATE_PERSISTENCE_OK = True
     except Exception as exc:
         STATE_PERSISTENCE_OK = False
+        _STATE_DIRTY = True
         # Do not call log_event here: it can call save_persistent_data recursively.
         print(f"[APEX CRITICAL] Uloženie stavu zlyhalo: {type(exc).__name__}: {exc}", flush=True)
 
@@ -974,6 +986,7 @@ def load_persistent_data():
 
 
 def log_event(msg: str, persist: bool = False):
+    global _STATE_DIRTY
     now_ts = time.time()
     now_dt = get_sk_now()
     ts = now_dt.strftime("%H:%M:%S")
@@ -998,7 +1011,10 @@ def log_event(msg: str, persist: bool = False):
     _prune_old_logs(now_ts)
     print(line, flush=True)
     if persist:
-        save_persistent_data()
+        if now_ts - _LAST_PERSIST_TS >= PERSIST_MIN_INTERVAL_SEC:
+            save_persistent_data()
+        else:
+            _STATE_DIRTY = True
 
 
 def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
@@ -1013,22 +1029,52 @@ def log_block_throttled(symbol: str, reason: str, cooldown_sec: float = 180.0):
 def send_telegram_msg(text: str, reply_markup: dict | None = None):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
-    try:
-        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+
+    def _post(msg: str, parse_mode: str | None):
         payload = {
             "chat_id": TELEGRAM_CHAT_ID,
-            "text": text,
-            "parse_mode": "HTML",
+            "text": msg,
             "disable_web_page_preview": True,
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
         data = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, method="POST")
         with urllib.request.urlopen(req, timeout=5):
             pass
-    except Exception:
-        pass
+
+    try:
+        _post(text, "HTML")
+    except urllib.error.HTTPError as exc:
+        # 400 býva po neplatnom HTML v texte: pošli správu znova bez formátovania.
+        if exc.code == 400:
+            try:
+                _post(re.sub(r"</?[a-zA-Z][^>]*>", "", text), None)
+                return
+            except Exception as exc2:
+                print(f"[APEX] Telegram (plain) zlyhal: {type(exc2).__name__}", flush=True)
+                return
+        print(f"[APEX] Telegram zlyhal: HTTP {exc.code}", flush=True)
+    except Exception as exc:
+        print(f"[APEX] Telegram zlyhal: {type(exc).__name__}", flush=True)
+
+
+def telegram_answer_callback(callback_id: str, text: str = ""):
+    """Potvrdí kliknutie na tlačidlo, aby v Telegrame neostalo točiť."""
+    if not TELEGRAM_BOT_TOKEN or not callback_id:
+        return
+    try:
+        data = urllib.parse.urlencode({"callback_query_id": callback_id, "text": text}).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/answerCallbackQuery", data=data, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+    except Exception as exc:
+        print(f"[APEX] answerCallbackQuery zlyhal: {type(exc).__name__}", flush=True)
 
 
 # ==============================================================================
@@ -1792,8 +1838,9 @@ def get_instrument_rules_sync(inst_id: str) -> tuple[float, float]:
             if tick_sz > 0:
                 _INSTRUMENT_TICK_CACHE[inst_id] = tick_sz
             return max(1e-8, lot_sz), max(1e-8, min_sz)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[APEX] get_instrument_rules {inst_id}: {type(exc).__name__}: {exc}", flush=True)
+    print(f"[APEX] Pravidlá nástroja {inst_id} sa nepodarilo načítať, používam predvolené 0.01/0.01.", flush=True)
     return 0.01, 0.01
 
 
@@ -2900,8 +2947,8 @@ async def fetch_coin_balance_snapshot(coin_ccy: str) -> dict | None:
                             "cash": safe_float(item.get("cashBal"), 0.0),
                         }
             return {"avail": 0.0, "frozen": 0.0, "order_frozen": 0.0, "cash": 0.0}
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[APEX] fetch_coin_balance_snapshot {coin_ccy}: {type(exc).__name__}: {exc}", flush=True)
     return None
 
 
@@ -3408,6 +3455,17 @@ async def top_symbols_updater_loop():
         await asyncio.sleep(3600)
 
 
+async def state_flush_loop():
+    """Doplní oneskorené uloženie stavu, ktoré log_event(persist=True) odložil."""
+    while True:
+        await asyncio.sleep(PERSIST_FLUSH_INTERVAL_SEC)
+        try:
+            if _STATE_DIRTY:
+                save_persistent_data()
+        except Exception as exc:
+            print(f"[APEX] Chyba flush slučky stavu: {type(exc).__name__}: {exc}", flush=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Reset old APEX-local DEMO records once, then load the clean state.
@@ -3435,7 +3493,8 @@ async def lifespan(app: FastAPI):
         send_telegram_msg,
         f"APEX RSI LONG ENGINE ({len(TOP_LIQUID_SYMBOLS)} symbolov · {CURRENT_TIMEFRAME}/{mode_lbl}) spusteny!",
     ))
-    tasks = (monitor_task, scanner_task, updater_task, accounting_sync_task, telegram_task)
+    flush_task = asyncio.create_task(state_flush_loop())
+    tasks = (monitor_task, scanner_task, updater_task, accounting_sync_task, telegram_task, flush_task)
     try:
         yield
     finally:
@@ -3491,6 +3550,7 @@ async def telegram_webhook(request: Request):
             return JSONResponse({"status": "forbidden"}, status_code=403)
         if "callback_query" in data:
             cb_data = data["callback_query"].get("data", "")
+            await asyncio.to_thread(telegram_answer_callback, str(data["callback_query"].get("id", "")), "OK")
             if cb_data == "sell_now":
                 await sell_now()
                 await asyncio.to_thread(send_telegram_msg, "Rucny predaj aktivovany z Telegramu!")
@@ -3517,6 +3577,7 @@ async def toggle_bot():
 async def toggle_compounding():
     SETTINGS["compounding_enabled"] = not SETTINGS.get("compounding_enabled", False)
     status_str = "ZAPNUTE" if SETTINGS["compounding_enabled"] else "VYPNUTE"
+    save_persistent_data()
     log_event(f"Auto-Compounding: {status_str}", persist=True)
     return JSONResponse({"status": "success", "compounding_enabled": SETTINGS["compounding_enabled"]})
 
@@ -3525,9 +3586,10 @@ async def toggle_compounding():
 async def set_budget(amount: int):
     if amount in ALLOWED_BUDGET_CAPS:
         SETTINGS["max_budget_cap"] = float(amount)
+        save_persistent_data()
         log_event(f"Maximalny rozpocet zmeneny na: {amount} {ACTIVE_BALANCE_CCY}", persist=True)
         return JSONResponse({"status": "success", "max_budget_cap": amount})
-    return JSONResponse({"status": "error", "message": "Neplatna hodnota rozpoctu."})
+    return JSONResponse({"status": "error", "message": "Neplatna hodnota rozpoctu."}, status_code=400)
 
 
 @app.post("/api/set-parallel/{count}")
@@ -3537,7 +3599,7 @@ async def set_parallel(count: int):
         save_persistent_data()
         log_event(f"Maximalny pocet paralelnych obchodov zmeneny na: {count}", persist=True)
         return JSONResponse({"status": "success", "max_parallel": count})
-    return JSONResponse({"status": "error", "message": "Neplatna hodnota."})
+    return JSONResponse({"status": "error", "message": "Neplatna hodnota."}, status_code=400)
 
 
 @app.post("/api/set-tf/{tf_val}")
@@ -3547,9 +3609,10 @@ async def set_tf(tf_val: str):
     if tf_lower in ALLOWED_TIMEFRAMES:
         CURRENT_TIMEFRAME = tf_val.upper()
         MARKET_SCANNER_CACHE.clear()
+        save_persistent_data()
         log_event(f"Casovy ramec (TF) zmeneny na: {CURRENT_TIMEFRAME}", persist=True)
         return JSONResponse({"status": "success", "tf": CURRENT_TIMEFRAME})
-    return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."})
+    return JSONResponse({"status": "error", "message": "Neplatny casovy ramec."}, status_code=400)
 
 
 @app.post("/api/update-engine-settings")
@@ -3970,19 +4033,20 @@ async def api_clear_logs():
 @app.post("/api/manual-buy/{coin}")
 async def manual_buy(coin: str):
     coin_upper = coin.upper().strip()
-    if not coin_upper:
-        return JSONResponse({"status": "error", "message": "Zadaj nazov mince."})
+    if not coin_upper or not coin_upper.isalnum() or len(coin_upper) > 15:
+        return JSONResponse({"status": "error", "message": "Zadaj platny nazov mince."}, status_code=400)
     okx_symbol = f"{coin_upper}-USDC"
     if okx_symbol in EXCLUDED_SYMBOLS:
-        return JSONResponse({"status": "error", "message": f"Par {okx_symbol} je vyluceny."})
+        return JSONResponse({"status": "error", "message": f"Par {okx_symbol} je vyluceny."}, status_code=400)
+    # Rýchla predkontrola; rozhodujúca kontrola limitu beží v execute_autonomous_buy pod trade_lock.
     if coin_upper in ACTIVE_TRADES:
-        return JSONResponse({"status": "error", "message": f"Pozicia {okx_symbol} uz je otvorena."})
+        return JSONResponse({"status": "error", "message": f"Pozicia {okx_symbol} uz je otvorena."}, status_code=409)
     if len(ACTIVE_TRADES) >= int(SETTINGS.get("max_parallel", 4)):
-        return JSONResponse({"status": "error", "message": "Dosiahnuty limit paralelnych pozicii."})
+        return JSONResponse({"status": "error", "message": "Dosiahnuty limit paralelnych pozicii."}, status_code=409)
     await execute_autonomous_buy(okx_symbol, source="MANUAL")
     if coin_upper in ACTIVE_TRADES:
         return JSONResponse({"status": "success", "symbol": okx_symbol})
-    return JSONResponse({"status": "error", "message": f"Nakup {okx_symbol} sa nepodarilo vykonat (pozri logy)."})
+    return JSONResponse({"status": "error", "message": f"Nakup {okx_symbol} sa nepodarilo vykonat (pozri logy)."}, status_code=502)
 
 
 @app.post("/api/sell-coin/{coin}")
@@ -3992,7 +4056,7 @@ async def sell_single_coin(coin: str):
         trade = ACTIVE_TRADES.get(coin_upper)
         symbol = trade.get("market_pair") if trade else None
     if not symbol:
-        return JSONResponse({"status": "error", "message": f"Pozicia {coin_upper} nie je otvorena."})
+        return JSONResponse({"status": "error", "message": f"Pozicia {coin_upper} nie je otvorena."}, status_code=404)
     await close_trade_position(coin_upper, f"Rucny predaj ({symbol})")
     return JSONResponse({"status": "success", "sold": symbol})
 
@@ -4002,7 +4066,7 @@ async def sell_now():
     async with trade_lock:
         coins = list(ACTIVE_TRADES.keys())
     if not coins:
-        return JSONResponse({"status": "error", "message": "Ziadna aktivna pozicia na predaj."})
+        return JSONResponse({"status": "error", "message": "Ziadna aktivna pozicia na predaj."}, status_code=409)
     sold = []
     for coin in coins:
         async with trade_lock:
@@ -5291,10 +5355,13 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 """
 
 
+# autoescape=True: obsah ako operator_notes sa nikdy nevloží do HTML ako kód (ochrana pred XSS).
+_DASHBOARD_TEMPLATE = Environment(autoescape=True).from_string(HTML_TEMPLATE_CONTENT)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
-    template = Template(HTML_TEMPLATE_CONTENT)
-    rendered = template.render(
+    rendered = _DASHBOARD_TEMPLATE.render(
         IS_BOT_ACTIVE=IS_BOT_ACTIVE,
         CURRENT_TIMEFRAME=CURRENT_TIMEFRAME,
         CURRENT_STAGE=CURRENT_STAGE,
