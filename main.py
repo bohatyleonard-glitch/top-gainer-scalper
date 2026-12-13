@@ -189,7 +189,7 @@ SETTINGS = {
     "ttp_trail_pct": 0.35,
     "be_enabled": True,
     "be_activation_pct": 0.6,
-    "be_reserve_pct": 0.1,
+    "be_reserve_pct": 0.45,
 }
 
 
@@ -758,7 +758,10 @@ def load_persistent_data():
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
             SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", True))
             SETTINGS["be_activation_pct"] = max(0.05, min(50.0, safe_float(SETTINGS.get("be_activation_pct"), 0.6)))
-            SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.1)))
+            SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.45)))
+            # Migrate the previous default to the explicitly selected 0.45% reserve.
+            if abs(SETTINGS["be_reserve_pct"] - 0.1) < 1e-9:
+                SETTINGS["be_reserve_pct"] = 0.45
         saved_active = payload.get("active_trades")
         if isinstance(saved_active, dict):
             ACTIVE_TRADES.clear()
@@ -1579,29 +1582,16 @@ def fetch_account_capital_sync(ccy: str = "USDC", force_refresh: bool = False) -
                     item_ccy = str(item.get("ccy", "")).upper()
                     if not item_ccy:
                         continue
-                    avail = safe_float(item.get("availBal"), 0.0)
-                    cash = safe_float(item.get("cashBal"), 0.0)
-                    eq = safe_float(item.get("eq"), 0.0)
-                    best_val = max(avail, cash, eq)
-                    if best_val > balances_by_ccy.get(item_ccy, 0.0):
-                        balances_by_ccy[item_ccy] = best_val
-
-            if balances_by_ccy.get(preferred, 0.0) > 0:
-                ACTIVE_BALANCE_CCY = preferred
-                val = balances_by_ccy[preferred]
-                _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
-                return val
-
-            for fallback_ccy in ["USDC", "USDT"]:
-                if balances_by_ccy.get(fallback_ccy, 0.0) > 0:
-                    ACTIVE_BALANCE_CCY = fallback_ccy
-                    val = balances_by_ccy[fallback_ccy]
-                    _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
-                    return val
+                    # availBal is the spendable amount. cashBal/eq can include
+                    # funds locked in orders or valuation amounts and must not size BUYs.
+                    available = max(0.0, safe_float(item.get("availBal"), 0.0))
+                    if available > balances_by_ccy.get(item_ccy, 0.0):
+                        balances_by_ccy[item_ccy] = available
 
             ACTIVE_BALANCE_CCY = preferred
-            _BALANCE_CACHE[preferred] = (now_ts, 0.0, ACTIVE_BALANCE_CCY)
-            return 0.0
+            val = balances_by_ccy.get(preferred, 0.0)
+            _BALANCE_CACHE[preferred] = (now_ts, val, ACTIVE_BALANCE_CCY)
+            return val
 
         err_code = str(res.get("code", ""))
         err_msg = str(res.get("msg", ""))
@@ -2208,7 +2198,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
 
         LAST_TRADE_TIME[coin_name] = now_ts
-        free_capital = await fetch_account_capital("USDC")
+        quote_ccy = okx_symbol.split("-")[-1].upper()
+        free_capital = await fetch_account_capital(quote_ccy)
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
         allocated_capital_base = free_capital / max(1, max_allowed)
 
@@ -2218,7 +2209,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             safe_budget = min(allocated_capital_base * 0.98, budget_cap)
 
         if safe_budget < 5.0:
-            log_event(f"Nedostatok prostriedkov na {OKX_ACCOUNT_MODE} ucte: {free_capital:.2f} {ACTIVE_BALANCE_CCY}")
+            log_event(f"Nedostatok dostupných prostriedkov v {quote_ccy} na {OKX_ACCOUNT_MODE} účte: {free_capital:.2f} {quote_ccy}")
             return
 
         ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
@@ -2411,7 +2402,8 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}{sl_info}",
             persist=True,
         )
-        send_telegram_msg(
+        await asyncio.to_thread(
+            send_telegram_msg,
             "\n".join([
                 f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}] ({OKX_ACCOUNT_MODE})</b>",
                 f"<b>Par:</b> {okx_symbol}",
@@ -2689,7 +2681,8 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}",
                 persist=True,
             )
-            send_telegram_msg(
+            await asyncio.to_thread(
+                send_telegram_msg,
                 "\n".join([
                     f"{result_square} <b>UZAVRETA POZICIA ({reason})</b>",
                     f"<b>Par:</b> {symbol}",
@@ -2737,7 +2730,7 @@ async def positions_exit_monitor_loop():
             ttp_trail_pct = max(0.05, safe_float(SETTINGS.get("ttp_trail_pct"), 0.35))
             be_enabled = bool(SETTINGS.get("be_enabled", True))
             be_activation_pct = max(0.05, safe_float(SETTINGS.get("be_activation_pct"), 0.6))
-            be_reserve_pct = max(0.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.1))
+            be_reserve_pct = max(0.0, safe_float(SETTINGS.get("be_reserve_pct"), 0.45))
             rsi_sell_exit_enabled = bool(SETTINGS.get("rsi_sell_exit_enabled", True))
 
             for coin in list(ACTIVE_TRADES.keys()):
@@ -3003,7 +2996,7 @@ async def telegram_webhook(request: Request):
             cb_data = data["callback_query"].get("data", "")
             if cb_data == "sell_now":
                 await sell_now()
-                send_telegram_msg("Rucny predaj aktivovany z Telegramu!")
+                await asyncio.to_thread(send_telegram_msg, "Rucny predaj aktivovany z Telegramu!")
             elif cb_data == "toggle_bot":
                 await toggle_bot()
     except Exception as e:
@@ -3107,7 +3100,7 @@ async def update_engine_settings(request: Request):
         SETTINGS["ttp_trail_pct"] = max(0.05, min(25.0, float(p.get("ttp_trail_pct", SETTINGS["ttp_trail_pct"]))))
         SETTINGS["be_enabled"] = bool(p.get("be_enabled", SETTINGS.get("be_enabled", True)))
         SETTINGS["be_activation_pct"] = max(0.05, min(50.0, float(p.get("be_activation_pct", SETTINGS.get("be_activation_pct", 0.6)))))
-        SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, float(p.get("be_reserve_pct", SETTINGS.get("be_reserve_pct", 0.1)))))
+        SETTINGS["be_reserve_pct"] = max(0.0, min(10.0, float(p.get("be_reserve_pct", SETTINGS.get("be_reserve_pct", 0.45)))))
 
         if prev_mode != SETTINGS["candle_type"]:
             MARKET_SCANNER_CACHE.clear()
@@ -3401,12 +3394,45 @@ async def download_logs_24h():
 
 @app.post("/api/clear-stuck-trades")
 async def api_clear_stuck_trades():
+    """Clear only stale local entries after OKX confirms no coin balance/order remains."""
     async with trade_lock:
-        cnt = len(ACTIVE_TRADES)
-        ACTIVE_TRADES.clear()
+        if PENDING_BUY_ORDERS:
+            return JSONResponse({
+                "status": "blocked",
+                "message": "Existujú nevyhodnotené BUY objednávky. Najprv ich treba zosúladiť s OKX.",
+                "pending_buys": list(PENDING_BUY_ORDERS.keys()),
+            }, status_code=409)
+
+        checked = []
+        for coin, trade in list(ACTIVE_TRADES.items()):
+            symbol = str(trade.get("market_pair") or "")
+            if not symbol or "-" not in symbol:
+                return JSONResponse({"status": "blocked", "message": f"Neplatný symbol pri pozícii {coin}; stav nebol zmenený."}, status_code=409)
+            snapshot = await fetch_coin_balance_snapshot(coin)
+            if snapshot is None:
+                return JSONResponse({"status": "blocked", "message": f"Nepodarilo sa overiť zostatok {coin} na OKX; stav nebol zmenený."}, status_code=503)
+            if any(safe_float(snapshot.get(k), 0.0) > 1e-10 for k in ("avail", "frozen", "order_frozen", "cash")):
+                return JSONResponse({
+                    "status": "blocked",
+                    "message": f"Na OKX stále existuje zostatok {coin}. Pozícia sa nesmie vymazať.",
+                    "balance": snapshot,
+                }, status_code=409)
+            pending_path = "/api/v5/trade/orders-pending?" + urllib.parse.urlencode({"instType": "SPOT", "instId": symbol})
+            pending = await okx_request("GET", pending_path)
+            if pending.get("code") != "0":
+                return JSONResponse({"status": "blocked", "message": f"Nepodarilo sa overiť otvorené objednávky {symbol}; stav nebol zmenený."}, status_code=503)
+            if pending.get("data"):
+                return JSONResponse({"status": "blocked", "message": f"Na OKX sú stále otvorené objednávky pre {symbol}; stav nebol zmenený."}, status_code=409)
+            checked.append(coin)
+
+        cnt = len(checked)
+        for coin in checked:
+            ACTIVE_TRADES.pop(coin, None)
         save_persistent_data()
-        log_event(f"Vycistene zaseknute otvorene pozicie ({cnt}x).", persist=True)
-        return JSONResponse({"status": "success", "cleared": cnt})
+        if not STATE_PERSISTENCE_OK:
+            return JSONResponse({"status": "error", "message": "Zmenu sa nepodarilo bezpečne uložiť na disk."}, status_code=500)
+        log_event(f"Vymazané iba zosúladené lokálne záznamy pozícií ({cnt}x); OKX potvrdil nulový zostatok a žiadne otvorené objednávky.", persist=True)
+        return JSONResponse({"status": "success", "cleared": cnt, "verified": checked})
 
 
 @app.post("/api/clear-history")
