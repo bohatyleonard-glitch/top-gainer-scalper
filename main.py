@@ -36,7 +36,13 @@ WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 # Súkromné požiadavky idú na účet určený OKX_SIMULATED.
 # Predvolené je DEMO; LIVE vyžaduje explicitné OKX_SIMULATED=0.
 OKX_SIMULATED = os.getenv("OKX_SIMULATED", "1").strip()
+if OKX_SIMULATED not in {"0", "1"}:
+    raise RuntimeError("Neplatné OKX_SIMULATED: povoľené sú výhradne hodnoty 1 (DEMO) alebo 0 (LIVE).")
+if OKX_SIMULATED == "0" and os.getenv("APEX_LIVE_CONFIRM", "").strip() != "I_UNDERSTAND_REAL_FUNDS":
+    raise RuntimeError("LIVE režim zablokovaný: nastav APEX_LIVE_CONFIRM=I_UNDERSTAND_REAL_FUNDS až po vedomom schválení ostrého obchodovania.")
 OKX_ACCOUNT_MODE = "DEMO" if OKX_SIMULATED == "1" else "LIVE"
+DASHBOARD_USER = os.getenv("APEX_DASHBOARD_USER", "").strip()
+DASHBOARD_PASSWORD = os.getenv("APEX_DASHBOARD_PASSWORD", "")
 if OKX_ACCOUNT_MODE == "DEMO":
     _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
     OKX_PRIVATE_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
@@ -173,6 +179,8 @@ SETTINGS = {
     "rsi_smooth_enabled": False,
     "rsi_smooth_type": "EMA",
     "rsi_smooth_len": 3,
+    "hma_enabled": False,
+    "hma_period": 65,
     "operator_notes": "",
     "sl_enabled": True,
     "sl_pct": 1.2,
@@ -683,7 +691,11 @@ def _load_movement_archives():
         log_event(f"CHYBA obnovy archívu pohybov OKX: {exc}")
 
 
+STATE_PERSISTENCE_OK = True
+
+
 def save_persistent_data():
+    global STATE_PERSISTENCE_OK
     try:
         _ensure_parent_dir(STATE_FILE)
         _prune_old_logs()
@@ -706,8 +718,11 @@ def save_persistent_data():
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, STATE_FILE)
-    except Exception:
-        pass
+        STATE_PERSISTENCE_OK = True
+    except Exception as exc:
+        STATE_PERSISTENCE_OK = False
+        # Do not call log_event here: it can call save_persistent_data recursively.
+        print(f"[APEX CRITICAL] Uloženie stavu zlyhalo: {type(exc).__name__}: {exc}", flush=True)
 
 
 def load_persistent_data():
@@ -732,6 +747,8 @@ def load_persistent_data():
             if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
                 SETTINGS["rsi_smooth_type"] = "EMA"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+            SETTINGS["hma_enabled"] = bool(SETTINGS.get("hma_enabled", False))
+            SETTINGS["hma_period"] = 65
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
             SETTINGS["rsi_buy1_enabled"] = bool(SETTINGS.get("rsi_buy1_enabled", True))
             SETTINGS["rsi_buy2_enabled"] = bool(SETTINGS.get("rsi_buy2_enabled", True))
@@ -795,8 +812,9 @@ def load_persistent_data():
         if not SYSTEM_LOG_24H_ENTRIES and SYSTEM_LOG_ENTRIES:
             SYSTEM_LOG_24H_ENTRIES[:] = list(SYSTEM_LOG_ENTRIES)
         _prune_old_logs()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[APEX CRITICAL] Obnova stavu zlyhala: {type(exc).__name__}: {exc}", flush=True)
+        raise
 
 
 def log_event(msg: str, persist: bool = False):
@@ -1037,6 +1055,18 @@ def okx_request_sync(method: str, request_path: str, body: str = "") -> dict:
 
 async def okx_request(method: str, request_path: str, body: str = "") -> dict:
     return await asyncio.to_thread(okx_request_sync, method, request_path, body)
+
+
+def okx_order_ack_accepted(response: dict) -> bool:
+    """OKX code=0 is not enough: each data item has its own sCode/sMsg."""
+    if not isinstance(response, dict) or str(response.get("code")) != "0":
+        return False
+    data = response.get("data")
+    if not isinstance(data, list) or not data:
+        return False
+    return all(str(item.get("sCode", "0")) == "0" for item in data if isinstance(item, dict)) and all(
+        isinstance(item, dict) for item in data
+    )
 
 
 def make_client_order_id(side: str) -> str:
@@ -1900,6 +1930,34 @@ def _get_effective_rsi_series(closes: list[float], length: int) -> list[float | 
     return raw_series
 
 
+def _wma_series(values: list[float], period: int) -> list[float | None]:
+    period = max(1, int(period))
+    out: list[float | None] = [None] * len(values)
+    denominator = period * (period + 1) / 2.0
+    for i in range(period - 1, len(values)):
+        window = values[i - period + 1:i + 1]
+        out[i] = sum((j + 1) * value for j, value in enumerate(window)) / denominator
+    return out
+
+
+def compute_hma_series(closes: list[float], period: int = 65) -> list[float | None]:
+    """Hull Moving Average: WMA(2*WMA(close,n/2)-WMA(close,n),sqrt(n))."""
+    period = max(2, int(period))
+    half = max(1, period // 2)
+    root = max(1, int(math.sqrt(period)))
+    wma_half = _wma_series(closes, half)
+    wma_full = _wma_series(closes, period)
+    diff = [
+        (2.0 * wma_half[i] - wma_full[i])
+        if wma_half[i] is not None and wma_full[i] is not None else 0.0
+        for i in range(len(closes))
+    ]
+    raw = _wma_series(diff, root)
+    # Values before both source WMAs are valid must remain unavailable.
+    first_valid = period + root - 2
+    return [value if i >= first_valid else None for i, value in enumerate(raw)]
+
+
 def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_ha: bool) -> tuple[bool, str]:
     min_needed = max(35, rsi_len + 20)
     res_15m = okx_public_request_sync(f"/api/v5/market/candles?instId={symbol}&bar=15m&limit=300")
@@ -1982,6 +2040,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
         sec_since_last_trade = time.time() - safe_float(LAST_TRADE_TIME.get(coin_key), 0.0) if coin_key in LAST_TRADE_TIME else 999999.0
 
         filter_15m_info = ""
+        hma_filter_info = ""
         zones_summary = "/".join(f"{lvl:.0f}" for _, lvl in active_buy_zones) if active_buy_zones else "OFF"
         if rsi_curr is None or rsi_prev is None:
             signal_note = f"Nedostatok dat pre RSI [{candle_mode_tag}]"
@@ -2029,6 +2088,21 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         RSI_WAS_BELOW_BUY_LEVEL[coin_key] = False
                         buy_signal = True
 
+                if buy_signal and bool(SETTINGS.get("hma_enabled", False)):
+                    hma_period = 65
+                    hma_values = compute_hma_series(closes, hma_period)
+                    valid_hma = [value for value in hma_values if value is not None]
+                    if len(valid_hma) < 2:
+                        buy_signal = False
+                        block_reason = f"HMA {hma_period}: nedostatok dát"
+                        hma_filter_info = f" | HMA({hma_period}) bez dát"
+                    elif valid_hma[-1] <= valid_hma[-2]:
+                        buy_signal = False
+                        block_reason = f"HMA {hma_period} červená – BUY zablokovaný"
+                        hma_filter_info = f" | HMA({hma_period}) RED"
+                    else:
+                        hma_filter_info = f" | HMA({hma_period}) GREEN"
+
                 if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
                     ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, matched_buy_level, use_ha)
                     filter_15m_info = f" | {msg_15m}"
@@ -2047,7 +2121,7 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                 st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
                 sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
                 smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}{hma_filter_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -2121,6 +2195,9 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = "", signal_reference_price: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
+        if not STATE_PERSISTENCE_OK:
+            log_event("BUY zablokovaný: stav bota sa nepodarilo bezpečne uložiť na disk.", persist=False)
+            return
         if okx_symbol in EXCLUDED_SYMBOLS:
             return
         coin_name = okx_symbol.split("-")[0]
@@ -2196,7 +2273,7 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
                 "clOrdId": client_order_id,
             })
             order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if order_res.get("code") == "0" and order_res.get("data"):
+            if okx_order_ack_accepted(order_res):
                 order_ack = order_res["data"][0]
                 ord_id = str(order_ack.get("ordId") or "")
             else:
@@ -2388,6 +2465,7 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
         sell_ok = False
         try:
             pending_ord_id = str(trade.get("pending_sell_ord_id") or "")
+            pending_order_detail = None
             if pending_ord_id:
                 pending_path = "/api/v5/trade/order?" + urllib.parse.urlencode({"instId": symbol, "ordId": pending_ord_id})
                 pending_res = await okx_request("GET", pending_path)
@@ -2395,13 +2473,12 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                     trade["sell_retry_after"] = time.time() + 30.0
                     log_event(f"SELL {symbol}: neviem overiť predchádzajúci ordId={pending_ord_id}; nový SELL neposielam.", persist=True)
                     return
-                pending_state = str(pending_res["data"][0].get("state", "")).lower()
+                pending_order_detail = pending_res["data"][0]
+                pending_state = str(pending_order_detail.get("state", "")).lower()
                 if pending_state in {"live", "partially_filled"}:
                     trade["sell_retry_after"] = time.time() + 5.0
                     log_event(f"SELL {symbol}: predchádzajúci ordId={pending_ord_id} je stále aktívny; čakám bez novej objednávky.", persist=True)
                     return
-                trade.pop("pending_sell_ord_id", None)
-                save_persistent_data()
 
             ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={symbol}")
             curr_p = (
@@ -2424,7 +2501,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                 )
                 # Ručný predaj na OKX zosúlaď len vtedy, keď burza potvrdí nulový
                 # celkový spot zostatok (nie iba nulový voľný zostatok).
-                if (total_spot_balance < max(min_sz * 0.01, 1e-12)
+                if (pending_order_detail is None
+                        and not trade.get("pending_sell_cl_ord_id")
+                        and total_spot_balance < max(min_sz * 0.01, 1e-12)
                         and not trade.get("pending_sell_ord_id")):
                     log_event(
                         f"POZÍCIA ZOSÚLADENÁ {symbol}: OKX potvrdilo nulový spot zostatok; "
@@ -2434,7 +2513,9 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                     ACTIVE_TRADES.pop(coin, None)
                     save_persistent_data()
                     return
-                if real_avail < min_sz:
+                if (pending_order_detail is None
+                        and not trade.get("pending_sell_cl_ord_id")
+                        and real_avail < min_sz):
                     trade["sell_retry_after"] = now_ts + 60.0
                     log_event(
                         f"SELL POZASTAVENÝ {symbol}: voľný zostatok {real_avail:.10f} je pod minSz {min_sz}, "
@@ -2443,45 +2524,73 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
                         persist=True,
                     )
                     return
-                sell_amount = min(sell_amount, real_avail)
+                if pending_order_detail is None and not trade.get("pending_sell_cl_ord_id"):
+                    sell_amount = min(sell_amount, real_avail)
 
             fmt_sz = format_amount(sell_amount, lot_sz, min_sz)
             if not fmt_sz:
                 log_event(f"Predaj {symbol}: net množstvo {sell_amount} je pod minimom burzy.", persist=True)
                 return
 
-            client_order_id = make_client_order_id("sell")
-            order_body = json.dumps({
-                "instId": symbol,
-                "tdMode": "cash",
-                "side": "sell",
-                "ordType": "market",
-                "sz": fmt_sz,
-                "clOrdId": client_order_id,
-            })
-            sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
-            if sell_res.get("code") != "0" or not sell_res.get("data"):
-                fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
-                trade["sell_fail_count"] = fail_cnt
-                trade["sell_retry_after"] = now_ts + 30.0
-                if fail_cnt >= 10:
-                    # Nezabudni lokálnu pozíciu: tokeny môžu byť stále na burze.
-                    # Zastav agresívne opakovanie, zachovaj stav a vyžiadaj manuálnu kontrolu.
-                    trade["sell_retry_after"] = now_ts + 300.0
-                    log_event(
-                        f"KRITICKÉ: Predaj {symbol} zlyhal {fail_cnt}x ({sell_res.get('msg')}). "
-                        f"Pozíciu ponechávam v APEX; over zostatok a otvorené objednávky na OKX.",
-                        persist=True,
-                    )
-                else:
-                    log_event(f"Predaj {symbol} vratil chybu ({sell_res.get('msg')}) - pokus #{fail_cnt}/10.", persist=True)
+            # Resume a known order first. A persisted clOrdId is never blindly resubmitted.
+            if pending_order_detail is not None:
+                client_order_id = str(trade.get("pending_sell_cl_ord_id") or "")
+                sell_res = {"code": "0", "msg": "Recovered by ordId", "data": [pending_order_detail]}
+            elif trade.get("pending_sell_cl_ord_id"):
+                client_order_id = str(trade["pending_sell_cl_ord_id"])
+                recovered_sell = await fetch_order_by_client_id(symbol, client_order_id, retries=4)
+                if recovered_sell.get("code") != "0" or not recovered_sell.get("data"):
+                    trade["sell_retry_after"] = time.time() + 30.0
+                    log_event(f"SELL {symbol}: čakám na overenie predchádzajúceho clOrdId={client_order_id}; nový SELL neposielam.", persist=True)
+                    return
+                sell_res = recovered_sell
+            else:
+                client_order_id = make_client_order_id("sell")
+                trade["pending_sell_cl_ord_id"] = client_order_id
+                save_persistent_data()
+                order_body = json.dumps({
+                    "instId": symbol,
+                    "tdMode": "cash",
+                    "side": "sell",
+                    "ordType": "market",
+                    "sz": fmt_sz,
+                    "clOrdId": client_order_id,
+                })
+                sell_res = await okx_request("POST", "/api/v5/trade/order", order_body)
+                if not okx_order_ack_accepted(sell_res):
+                    recovered_sell = await fetch_order_by_client_id(symbol, client_order_id, retries=4)
+                    if recovered_sell.get("code") == "0" and recovered_sell.get("data"):
+                        sell_res = recovered_sell
+                    else:
+                        explicit_reject = (
+                            str(sell_res.get("code")) == "0"
+                            and isinstance(sell_res.get("data"), list)
+                            and bool(sell_res["data"])
+                            and any(str(item.get("sCode", "0")) != "0" for item in sell_res["data"] if isinstance(item, dict))
+                        )
+                        if explicit_reject:
+                            trade.pop("pending_sell_cl_ord_id", None)
+                        fail_cnt = int(trade.get("sell_fail_count", 0)) + 1
+                        trade["sell_fail_count"] = fail_cnt
+                        trade["sell_retry_after"] = time.time() + (300.0 if fail_cnt >= 10 else 30.0)
+                        save_persistent_data()
+                        log_event(f"SELL {symbol}: výsledok odoslania neistý/odmietnutý ({sell_res.get('msg')}); clOrdId={client_order_id}. Nový SELL sa neposiela bez overenia.", persist=True)
+                        return
+            if not okx_order_ack_accepted(sell_res):
+                trade["sell_retry_after"] = time.time() + 30.0
+                log_event(f"SELL {symbol}: OKX nepotvrdilo objednávku ({sell_res.get('msg')}); pozícia zostáva otvorená.", persist=True)
                 return
-
             ord_id = str(sell_res["data"][0].get("ordId") or "")
             if not ord_id:
                 log_event(f"OKX SELL {symbol}: burza nevratila ordId; pozicia zostava otvorena.", persist=True)
                 return
-            details_res = await fetch_order_execution_details(symbol, ord_id)
+            trade["pending_sell_ord_id"] = ord_id
+            save_persistent_data()
+            details_res = (
+                {"code": "0", "msg": "Recovered terminal order", "data": [pending_order_detail]}
+                if pending_order_detail is not None
+                else await fetch_order_execution_details(symbol, ord_id)
+            )
             if details_res.get("code") != "0" or not details_res.get("data"):
                 log_event(f"OKX SELL {symbol} ordId={ord_id}: nepodarilo sa nacitat skutocnu exekuciu ({details_res.get('msg')}); pozicia zostava otvorena.", persist=True)
                 return
@@ -2519,6 +2628,8 @@ async def close_trade_position(coin: str, reason: str, sell_candle_ts: str = "")
 
             execution = normalize_order_execution(order_detail, "sell", symbol)
             trade.pop("pending_sell_ord_id", None)
+            trade.pop("pending_sell_cl_ord_id", None)
+            save_persistent_data()
             filled_qty = safe_float(execution.get("accFillSz"), 0.0)
             exit_price = safe_float(execution.get("avgPx"), 0.0)
             if filled_qty <= 0 or exit_price <= 0:
@@ -2849,6 +2960,45 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.middleware("http")
+async def protect_dashboard_and_api(request: Request, call_next):
+    # Hosting probes can use /healthz. Telegram has its own mandatory secret check.
+    if request.url.path == "/healthz" or request.url.path == "/api/telegram-webhook":
+        return await call_next(request)
+    if not DASHBOARD_USER or not DASHBOARD_PASSWORD:
+        return JSONResponse(
+            {"status": "error", "message": "Dashboard je uzamknutý: nastav APEX_DASHBOARD_USER a APEX_DASHBOARD_PASSWORD."},
+            status_code=503,
+        )
+    auth = request.headers.get("authorization", "")
+    try:
+        scheme, encoded = auth.split(" ", 1)
+        supplied = base64.b64decode(encoded, validate=True).decode("utf-8") if scheme.lower() == "basic" else ""
+        supplied_user, supplied_password = supplied.split(":", 1)
+    except Exception:
+        supplied_user, supplied_password = "", ""
+    user_ok = hmac.compare_digest(supplied_user.encode(), DASHBOARD_USER.encode())
+    password_ok = hmac.compare_digest(supplied_password.encode(), DASHBOARD_PASSWORD.encode())
+    if not (user_ok and password_ok):
+        return JSONResponse(
+            {"status": "unauthorized", "message": "Prihlásenie do APEX je povinné."},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="APEX Dashboard", charset="UTF-8"'},
+        )
+    # Reject cross-site state-changing browser requests (CSRF); same-origin dashboard fetches include Origin.
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin", "").rstrip("/")
+        expected_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+        if not origin or not hmac.compare_digest(origin, expected_origin):
+            return JSONResponse({"status": "forbidden", "message": "Cross-origin požiadavka bola zablokovaná."}, status_code=403)
+    return await call_next(request)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
 # ==============================================================================
 # API ENDPOINTY PRE OVLADANIE Z DASHBOARDU A TELEGRAMU
 # ==============================================================================
@@ -2857,15 +3007,19 @@ app = FastAPI(lifespan=lifespan)
 async def telegram_webhook(request: Request):
     try:
         secret_hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if WEBHOOK_SECRET and secret_hdr != WEBHOOK_SECRET:
+        if not WEBHOOK_SECRET:
+            return JSONResponse({"status": "error", "message": "Telegram webhook secret nie je nakonfigurovaný."}, status_code=503)
+        if not hmac.compare_digest(secret_hdr, WEBHOOK_SECRET):
             return JSONResponse({"status": "unauthorized"}, status_code=401)
+        if not TELEGRAM_CHAT_ID:
+            return JSONResponse({"status": "error", "message": "Telegram chat ID nie je nakonfigurované."}, status_code=503)
         data = await request.json()
         incoming_chat_id = ""
         if "callback_query" in data:
             incoming_chat_id = str(data["callback_query"].get("message", {}).get("chat", {}).get("id", "")).strip()
         elif "message" in data:
             incoming_chat_id = str(data["message"].get("chat", {}).get("id", "")).strip()
-        if TELEGRAM_CHAT_ID and incoming_chat_id and incoming_chat_id != TELEGRAM_CHAT_ID:
+        if not incoming_chat_id or incoming_chat_id != TELEGRAM_CHAT_ID:
             return JSONResponse({"status": "forbidden"}, status_code=403)
         if "callback_query" in data:
             cb_data = data["callback_query"].get("data", "")
@@ -2961,6 +3115,8 @@ async def update_engine_settings(request: Request):
         if req_smooth_type in {"EMA", "RMA", "SMA"}:
             SETTINGS["rsi_smooth_type"] = req_smooth_type
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
+        SETTINGS["hma_enabled"] = bool(p.get("hma_enabled", SETTINGS.get("hma_enabled", False)))
+        SETTINGS["hma_period"] = 65
         if "operator_notes" in p:
             SETTINGS["operator_notes"] = str(p.get("operator_notes") or "")[:4000]
 
@@ -4058,6 +4214,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             Dlzka vyhladenia:
                             <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
                         </label>
+                        <label class="field">
+                            <input type="checkbox" id="s-hma-enabled" {% if SETTINGS.hma_enabled %}checked{% endif %}>
+                            <b>HMA 65 poistka (zelená povoľuje BUY, červená blokuje)</b>
+                        </label>
                     </div>
                 </div>
 
@@ -4395,6 +4555,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_smooth_enabled: document.getElementById("s-rsi-smooth-enabled").checked,
                 rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
                 rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
+                hma_enabled: document.getElementById("s-hma-enabled").checked,
                 operator_notes: document.getElementById("s-operator-notes").value,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
