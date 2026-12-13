@@ -7,6 +7,7 @@ import zipfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_DOWN
 import hashlib
 import hmac
 import json
@@ -115,6 +116,7 @@ EXCLUDED_SYMBOLS = {
 }
 DEMO_REJECTED_COOLDOWN: dict[str, float] = {}
 DEMO_REJECTED_COOLDOWN_SEC = 1800.0
+_INSTRUMENT_TICK_CACHE: dict[str, float] = {}
 
 # --- GLOBALNY STAV BOTA ---
 IS_BOT_ACTIVE = True
@@ -155,6 +157,9 @@ trade_lock = asyncio.Lock()
 SETTINGS = {
     "max_parallel": 4,
     "max_budget_cap": 1000.0,
+    # Maximum permitted DEMO limit price above the current OKX LIVE best ask.
+    # This is NOT a deviation check against the signal candle close.
+    "demo_live_max_ask_premium_pct": 0.10,
     "compounding_enabled": False,
     "reentry_cooldown_sec": 900,
     "require_fresh_buy_after_exit": True,
@@ -1681,6 +1686,9 @@ def get_instrument_rules_sync(inst_id: str) -> tuple[float, float]:
             d = res["data"][0]
             lot_sz = safe_float(d.get("lotSz"), 0.01)
             min_sz = safe_float(d.get("minSz"), 0.01)
+            tick_sz = safe_float(d.get("tickSz"), 0.0)
+            if tick_sz > 0:
+                _INSTRUMENT_TICK_CACHE[inst_id] = tick_sz
             return max(1e-8, lot_sz), max(1e-8, min_sz)
     except Exception:
         pass
@@ -2384,6 +2392,115 @@ async def evaluate_strategy(symbol: str, bar_tf: str = "15m", exit_only_for_acti
 # VYKONAVANIE OBCHODOV (EXEKUCIA NAKUPU A PREDAJA NA OKX DEMO UCTE)
 # ==============================================================================
 
+async def get_instrument_tick_size(inst_id: str) -> float:
+    """Return OKX SPOT tickSz cached by get_instrument_rules_sync()."""
+    cached = safe_float(_INSTRUMENT_TICK_CACHE.get(inst_id), 0.0)
+    if cached > 0:
+        return cached
+    await asyncio.to_thread(get_instrument_rules_sync, inst_id)
+    return safe_float(_INSTRUMENT_TICK_CACHE.get(inst_id), 0.0)
+
+
+def build_live_ioc_buy_plan(
+    asks: list,
+    quote_budget: float,
+    lot_sz: float,
+    min_sz: float,
+    tick_sz: float,
+    max_ask_premium_pct: float = 0.10,
+) -> tuple[dict | None, str]:
+    """Build a capped SPOT IOC buy using LIVE asks; never price above the cap.
+
+    The cap is relative to the LIVE best ask, not to the signal candle close.
+    The returned quantity is base currency, as required by a SPOT limit/IOC order.
+    """
+    if not isinstance(asks, list) or not asks:
+        return None, "LIVE order book neobsahuje ASK úrovne"
+    if quote_budget <= 0 or lot_sz <= 0 or min_sz <= 0 or tick_sz <= 0:
+        return None, "Neplatný rozpočet alebo obchodné pravidlá (lotSz/minSz/tickSz)"
+
+    valid_asks = []
+    for level in asks:
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        px = safe_float(level[0], 0.0)
+        qty = safe_float(level[1], 0.0)
+        if px > 0 and qty > 0:
+            valid_asks.append((px, qty))
+    if not valid_asks:
+        return None, "LIVE order book nemá platné ASK ceny/množstvá"
+    valid_asks.sort(key=lambda x: x[0])
+    best_ask = valid_asks[0][0]
+
+    premium = max(0.0, min(5.0, safe_float(max_ask_premium_pct, 0.10)))
+    cap_raw = Decimal(str(best_ask)) * (Decimal("1") + Decimal(str(premium)) / Decimal("100"))
+    tick_dec = Decimal(str(tick_sz))
+    if tick_dec <= 0:
+        return None, "Neplatný tickSz"
+    cap_steps = (cap_raw / tick_dec).to_integral_value(rounding=ROUND_DOWN)
+    cap_dec = cap_steps * tick_dec
+    if cap_dec < Decimal(str(best_ask)):
+        return None, "Cenový strop po zaokrúhlení je pod LIVE best ASK"
+    tick_decimals = max(0, -tick_dec.normalize().as_tuple().exponent)
+    limit_px_str = f"{cap_dec:.{tick_decimals}f}"
+    limit_px = float(cap_dec)
+
+    # Size is calculated from the cap, so order notional cannot exceed quote_budget.
+    raw_amount = quote_budget / limit_px
+    formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
+    if not formatted_sz:
+        return None, f"Množstvo nedosahuje OKX minSz ({min_sz})"
+    target_qty = safe_float(formatted_sz, 0.0)
+    if target_qty <= 0:
+        return None, "Vypočítané množstvo BUY je nulové"
+
+    remaining = target_qty
+    estimated_quote = 0.0
+    available_within_cap = 0.0
+    for px, qty in valid_asks:
+        if px > limit_px + max(1e-12, tick_sz * 1e-8):
+            break
+        available_within_cap += qty
+        take = min(remaining, qty)
+        estimated_quote += take * px
+        remaining -= take
+        if remaining <= max(1e-12, target_qty * 1e-10):
+            remaining = 0.0
+            break
+    if remaining > max(1e-12, target_qty * 1e-10):
+        return None, (
+            f"Nedostatočná LIVE ASK likvidita do cenového stropu {limit_px_str}; "
+            f"potrebné {target_qty:.10f}, dostupné {available_within_cap:.10f}"
+        )
+
+    return {
+        "best_ask": best_ask,
+        "limit_px": limit_px,
+        "limit_px_str": limit_px_str,
+        "sz": formatted_sz,
+        "target_qty": target_qty,
+        "estimated_vwap": estimated_quote / target_qty,
+        "estimated_quote": estimated_quote,
+        "max_ask_premium_pct": premium,
+    }, ""
+
+
+async def build_live_ioc_buy_plan_for_symbol(inst_id: str, quote_budget: float, lot_sz: float, min_sz: float) -> tuple[dict | None, str]:
+    """Fetch the LIVE order book and create a capped IOC plan for one SPOT pair."""
+    book_res = await okx_public_request(
+        "/api/v5/market/books?" + urllib.parse.urlencode({"instId": inst_id, "sz": "50"})
+    )
+    if book_res.get("code") != "0" or not book_res.get("data"):
+        return None, f"Nepodarilo sa načítať OKX LIVE order book: {book_res.get('msg', 'bez dát')}"
+    tick_sz = await get_instrument_tick_size(inst_id)
+    if tick_sz <= 0:
+        return None, "Nepodarilo sa načítať platný OKX tickSz; BUY je z bezpečnostných dôvodov zablokovaný"
+    premium = safe_float(SETTINGS.get("demo_live_max_ask_premium_pct"), 0.10)
+    return build_live_ioc_buy_plan(
+        book_res["data"][0].get("asks", []), quote_budget, lot_sz, min_sz, tick_sz, premium
+    )
+
+
 async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_candle_ts: str = "", buy_zone: str = "", signal_reference_price: float = 0.0):
     global ACTIVE_TRADES, LAST_TRADE_TIME, LAST_EXECUTED_SIGNAL_CANDLE_TS
     async with trade_lock:
@@ -2401,7 +2518,6 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         if signal_candle_ts and LAST_EXECUTED_SIGNAL_CANDLE_TS.get(coin_name) == signal_candle_ts:
             return
 
-        LAST_TRADE_TIME[coin_name] = now_ts
         quote_ccy = okx_symbol.split("-")[-1].upper()
         free_capital = await fetch_account_capital(quote_ccy)
         budget_cap = safe_float(SETTINGS.get("max_budget_cap"), 1000.0)
@@ -2416,25 +2532,35 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             log_event(f"Nedostatok dostupných prostriedkov v {quote_ccy} na {OKX_ACCOUNT_MODE} účte: {free_capital:.2f} {quote_ccy}")
             return
 
-        ticker_res = await okx_public_request(f"/api/v5/market/ticker?instId={okx_symbol}")
-        if ticker_res.get("code") != "0" or not ticker_res.get("data"):
-            log_event(f"Nepodarilo sa ziskat live cenu pre {okx_symbol}")
-            return
-
-        current_price = safe_float(ticker_res["data"][0]["last"])
-        if current_price <= 0:
-            return
-
-        raw_amount = safe_budget / current_price
         lot_sz, min_sz = await get_instrument_rules(okx_symbol)
-        formatted_sz = format_amount(raw_amount, lot_sz, min_sz)
-        if not formatted_sz:
-            log_event(f"Mnozstvo pre {okx_symbol} nedosahuje minimum burzy minSz ({min_sz})")
-            return
+        # Ak predchádzajúci pokus skončil neistým stavom, obnovujeme existujúcu
+        # objednávku podľa clOrdId/ordId. Nový cenový plán sa používa iba pre nový BUY.
+        pending_buy = PENDING_BUY_ORDERS.get(coin_name)
+        live_plan = None
+        if pending_buy:
+            # Existing pending order: do not create a new LIVE plan or resend it.
+            # Its clOrdId/ordId is recovered by the unchanged block below.
+            client_order_id = str(pending_buy.get("clOrdId") or "")
+            ord_id = str(pending_buy.get("ordId") or "")
+            current_price = safe_float(pending_buy.get("live_best_ask"), 0.0)
+            formatted_sz = str(pending_buy.get("sz") or "")
+        else:
+            live_plan, plan_error = await build_live_ioc_buy_plan_for_symbol(
+                okx_symbol, safe_budget, lot_sz, min_sz
+            )
+            if not live_plan:
+                log_block_throttled(okx_symbol, f"LIVE cenová kontrola: {plan_error}", cooldown_sec=180.0)
+                return
+            current_price = safe_float(live_plan.get("best_ask"), 0.0)
+            formatted_sz = str(live_plan.get("sz") or "")
+            if current_price <= 0 or not formatted_sz:
+                log_event(f"BUY {okx_symbol} zablokovaný: neplatný LIVE cenový plán.", persist=True)
+                return
+
+        LAST_TRADE_TIME[coin_name] = now_ts
 
         # Ak predchádzajúci pokus skončil neistým stavom, najprv obnov tú istú
         # objednávku cez clOrdId. Nikdy neposielaj druhý BUY len preto, že POST timeoutol.
-        pending_buy = PENDING_BUY_ORDERS.get(coin_name)
         if pending_buy:
             client_order_id = str(pending_buy.get("clOrdId") or "")
             ord_id = str(pending_buy.get("ordId") or "")
@@ -2454,15 +2580,20 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
                 "instId": okx_symbol, "clOrdId": client_order_id, "ordId": "",
                 "created_at": time.time(), "source": source, "buy_zone": buy_zone,
                 "signal_candle_ts": signal_candle_ts,
+                "ordType": "ioc", "sz": formatted_sz,
+                "limit_px": live_plan["limit_px_str"],
+                "live_best_ask": live_plan["best_ask"],
+                "live_estimated_vwap": live_plan["estimated_vwap"],
+                "signal_reference_price": safe_float(signal_reference_price, 0.0),
             }
             save_persistent_data()
             order_body = json.dumps({
                 "instId": okx_symbol,
                 "tdMode": "cash",
                 "side": "buy",
-                "ordType": "market",
+                "ordType": "ioc",
                 "sz": formatted_sz,
-                "tgtCcy": "base_ccy",
+                "px": live_plan["limit_px_str"],
                 "clOrdId": client_order_id,
             })
             order_res = await okx_request("POST", "/api/v5/trade/order", order_body)
@@ -2506,13 +2637,30 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             return
 
         execution = normalize_order_execution(details_res["data"][0], "buy", okx_symbol)
+        gross_filled_amount = safe_float(execution.get("accFillSz"), 0.0)
         coin_amount = safe_float(execution.get("net_base_qty"), 0.0)
         current_price = safe_float(execution.get("avgPx"), 0.0)
         actual_spent_quote = safe_float(execution.get("quote_value"), 0.0)
-        if coin_amount < min_sz or current_price <= 0 or actual_spent_quote <= 0:
+
+        # Persist every actual IOC fill for tax/accounting, including a sub-minSz
+        # remainder that the exchange may have filled before cancelling the rest.
+        buy_fills = await fetch_order_fills_history(okx_symbol, ord_id) if gross_filled_amount > 0 else []
+        if buy_fills:
+            append_accounting_fills(buy_fills, source=source, reason=buy_zone, client_order_id_override=client_order_id)
+
+        if gross_filled_amount <= 0 or coin_amount <= 0 or current_price <= 0 or actual_spent_quote <= 0:
             PENDING_BUY_ORDERS.pop(coin_name, None)
             save_persistent_data()
-            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: objednávka skončila bez platného fillu; ďalší BUY môže vzniknúť až po novom signále.", persist=True)
+            log_event(f"OKX BUY {okx_symbol} ordId={ord_id}: IOC sa skončil bez fillu; ďalší BUY môže vzniknúť až po novom signále.", persist=True)
+            return
+        if coin_amount < min_sz:
+            PENDING_BUY_ORDERS.pop(coin_name, None)
+            save_persistent_data()
+            log_event(
+                f"OKX BUY {okx_symbol} ordId={ord_id}: IOC vytvoril iba zvyškový fill {coin_amount:.10f}, "
+                f"nižší než minSz {min_sz}. Fill bol zaevidovaný v účtovníctve; zostatok je pod minimom na nový spot predaj.",
+                persist=True,
+            )
             return
 
         entry_fee_quote = safe_float(execution.get("quote_fee"), 0.0)
@@ -2592,11 +2740,12 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "source": source,
             "buy_zone": buy_zone,
             "signal_candle_ts": signal_candle_ts,
+            "entry_signal_reference_price": safe_float(signal_reference_price, 0.0),
+            "entry_live_best_ask": safe_float((pending_buy or {}).get("live_best_ask"), safe_float((live_plan or {}).get("best_ask"), 0.0)),
+            "entry_live_estimated_vwap": safe_float((pending_buy or {}).get("live_estimated_vwap"), safe_float((live_plan or {}).get("estimated_vwap"), 0.0)),
+            "entry_limit_price_cap": safe_float((pending_buy or {}).get("limit_px"), safe_float((live_plan or {}).get("limit_px"), 0.0)),
         }
-        buy_fills = await fetch_order_fills_history(okx_symbol, ord_id)
-        if buy_fills:
-            append_accounting_fills(buy_fills, source=source, reason=buy_zone, client_order_id_override=client_order_id)
-        else:
+        if not buy_fills:
             log_event(f"Účtovné fill detaily BUY {okx_symbol} ordId={ord_id} sa zatiaľ nepodarilo načítať; doplní ich automatická OKX synchronizácia.", persist=True)
         PENDING_BUY_ORDERS.pop(coin_name, None)
         save_persistent_data()
@@ -2607,9 +2756,14 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
         elif initial_stop > 0:
             sl_info = f" | SL: {initial_stop:.4f}"
 
+        live_best_ask_log = safe_float((pending_buy or {}).get("live_best_ask"), safe_float((live_plan or {}).get("best_ask"), 0.0))
+        live_limit_cap_log = safe_float((pending_buy or {}).get("limit_px"), safe_float((live_plan or {}).get("limit_px"), 0.0))
+        signal_price_log = safe_float(signal_reference_price, 0.0)
         log_event(
-            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.8f} {ACTIVE_BALANCE_CCY} | "
-            f"Fill: {execution['accFillSz']:.8f} | Net base: {coin_amount:.8f} | Fee: {execution['fee']} {execution['feeCcy']} | "
+            f"NAKUP [{source}{zone_suffix}] [{CURRENT_TIMEFRAME}/{mode_label}]: {okx_symbol} @ {current_price:.8f} {quote_ccy} | "
+            f"LIVE ASK: {live_best_ask_log:.8f} | LIVE cap: {live_limit_cap_log:.8f} | "
+            f"Signálová sviečka: {signal_price_log:.8f} | Fill: {execution['accFillSz']:.8f} | "
+            f"Net base: {coin_amount:.8f} | Fee: {execution['fee']} {execution['feeCcy']} | "
             f"ordId: {ord_id} | clOrdId: {client_order_id} | UTC: {execution.get('fill_time_utc')}{sl_info}",
             persist=True,
         )
@@ -2618,7 +2772,9 @@ async def execute_autonomous_buy(okx_symbol: str, source: str = "AUTO", signal_c
             "\n".join([
                 f"<b>NAKUP [{source}{zone_suffix} · {CURRENT_TIMEFRAME}/{mode_label}] ({OKX_ACCOUNT_MODE})</b>",
                 f"<b>Par:</b> {okx_symbol}",
-                f"<b>Vstup:</b> {current_price:.8f}",
+                f"<b>Vstup DEMO:</b> {current_price:.8f}",
+                f"<b>LIVE ASK:</b> {live_best_ask_log:.8f}",
+                f"<b>LIVE cenový strop:</b> {live_limit_cap_log:.8f}",
                 f"<b>Net množstvo:</b> {coin_amount:.8f}",
                 f"<b>Poplatok:</b> {execution['fee']} {execution['feeCcy']}",
                 f"<b>ordId:</b> {ord_id}",
