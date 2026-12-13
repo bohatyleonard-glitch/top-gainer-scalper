@@ -103,7 +103,7 @@ TAX_ARCHIVE_DIR = _resolve_tax_archive_dir()
 # The persistent marker prevents deleting newly-created test data on later restarts.
 APEX_FRESH_DEMO_RESET = os.getenv("APEX_FRESH_DEMO_RESET", "0").strip() == "1"
 FRESH_DEMO_START_MS = 0
-FRESH_DEMO_RESET_VERSION = 3
+FRESH_DEMO_RESET_VERSION = 4
 
 
 def _fresh_demo_marker_path() -> str:
@@ -167,6 +167,8 @@ def prepare_fresh_demo_start():
         "SYSTEM_LOG_24H_ENTRIES", "SYSTEM_LOGS", "LAST_TRADE_TIME",
         "LAST_EXECUTED_SIGNAL_CANDLE_TS", "LAST_EXECUTED_SELL_CANDLE_TS",
         "AWAITING_FRESH_BUY_AFTER_EXIT", "RSI_WAS_BELOW_BUY_LEVEL",
+        "DEMO_REJECTED_COOLDOWN", "MARKET_SCANNER_CACHE", "LAST_BLOCK_LOG_TS",
+        "_BALANCE_CACHE",
     ):
         collection = globals().get(collection_name)
         if hasattr(collection, "clear"):
@@ -269,18 +271,18 @@ SETTINGS = {
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
     "rsi_buy1_enabled": True,
-    "rsi_buy1_level": 32.0,
+    "rsi_buy1_level": 30.0,
     "rsi_buy2_enabled": True,
-    "rsi_buy2_level": 38.0,
+    "rsi_buy2_level": 40.0,
     "rsi_buy3_enabled": True,
-    "rsi_buy3_level": 44.0,
+    "rsi_buy3_level": 50.0,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
     "rsi_sell_exit_migrated_v2": True,
-    "rsi_smooth_enabled": True,
-    "rsi_smooth_type": "SMA",
-    "rsi_smooth_mode": "SMA",
+    "rsi_smooth_enabled": False,
+    "rsi_smooth_type": "EMA",
+    "rsi_smooth_mode": "NONE",
     "rsi_smooth_len": 3,
     "hma_enabled": False,
     "hma_period": 65,
@@ -304,6 +306,65 @@ SETTINGS = {
     "be_reserve_pct": 0.45,
 }
 
+# APEX 8.12 strategy preset: re-applied after loading persisted state on EVERY startup.
+# This intentionally resets strategy defaults while leaving accounting/execution modules untouched.
+APEX_812_STRATEGY_DEFAULTS = {
+    "max_parallel": 4,
+    "max_budget_cap": 1000.0,
+    "compounding_enabled": False,
+    "reentry_cooldown_sec": 900,
+    "require_fresh_buy_after_exit": True,
+    "simulate_fees": True,
+    "taker_fee_pct": 0.10,
+    "candle_type": "normal",
+    "rsi_enabled": True,
+    "rsi_len": 14,
+    "rsi_buy_level": 40.0,
+    "rsi_buy1_enabled": True,
+    "rsi_buy1_level": 30.0,
+    "rsi_buy2_enabled": True,
+    "rsi_buy2_level": 40.0,
+    "rsi_buy3_enabled": True,
+    "rsi_buy3_level": 50.0,
+    "rsi_sell_level": 60.0,
+    "rsi_only_confirmed": True,
+    "rsi_sell_exit_enabled": True,
+    "rsi_sell_exit_migrated_v2": True,
+    "rsi_smooth_enabled": False,
+    "rsi_smooth_type": "EMA",
+    "rsi_smooth_mode": "NONE",
+    "rsi_smooth_len": 3,
+    # HMA and 15M confirmation remain separate optional protections, not 8.12 core logic.
+    "hma_enabled": False,
+    "hma_period": 65,
+    "ma_type": "HMA",
+    "ma_period": 65,
+    "ma_source": "close",
+    "ma_slope_bars": 1,
+    "ma_require_price_pos": True,
+    "ma_neutral_zone": False,
+    "rsi_15m_filter_enabled": False,
+    # Preserve the separately requested manual Break-Even protection.
+    "be_enabled": True,
+    "be_activation_pct": 0.60,
+    "be_reserve_pct": 0.45,
+    "sl_enabled": True,
+    "sl_pct": 1.20,
+    "candle_sl_enabled": False,
+    "candle_sl_lookback": 2,
+    "ttp_enabled": True,
+    "ttp_lock_pct": 1.00,
+    "ttp_trail_pct": 0.35,
+}
+
+def apply_812_strategy_defaults():
+    """Force the approved 8.12 strategy profile after every persisted-state load."""
+    global CURRENT_TIMEFRAME
+    SETTINGS.update(APEX_812_STRATEGY_DEFAULTS)
+    CURRENT_TIMEFRAME = "15M"
+
+
+
 
 def safe_float(val, default: float = 0.0) -> float:
     try:
@@ -318,11 +379,11 @@ def safe_float(val, default: float = 0.0) -> float:
 def get_active_buy_zones() -> list[tuple[str, float]]:
     zones: list[tuple[str, float]] = []
     if bool(SETTINGS.get("rsi_buy1_enabled", True)):
-        zones.append(("BUY1", safe_float(SETTINGS.get("rsi_buy1_level"), 32.0)))
+        zones.append(("BUY1", safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
     if bool(SETTINGS.get("rsi_buy2_enabled", True)):
-        zones.append(("BUY2", safe_float(SETTINGS.get("rsi_buy2_level"), 38.0)))
+        zones.append(("BUY2", safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
     if bool(SETTINGS.get("rsi_buy3_enabled", True)):
-        zones.append(("BUY3", safe_float(SETTINGS.get("rsi_buy3_level"), 44.0)))
+        zones.append(("BUY3", safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
     zones.sort(key=lambda item: item[1])
     return zones
 
@@ -882,6 +943,7 @@ def load_persistent_data():
     global SETTINGS, ACTIVE_TRADES, PENDING_BUY_ORDERS, LAST_EXECUTED_SIGNAL_CANDLE_TS, LAST_EXECUTED_SELL_CANDLE_TS, AWAITING_FRESH_BUY_AFTER_EXIT, RSI_WAS_BELOW_BUY_LEVEL, CLOSED_TRADES_HISTORY, ACCOUNTING_LEDGER, ACCOUNTING_MOVEMENTS, SYSTEM_LOG_ENTRIES, SYSTEM_LOG_24H_ENTRIES, SYSTEM_LOGS
     try:
         if not os.path.exists(STATE_FILE):
+            apply_812_strategy_defaults()
             return
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             payload = json.load(f)
@@ -922,9 +984,9 @@ def load_persistent_data():
             SETTINGS["rsi_buy1_enabled"] = bool(SETTINGS.get("rsi_buy1_enabled", True))
             SETTINGS["rsi_buy2_enabled"] = bool(SETTINGS.get("rsi_buy2_enabled", True))
             SETTINGS["rsi_buy3_enabled"] = bool(SETTINGS.get("rsi_buy3_enabled", True))
-            SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 32.0)))
-            SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 38.0)))
-            SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 44.0)))
+            SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
+            SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
+            SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
             SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
             SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", True))
@@ -986,6 +1048,8 @@ def load_persistent_data():
         if not SYSTEM_LOG_24H_ENTRIES and SYSTEM_LOG_ENTRIES:
             SYSTEM_LOG_24H_ENTRIES[:] = list(SYSTEM_LOG_ENTRIES)
         _prune_old_logs()
+        # Persisted values from earlier builds must not override the 8.12 profile.
+        apply_812_strategy_defaults()
     except Exception as exc:
         print(f"[APEX CRITICAL] Obnova stavu zlyhala: {type(exc).__name__}: {exc}", flush=True)
         raise
@@ -4711,7 +4775,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
             <div class="actions">
                 <button class="btn" id="theme-btn" onclick="toggleTheme()">REŽIM: SVETLÝ</button>
-                <button class="btn btn-orange" type="button" onclick="openTaxArchivePicker()">CSV ÚČTOVNÍCTVO</button>
                 <a class="btn" href="/api/download-logs-24h" download>STIAHNUŤ LOGY 24H</a>
                 <button class="btn" onclick="resetPageFull()">RESET STRÁNKY</button>
                 <div class="buy-inline">
@@ -4723,16 +4786,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 <button id="sell-btn" class="btn btn-red" onclick="sellNow()" disabled>SELL ALL</button>
             </div>
         </header>
-
-        <section class="section" id="tax-archive-section" style="margin-top:14px;">
-            <div class="section-head">
-                <div class="section-title"><span class="section-dot"></span>MESAČNÉ DAŇOVÉ ARCHÍVY</div>
-                <button class="btn btn-sm" onclick="loadTaxArchives()">OBNOVIŤ ZOZNAM</button>
-            </div>
-            <div class="panel" id="tax-archive-list" style="padding:12px;">
-                Načítavam uložené mesačné výpisy...
-            </div>
-        </section>
 
         <div class="ribbon">
             <div class="ribbon-group">
@@ -5049,6 +5102,20 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             </div>
         </section>
     </div>
+
+    <details class="section" id="tax-archive-section" style="margin-top:18px;margin-bottom:24px;">
+        <summary class="section-head" style="cursor:pointer;list-style:none;user-select:none;">
+            <div class="section-title"><span class="section-dot"></span>CSV ÚČTOVNÍCTVO · MESAČNÉ DAŇOVÉ ARCHÍVY</div>
+            <span class="btn btn-sm">ROZBALIŤ / ZBALIŤ</span>
+        </summary>
+        <div class="section-head" style="margin-top:10px;">
+            <div class="text-muted">Uložené OKX fills, súhrnné výpisy a účtovné pohyby.</div>
+            <button class="btn btn-sm" onclick="loadTaxArchives()">OBNOVIŤ ZOZNAM</button>
+        </div>
+        <div class="panel" id="tax-archive-list" style="padding:12px;">
+            Archív načítaj rozbalením tejto sekcie.
+        </div>
+    </details>
 
     <div class="toast-container" id="toast-container"></div>
 
@@ -5371,7 +5438,10 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         function openTaxArchivePicker() {
             const section = document.getElementById("tax-archive-section");
-            if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
+            if (section) {
+                section.open = true;
+                section.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
             loadTaxArchives();
         }
 
@@ -5409,7 +5479,6 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
 
         applySavedTheme();
         syncControlHighlights();
-        loadTaxArchives();
         refreshStatus();
         setInterval(refreshStatus, 4000);
     </script>
