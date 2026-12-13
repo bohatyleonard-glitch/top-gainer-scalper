@@ -102,7 +102,7 @@ TAX_ARCHIVE_DIR = _resolve_tax_archive_dir()
 # The persistent marker prevents deleting newly-created test data on later restarts.
 APEX_FRESH_DEMO_RESET = os.getenv("APEX_FRESH_DEMO_RESET", "0").strip() == "1"
 FRESH_DEMO_START_MS = 0
-FRESH_DEMO_RESET_VERSION = 2
+FRESH_DEMO_RESET_VERSION = 3
 
 
 def _fresh_demo_marker_path() -> str:
@@ -3957,11 +3957,14 @@ async def api_clear_history():
 @app.post("/api/clear-logs")
 async def api_clear_logs():
     global LAST_LOG_PRUNE_STR
+    # A true log reset clears both the visible short window and the 24-hour export/count.
     SYSTEM_LOG_ENTRIES.clear()
+    SYSTEM_LOG_24H_ENTRIES.clear()
     SYSTEM_LOGS.clear()
     LAST_LOG_PRUNE_STR = get_sk_time_str()
-    log_event("Aktualne logy v okne precistene (24h archiv zachovany).", persist=True)
-    return JSONResponse({"status": "success"})
+    save_persistent_data()
+    # Do not create a replacement record inside the just-cleared 24-hour log window.
+    return JSONResponse({"status": "success", "cleared": True, "logs_24h_count": 0})
 
 
 @app.post("/api/manual-buy/{coin}")
