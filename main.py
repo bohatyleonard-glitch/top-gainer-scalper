@@ -97,11 +97,12 @@ def _resolve_tax_archive_dir() -> str:
 
 TAX_ARCHIVE_DIR = _resolve_tax_archive_dir()
 
-# --- JEDNORAZOVY CISTY START DEMO TESTOVANIA ---
-# Set APEX_FRESH_DEMO_RESET=1 on Render for the first deployment of this build.
-# A persistent marker prevents deleting new records on every subsequent restart.
+# --- JEDNORAZOVY UPLNY CISTY START DEMO TESTOVANIA ---
+# Set APEX_FRESH_DEMO_RESET=1 on Render. Reset version 2 also removes legacy state/archive names.
+# The persistent marker prevents deleting newly-created test data on later restarts.
 APEX_FRESH_DEMO_RESET = os.getenv("APEX_FRESH_DEMO_RESET", "0").strip() == "1"
 FRESH_DEMO_START_MS = 0
+FRESH_DEMO_RESET_VERSION = 2
 
 
 def _fresh_demo_marker_path() -> str:
@@ -109,53 +110,83 @@ def _fresh_demo_marker_path() -> str:
 
 
 def prepare_fresh_demo_start():
-    """One-time destructive reset of APEX-local test data; never touches OKX history."""
-    global FRESH_DEMO_START_MS
+    """One-time destructive reset of APEX-local DEMO records; never touches OKX exchange history."""
+    global FRESH_DEMO_START_MS, IS_BOT_ACTIVE
     if not APEX_FRESH_DEMO_RESET:
         return
     if OKX_ACCOUNT_MODE != "DEMO":
         raise RuntimeError("Čistý DEMO reset je povolený iba pri OKX_SIMULATED=1.")
 
     marker_path = _fresh_demo_marker_path()
+    marker = {}
     if os.path.isfile(marker_path):
         try:
             with open(marker_path, "r", encoding="utf-8") as f:
                 marker = json.load(f)
-            FRESH_DEMO_START_MS = int(marker.get("start_ms") or 0)
-            if FRESH_DEMO_START_MS > 0:
+            if (int(marker.get("reset_version") or 0) >= FRESH_DEMO_RESET_VERSION
+                    and int(marker.get("start_ms") or 0) > 0):
+                FRESH_DEMO_START_MS = int(marker["start_ms"])
+                # Keep the engine paused on every restart until the operator explicitly starts it.
+                IS_BOT_ACTIVE = False
                 return
         except Exception as exc:
             raise RuntimeError(f"Marker čistého DEMO štartu sa nedá bezpečne načítať: {exc}") from exc
 
-    # Delete the APEX state snapshot (it contains old trades, ledger, movements and logs).
-    for path in (STATE_FILE, STATE_FILE + ".tmp"):
+    # The current state plus the legacy filename seen in earlier APEX deployments.
+    # These snapshots contain positions, closed trades, fills, movements and stored logs.
+    state_paths = {
+        STATE_FILE,
+        STATE_FILE + ".tmp",
+        "/var/data/apex_ai_bot_state.json",
+        "/var/data/apex_ai_bot_state.json.tmp",
+        "/var/data/apex_clean_engine_state.json",
+        "/var/data/apex_clean_engine_state.json.tmp",
+    }
+    for path in state_paths:
         try:
-            if os.path.isfile(path):
+            if os.path.isfile(path) or os.path.islink(path):
                 os.remove(path)
         except FileNotFoundError:
             pass
 
-    # Delete only APEX-owned archive files; leave unrelated files/directories untouched.
+    # Remove APEX archives and legacy BILLS_*.csv/json files from the dedicated archive folder.
+    # Unrelated files and subdirectories are deliberately preserved.
     if os.path.isdir(TAX_ARCHIVE_DIR):
         for name in os.listdir(TAX_ARCHIVE_DIR):
-            if name.startswith("APEX_") or name.startswith(".APEX_"):
+            upper = name.upper()
+            if (upper.startswith(("APEX_", ".APEX_", "BILLS_"))):
                 path = os.path.join(TAX_ARCHIVE_DIR, name)
                 if os.path.isfile(path) or os.path.islink(path):
                     os.remove(path)
 
+    # Explicitly reset all in-memory record collections before the app loads persisted state.
+    for collection_name in (
+        "ACTIVE_TRADES", "PENDING_BUY_ORDERS", "CLOSED_TRADES_HISTORY",
+        "ACCOUNTING_LEDGER", "ACCOUNTING_MOVEMENTS", "SYSTEM_LOG_ENTRIES",
+        "SYSTEM_LOG_24H_ENTRIES", "SYSTEM_LOGS", "LAST_TRADE_TIME",
+        "LAST_EXECUTED_SIGNAL_CANDLE_TS", "LAST_EXECUTED_SELL_CANDLE_TS",
+        "AWAITING_FRESH_BUY_AFTER_EXIT", "RSI_WAS_BELOW_BUY_LEVEL",
+    ):
+        collection = globals().get(collection_name)
+        if hasattr(collection, "clear"):
+            collection.clear()
+
     FRESH_DEMO_START_MS = int(time.time() * 1000)
+    # Start paused: no new DEMO order can be placed until the user explicitly enables the bot.
+    IS_BOT_ACTIVE = False
     marker = {
         "mode": "DEMO",
+        "reset_version": FRESH_DEMO_RESET_VERSION,
         "start_ms": FRESH_DEMO_START_MS,
         "start_utc": datetime.fromtimestamp(
             FRESH_DEMO_START_MS / 1000.0, tz=timezone.utc
         ).isoformat().replace("+00:00", "Z"),
-        "note": "APEX local test records reset; OKX exchange history is not deleted.",
+        "note": "All APEX-local DEMO state, trades, logs and archives reset; OKX exchange history is not deleted.",
     }
     _atomic_write_text(marker_path, json.dumps(marker, ensure_ascii=False, indent=2))
     print(
-        f"[APEX FRESH DEMO START] Lokálne APEX záznamy vymazané; "
-        f"nová synchronizácia od {marker['start_utc']}. OKX história zostáva na burze.",
+        f"[APEX ZERO DEMO START] Lokálny stav, pozície, obchody, logy a archívy APEX vymazané; "
+        f"nová synchronizácia od {marker['start_utc']}. OKX história a zostatok zostávajú na burze.",
         flush=True,
     )
 
