@@ -41,8 +41,6 @@ if OKX_SIMULATED not in {"0", "1"}:
 if OKX_SIMULATED == "0" and os.getenv("APEX_LIVE_CONFIRM", "").strip() != "I_UNDERSTAND_REAL_FUNDS":
     raise RuntimeError("LIVE režim zablokovaný: nastav APEX_LIVE_CONFIRM=I_UNDERSTAND_REAL_FUNDS až po vedomom schválení ostrého obchodovania.")
 OKX_ACCOUNT_MODE = "DEMO" if OKX_SIMULATED == "1" else "LIVE"
-DASHBOARD_USER = os.getenv("APEX_DASHBOARD_USER", "").strip()
-DASHBOARD_PASSWORD = os.getenv("APEX_DASHBOARD_PASSWORD", "")
 if OKX_ACCOUNT_MODE == "DEMO":
     _env_demo_url = os.getenv("OKX_DEMO_BASE_URL", os.getenv("OKX_BASE_URL", "https://eea.okx.com")).strip().rstrip("/")
     OKX_PRIVATE_BASE_URL = "https://eea.okx.com" if (not _env_demo_url or "www.okx.com" in _env_demo_url) else _env_demo_url
@@ -2962,30 +2960,10 @@ app = FastAPI(lifespan=lifespan)
 
 @app.middleware("http")
 async def protect_dashboard_and_api(request: Request, call_next):
-    # Hosting probes can use /healthz. Telegram has its own mandatory secret check.
+    # Dashboard remains accessible without login, as in the original version.
+    # Keep same-origin validation for state-changing browser requests.
     if request.url.path == "/healthz" or request.url.path == "/api/telegram-webhook":
         return await call_next(request)
-    if not DASHBOARD_USER or not DASHBOARD_PASSWORD:
-        return JSONResponse(
-            {"status": "error", "message": "Dashboard je uzamknutý: nastav APEX_DASHBOARD_USER a APEX_DASHBOARD_PASSWORD."},
-            status_code=503,
-        )
-    auth = request.headers.get("authorization", "")
-    try:
-        scheme, encoded = auth.split(" ", 1)
-        supplied = base64.b64decode(encoded, validate=True).decode("utf-8") if scheme.lower() == "basic" else ""
-        supplied_user, supplied_password = supplied.split(":", 1)
-    except Exception:
-        supplied_user, supplied_password = "", ""
-    user_ok = hmac.compare_digest(supplied_user.encode(), DASHBOARD_USER.encode())
-    password_ok = hmac.compare_digest(supplied_password.encode(), DASHBOARD_PASSWORD.encode())
-    if not (user_ok and password_ok):
-        return JSONResponse(
-            {"status": "unauthorized", "message": "Prihlásenie do APEX je povinné."},
-            status_code=401,
-            headers={"WWW-Authenticate": 'Basic realm="APEX Dashboard", charset="UTF-8"'},
-        )
-    # Reject cross-site state-changing browser requests (CSRF); same-origin dashboard fetches include Origin.
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         origin = request.headers.get("origin", "").rstrip("/")
         expected_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
