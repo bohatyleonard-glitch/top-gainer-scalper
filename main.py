@@ -165,20 +165,28 @@ SETTINGS = {
     "rsi_len": 14,
     "rsi_buy_level": 40.0,
     "rsi_buy1_enabled": True,
-    "rsi_buy1_level": 30.0,
+    "rsi_buy1_level": 32.0,
     "rsi_buy2_enabled": True,
-    "rsi_buy2_level": 40.0,
+    "rsi_buy2_level": 38.0,
     "rsi_buy3_enabled": True,
-    "rsi_buy3_level": 50.0,
+    "rsi_buy3_level": 44.0,
     "rsi_sell_level": 60.0,
     "rsi_only_confirmed": True,
     "rsi_sell_exit_enabled": True,
     "rsi_sell_exit_migrated_v2": True,
-    "rsi_smooth_enabled": False,
-    "rsi_smooth_type": "EMA",
+    "rsi_smooth_enabled": True,
+    "rsi_smooth_type": "SMA",
+    "rsi_smooth_mode": "SMA",
     "rsi_smooth_len": 3,
     "hma_enabled": False,
     "hma_period": 65,
+    "ma_type": "HMA",
+    "ma_period": 65,
+    "ma_source": "close",
+    "ma_slope_bars": 1,
+    "ma_require_price_pos": True,
+    "ma_neutral_zone": False,
+    "rsi_15m_filter_enabled": False,
     "operator_notes": "",
     "sl_enabled": True,
     "sl_pct": 1.2,
@@ -206,11 +214,11 @@ def safe_float(val, default: float = 0.0) -> float:
 def get_active_buy_zones() -> list[tuple[str, float]]:
     zones: list[tuple[str, float]] = []
     if bool(SETTINGS.get("rsi_buy1_enabled", True)):
-        zones.append(("BUY1", safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
+        zones.append(("BUY1", safe_float(SETTINGS.get("rsi_buy1_level"), 32.0)))
     if bool(SETTINGS.get("rsi_buy2_enabled", True)):
-        zones.append(("BUY2", safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
+        zones.append(("BUY2", safe_float(SETTINGS.get("rsi_buy2_level"), 38.0)))
     if bool(SETTINGS.get("rsi_buy3_enabled", True)):
-        zones.append(("BUY3", safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+        zones.append(("BUY3", safe_float(SETTINGS.get("rsi_buy3_level"), 44.0)))
     zones.sort(key=lambda item: item[1])
     return zones
 
@@ -772,18 +780,34 @@ def load_persistent_data():
                 SETTINGS["rsi_sell_exit_migrated_v2"] = True
             if str(SETTINGS.get("candle_type", "normal")).lower() not in {"normal", "heikin_ashi"}:
                 SETTINGS["candle_type"] = "normal"
-            if str(SETTINGS.get("rsi_smooth_type", "EMA")).upper() not in {"EMA", "RMA", "SMA"}:
-                SETTINGS["rsi_smooth_type"] = "EMA"
+            # Legacy settings remain readable; new mode selector mirrors Pine's NONE/SMA/EMA/RMA.
+            if "rsi_smooth_mode" not in saved_settings:
+                SETTINGS["rsi_smooth_mode"] = (str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
+                                                if SETTINGS.get("rsi_smooth_enabled", False) else "NONE")
+            if str(SETTINGS.get("rsi_smooth_mode", "SMA")).upper() not in {"NONE", "SMA", "EMA", "RMA"}:
+                SETTINGS["rsi_smooth_mode"] = "SMA"
+            SETTINGS["rsi_smooth_type"] = SETTINGS["rsi_smooth_mode"] if SETTINGS["rsi_smooth_mode"] != "NONE" else "SMA"
+            SETTINGS["rsi_smooth_enabled"] = SETTINGS["rsi_smooth_mode"] != "NONE"
             SETTINGS["rsi_smooth_len"] = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
             SETTINGS["hma_enabled"] = bool(SETTINGS.get("hma_enabled", False))
-            SETTINGS["hma_period"] = 65
+            valid_ma_types = {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}
+            if str(SETTINGS.get("ma_type", "HMA")).upper() not in valid_ma_types:
+                SETTINGS["ma_type"] = "HMA"
+            SETTINGS["ma_period"] = max(2, min(500, int(safe_float(SETTINGS.get("ma_period"), SETTINGS.get("hma_period", 65)))))
+            SETTINGS["hma_period"] = SETTINGS["ma_period"]
+            if str(SETTINGS.get("ma_source", "close")).lower() not in {"open", "high", "low", "close", "hl2", "hlc3", "ohlc4"}:
+                SETTINGS["ma_source"] = "close"
+            SETTINGS["ma_slope_bars"] = max(1, min(10, int(safe_float(SETTINGS.get("ma_slope_bars"), 1))))
+            SETTINGS["ma_require_price_pos"] = bool(SETTINGS.get("ma_require_price_pos", True))
+            SETTINGS["ma_neutral_zone"] = bool(SETTINGS.get("ma_neutral_zone", False))
+            SETTINGS["rsi_15m_filter_enabled"] = bool(SETTINGS.get("rsi_15m_filter_enabled", False))
             SETTINGS["operator_notes"] = str(SETTINGS.get("operator_notes") or "")
             SETTINGS["rsi_buy1_enabled"] = bool(SETTINGS.get("rsi_buy1_enabled", True))
             SETTINGS["rsi_buy2_enabled"] = bool(SETTINGS.get("rsi_buy2_enabled", True))
             SETTINGS["rsi_buy3_enabled"] = bool(SETTINGS.get("rsi_buy3_enabled", True))
-            SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 30.0)))
-            SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 40.0)))
-            SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 50.0)))
+            SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy1_level"), 32.0)))
+            SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy2_level"), 38.0)))
+            SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, safe_float(SETTINGS.get("rsi_buy3_level"), 44.0)))
             SETTINGS["candle_sl_enabled"] = bool(SETTINGS.get("candle_sl_enabled", False))
             SETTINGS["candle_sl_lookback"] = max(1, min(3, int(safe_float(SETTINGS.get("candle_sl_lookback"), 2))))
             SETTINGS["be_enabled"] = bool(SETTINGS.get("be_enabled", True))
@@ -1942,29 +1966,38 @@ def smooth_rsi_series(rsi_vals: list[float | None], smooth_type: str = "EMA", sm
                 out[i] = sum(window) / length
         return out
 
-    alpha = (1.0 / length) if mode == "RMA" else (2.0 / (length + 1.0))
     valid_slice = [(i, float(rsi_vals[i])) for i in range(first_idx, n) if rsi_vals[i] is not None]
-    if len(valid_slice) < length:
+    if mode == "EMA":
+        alpha = 2.0 / (length + 1.0)
+        acc = valid_slice[0][1]
+        out[valid_slice[0][0]] = acc
+        for idx, val in valid_slice[1:]:
+            acc = alpha * val + (1.0 - alpha) * acc
+            out[idx] = acc
         return out
 
+    # Pine ta.rma uses an SMA seed followed by Wilder's recursive average.
+    if len(valid_slice) < length:
+        return out
+    alpha = 1.0 / length
     init_idx, _ = valid_slice[length - 1]
     acc = sum(val for _, val in valid_slice[:length]) / length
     out[init_idx] = acc
-
     for idx, val in valid_slice[length:]:
         acc = alpha * val + (1.0 - alpha) * acc
         out[idx] = acc
-
     return out
 
 
 def _get_effective_rsi_series(closes: list[float], length: int) -> list[float | None]:
     raw_series = compute_tradingview_rsi_series(closes, length)
-    if bool(SETTINGS.get("rsi_smooth_enabled", False)):
-        s_type = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper().strip()
-        s_len = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
-        return smooth_rsi_series(raw_series, smooth_type=s_type, smooth_len=s_len)
-    return raw_series
+    mode = str(SETTINGS.get("rsi_smooth_mode", "SMA" if SETTINGS.get("rsi_smooth_enabled", False) else "NONE")).upper().strip()
+    if mode == "NONE":
+        return raw_series
+    if mode not in {"SMA", "EMA", "RMA"}:
+        mode = "SMA"
+    s_len = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
+    return smooth_rsi_series(raw_series, smooth_type=mode, smooth_len=s_len)
 
 
 def _wma_series(values: list[float], period: int) -> list[float | None]:
@@ -1977,11 +2010,47 @@ def _wma_series(values: list[float], period: int) -> list[float | None]:
     return out
 
 
+def _sma_series(values: list[float], period: int) -> list[float | None]:
+    period = max(1, int(period))
+    out: list[float | None] = [None] * len(values)
+    for i in range(period - 1, len(values)):
+        out[i] = sum(values[i - period + 1:i + 1]) / period
+    return out
+
+
+def _ema_series(values: list[float], period: int) -> list[float | None]:
+    period = max(1, int(period))
+    out: list[float | None] = [None] * len(values)
+    if not values:
+        return out
+    acc = values[0]
+    out[0] = acc
+    alpha = 2.0 / (period + 1.0)
+    for i in range(1, len(values)):
+        acc = alpha * values[i] + (1.0 - alpha) * acc
+        out[i] = acc
+    return out
+
+
+def _rma_series(values: list[float], period: int) -> list[float | None]:
+    period = max(1, int(period))
+    out: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return out
+    acc = sum(values[:period]) / period
+    out[period - 1] = acc
+    alpha = 1.0 / period
+    for i in range(period, len(values)):
+        acc = alpha * values[i] + (1.0 - alpha) * acc
+        out[i] = acc
+    return out
+
+
 def compute_hma_series(closes: list[float], period: int = 65) -> list[float | None]:
-    """Hull Moving Average: WMA(2*WMA(close,n/2)-WMA(close,n),sqrt(n))."""
+    """TradingView HMA: WMA(2*WMA(src, floor(n/2))-WMA(src,n), round(sqrt(n)))."""
     period = max(2, int(period))
-    half = max(1, period // 2)
-    root = max(1, int(math.sqrt(period)))
+    half = max(1, math.floor(period / 2))
+    root = max(1, round(math.sqrt(period)))
     wma_half = _wma_series(closes, half)
     wma_full = _wma_series(closes, period)
     diff = [
@@ -1990,9 +2059,90 @@ def compute_hma_series(closes: list[float], period: int = 65) -> list[float | No
         for i in range(len(closes))
     ]
     raw = _wma_series(diff, root)
-    # Values before both source WMAs are valid must remain unavailable.
     first_valid = period + root - 2
     return [value if i >= first_valid else None for i, value in enumerate(raw)]
+
+
+def _tma_series(values: list[float], period: int) -> list[float | None]:
+    period = max(2, int(period))
+    len1 = max(1, math.ceil(period / 2))
+    len2 = max(1, math.floor(period / 2) + 1)
+    first = _sma_series(values, len1)
+    out: list[float | None] = [None] * len(values)
+    for i in range(len(values)):
+        if i >= len2 - 1 and all(v is not None for v in first[i - len2 + 1:i + 1]):
+            out[i] = sum(float(v) for v in first[i - len2 + 1:i + 1]) / len2
+    return out
+
+
+def _source_values(candles: list[list], source: str) -> list[float]:
+    source = str(source or "close").lower()
+    vals = []
+    for c in candles:
+        o, h, l, cl = (safe_float(c[i], 0.0) for i in (1, 2, 3, 4))
+        if source == "open": v = o
+        elif source == "high": v = h
+        elif source == "low": v = l
+        elif source == "hl2": v = (h + l) / 2.0
+        elif source == "hlc3": v = (h + l + cl) / 3.0
+        elif source == "ohlc4": v = (o + h + l + cl) / 4.0
+        else: v = cl
+        vals.append(v)
+    return vals
+
+
+def compute_trend_ma_series(candles: list[list], ma_type: str, period: int, source: str = "close") -> list[float | None]:
+    values = _source_values(candles, source)
+    period = max(2, min(500, int(period)))
+    mode = str(ma_type or "HMA").upper()
+    if mode == "SMA": return _sma_series(values, period)
+    if mode == "EMA": return _ema_series(values, period)
+    if mode == "HMA": return compute_hma_series(values, period)
+    if mode == "WMA": return _wma_series(values, period)
+    if mode == "TMA": return _tma_series(values, period)
+    if mode == "RMA": return _rma_series(values, period)
+    if mode == "DEMA":
+        e1 = _ema_series(values, period)
+        e2 = _ema_series([float(v) for v in e1 if v is not None], period)
+        # e1 is valid from index zero for Pine-style EMA, so indexes align.
+        return [2.0 * e1[i] - e2[i] if e1[i] is not None and e2[i] is not None else None for i in range(len(values))]
+    if mode == "TEMA":
+        e1 = _ema_series(values, period)
+        e2 = _ema_series([float(v) for v in e1 if v is not None], period)
+        e3 = _ema_series([float(v) for v in e2 if v is not None], period)
+        return [3.0 * (e1[i] - e2[i]) + e3[i] if e1[i] is not None and e2[i] is not None and e3[i] is not None else None for i in range(len(values))]
+    if mode == "VWMA":
+        vols = [safe_float(c[5], 0.0) for c in candles]
+        out: list[float | None] = [None] * len(values)
+        for i in range(period - 1, len(values)):
+            v_sum = sum(vols[i - period + 1:i + 1])
+            if v_sum > 0:
+                out[i] = sum(values[j] * vols[j] for j in range(i - period + 1, i + 1)) / v_sum
+        return out
+    return _ema_series(values, period)
+
+
+def compute_trend_state(ma_values: list[float | None], candles: list[list], slope_bars: int = 1,
+                        require_price_pos: bool = True, neutral_zone: bool = False) -> list[int]:
+    """Reproduce Trend MA Pro's persistent bullish/bearish state across the series."""
+    slope_bars = max(1, min(10, int(slope_bars)))
+    states: list[int] = [0] * len(ma_values)
+    state = 0
+    for i, ma in enumerate(ma_values):
+        if ma is not None and i >= slope_bars and ma_values[i - slope_bars] is not None:
+            close = safe_float(candles[i][4], 0.0)
+            rising = ma > float(ma_values[i - slope_bars])
+            falling = ma < float(ma_values[i - slope_bars])
+            bull = rising and (not require_price_pos or close >= ma)
+            bear = falling and (not require_price_pos or close <= ma)
+            if bull:
+                state = 1
+            elif bear:
+                state = -1
+            elif neutral_zone:
+                state = 0
+        states[i] = state
+    return states
 
 
 def _check_15m_rsi_live_filter(symbol: str, rsi_len: int, buy_level: float, use_ha: bool) -> tuple[bool, str]:
@@ -2060,6 +2210,15 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
         closes = compute_heikin_ashi_closes(eval_candles) if use_ha else [safe_float(c[4], 0.0) for c in eval_candles]
         rsi_series = _get_effective_rsi_series(closes, rsi_len)
+        ma_type = str(SETTINGS.get("ma_type", "HMA")).upper()
+        ma_period = max(2, min(500, int(safe_float(SETTINGS.get("ma_period"), SETTINGS.get("hma_period", 65)))))
+        ma_source = str(SETTINGS.get("ma_source", "close")).lower()
+        ma_slope_bars = max(1, min(10, int(safe_float(SETTINGS.get("ma_slope_bars"), 1))))
+        ma_values = compute_trend_ma_series(eval_candles, ma_type, ma_period, ma_source)
+        ma_states = compute_trend_state(ma_values, eval_candles, ma_slope_bars,
+                                        bool(SETTINGS.get("ma_require_price_pos", True)),
+                                        bool(SETTINGS.get("ma_neutral_zone", False)))
+        trend_state = ma_states[-1] if ma_states else 0
 
         rsi_curr = rsi_series[-1] if len(rsi_series) >= 1 else None
         rsi_prev = rsi_series[-2] if len(rsi_series) >= 2 else None
@@ -2126,21 +2285,16 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
                         buy_signal = True
 
                 if buy_signal and bool(SETTINGS.get("hma_enabled", False)):
-                    hma_period = 65
-                    hma_values = compute_hma_series(closes, hma_period)
-                    valid_hma = [value for value in hma_values if value is not None]
-                    if len(valid_hma) < 2:
+                    trend_name = f"{ma_type}({ma_period})"
+                    if trend_state != 1:
                         buy_signal = False
-                        block_reason = f"HMA {hma_period}: nedostatok dát"
-                        hma_filter_info = f" | HMA({hma_period}) bez dát"
-                    elif valid_hma[-1] <= valid_hma[-2]:
-                        buy_signal = False
-                        block_reason = f"HMA {hma_period} červená – BUY zablokovaný"
-                        hma_filter_info = f" | HMA({hma_period}) RED"
+                        trend_lbl = "RED" if trend_state == -1 else "NEUTRAL"
+                        block_reason = f"{trend_name} {trend_lbl} – BUY zablokovaný"
+                        hma_filter_info = f" | {trend_name} {trend_lbl}"
                     else:
-                        hma_filter_info = f" | HMA({hma_period}) GREEN"
+                        hma_filter_info = f" | {trend_name} GREEN"
 
-                if buy_signal and tf_norm in SUB_15M_TIMEFRAMES:
+                if buy_signal and bool(SETTINGS.get("rsi_15m_filter_enabled", False)) and tf_norm in SUB_15M_TIMEFRAMES:
                     ok_15m, msg_15m = _check_15m_rsi_live_filter(symbol, rsi_len, matched_buy_level, use_ha)
                     filter_15m_info = f" | {msg_15m}"
                     if not ok_15m:
@@ -2154,11 +2308,12 @@ def evaluate_strategy_sync(symbol: str, bar_tf: str = "15m", exit_only_for_activ
 
             conf_tag = "ZAVRETA" if only_conf else "LIVE"
             smooth_tag = ""
-            if bool(SETTINGS.get("rsi_smooth_enabled", False)):
-                st_lbl = str(SETTINGS.get("rsi_smooth_type", "EMA")).upper()
+            smooth_mode = str(SETTINGS.get("rsi_smooth_mode", "SMA" if SETTINGS.get("rsi_smooth_enabled", False) else "NONE")).upper()
+            if smooth_mode != "NONE":
                 sl_lbl = max(1, min(30, int(safe_float(SETTINGS.get("rsi_smooth_len"), 3))))
-                smooth_tag = f" [{st_lbl}({sl_lbl})]"
-            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}]{filter_15m_info}{hma_filter_info}"
+                smooth_tag = f" [{smooth_mode}({sl_lbl})]"
+            ma_state_lbl = "GREEN" if trend_state == 1 else "RED" if trend_state == -1 else "NEUTRAL"
+            signal_note = f"[{candle_mode_tag}] RSI({rsi_len}){smooth_tag}: {rsi_curr:.2f} (pred {rsi_prev:.2f}) | Buy>{zones_summary} / Sell<{sell_level:.0f} [{conf_tag}] | {ma_type}({ma_period}) {ma_state_lbl}{filter_15m_info}{hma_filter_info}"
 
         is_in_trade = coin_key in ACTIVE_TRADES
 
@@ -3149,24 +3304,37 @@ async def update_engine_settings(request: Request):
         SETTINGS["rsi_enabled"] = bool(p.get("rsi_enabled", SETTINGS["rsi_enabled"]))
         SETTINGS["rsi_len"] = max(2, min(100, int(p.get("rsi_len", SETTINGS["rsi_len"]))))
         SETTINGS["rsi_buy1_enabled"] = bool(p.get("rsi_buy1_enabled", SETTINGS.get("rsi_buy1_enabled", True)))
-        SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, float(p.get("rsi_buy1_level", SETTINGS.get("rsi_buy1_level", 30.0)))))
+        SETTINGS["rsi_buy1_level"] = max(5.0, min(100.0, float(p.get("rsi_buy1_level", SETTINGS.get("rsi_buy1_level", 32.0)))))
         SETTINGS["rsi_buy2_enabled"] = bool(p.get("rsi_buy2_enabled", SETTINGS.get("rsi_buy2_enabled", True)))
-        SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, float(p.get("rsi_buy2_level", SETTINGS.get("rsi_buy2_level", 40.0)))))
+        SETTINGS["rsi_buy2_level"] = max(5.0, min(100.0, float(p.get("rsi_buy2_level", SETTINGS.get("rsi_buy2_level", 38.0)))))
         SETTINGS["rsi_buy3_enabled"] = bool(p.get("rsi_buy3_enabled", SETTINGS.get("rsi_buy3_enabled", True)))
-        SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, float(p.get("rsi_buy3_level", SETTINGS.get("rsi_buy3_level", 50.0)))))
+        SETTINGS["rsi_buy3_level"] = max(5.0, min(100.0, float(p.get("rsi_buy3_level", SETTINGS.get("rsi_buy3_level", 44.0)))))
         SETTINGS["rsi_buy_level"] = SETTINGS["rsi_buy2_level"]
         SETTINGS["rsi_sell_level"] = max(10.0, min(100.0, float(p.get("rsi_sell_level", SETTINGS["rsi_sell_level"]))))
         SETTINGS["rsi_only_confirmed"] = bool(p.get("rsi_only_confirmed", SETTINGS["rsi_only_confirmed"]))
         SETTINGS["rsi_sell_exit_enabled"] = bool(p.get("rsi_sell_exit_enabled", SETTINGS["rsi_sell_exit_enabled"]))
         SETTINGS["require_fresh_buy_after_exit"] = bool(p.get("require_fresh_buy_after_exit", SETTINGS.get("require_fresh_buy_after_exit", True)))
         SETTINGS["rsi_sell_exit_migrated_v2"] = True
-        SETTINGS["rsi_smooth_enabled"] = bool(p.get("rsi_smooth_enabled", SETTINGS.get("rsi_smooth_enabled", False)))
-        req_smooth_type = str(p.get("rsi_smooth_type", SETTINGS.get("rsi_smooth_type", "EMA"))).upper().strip()
-        if req_smooth_type in {"EMA", "RMA", "SMA"}:
-            SETTINGS["rsi_smooth_type"] = req_smooth_type
+        req_smooth_mode = str(p.get("rsi_smooth_mode", p.get("rsi_smooth_type", SETTINGS.get("rsi_smooth_mode", "SMA")))).upper().strip()
+        if req_smooth_mode in {"NONE", "EMA", "RMA", "SMA"}:
+            SETTINGS["rsi_smooth_mode"] = req_smooth_mode
+            SETTINGS["rsi_smooth_type"] = req_smooth_mode if req_smooth_mode != "NONE" else "SMA"
+            SETTINGS["rsi_smooth_enabled"] = req_smooth_mode != "NONE"
         SETTINGS["rsi_smooth_len"] = max(1, min(30, int(p.get("rsi_smooth_len", SETTINGS.get("rsi_smooth_len", 3)))))
         SETTINGS["hma_enabled"] = bool(p.get("hma_enabled", SETTINGS.get("hma_enabled", False)))
-        SETTINGS["hma_period"] = 65
+        valid_ma_types = {"SMA", "EMA", "HMA", "WMA", "TMA", "RMA", "DEMA", "TEMA", "VWMA"}
+        req_ma_type = str(p.get("ma_type", SETTINGS.get("ma_type", "HMA"))).upper().strip()
+        if req_ma_type in valid_ma_types:
+            SETTINGS["ma_type"] = req_ma_type
+        SETTINGS["ma_period"] = max(2, min(500, int(p.get("ma_period", SETTINGS.get("ma_period", 65)))))
+        SETTINGS["hma_period"] = SETTINGS["ma_period"]
+        req_ma_source = str(p.get("ma_source", SETTINGS.get("ma_source", "close"))).lower().strip()
+        if req_ma_source in {"open", "high", "low", "close", "hl2", "hlc3", "ohlc4"}:
+            SETTINGS["ma_source"] = req_ma_source
+        SETTINGS["ma_slope_bars"] = max(1, min(10, int(p.get("ma_slope_bars", SETTINGS.get("ma_slope_bars", 1)))))
+        SETTINGS["ma_require_price_pos"] = bool(p.get("ma_require_price_pos", SETTINGS.get("ma_require_price_pos", True)))
+        SETTINGS["ma_neutral_zone"] = bool(p.get("ma_neutral_zone", SETTINGS.get("ma_neutral_zone", False)))
+        SETTINGS["rsi_15m_filter_enabled"] = bool(p.get("rsi_15m_filter_enabled", SETTINGS.get("rsi_15m_filter_enabled", False)))
         if "operator_notes" in p:
             SETTINGS["operator_notes"] = str(p.get("operator_notes") or "")[:4000]
 
@@ -3191,7 +3359,8 @@ async def update_engine_settings(request: Request):
         csl_lbl = f"{SETTINGS['candle_sl_lookback']}sv ({'ON' if SETTINGS['candle_sl_enabled'] else 'OFF'})"
         save_persistent_data()
         log_event(
-            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']}) Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} "
+            f"Strategia & nastavenia ulozene | Sviecky: {mode_lbl} | RSI({SETTINGS['rsi_len']})/{SETTINGS.get('rsi_smooth_mode', 'NONE')} Buy1>{b1_lbl} / Buy2>{b2_lbl} / Buy3>{b3_lbl} / Sell<{SETTINGS['rsi_sell_level']} | "
+            f"Trend MA: {SETTINGS.get('ma_type')}({SETTINGS.get('ma_period')}) {'ON' if SETTINGS.get('hma_enabled') else 'OFF'} "
             f"(Exit: {'ON' if SETTINGS['rsi_sell_exit_enabled'] else 'OFF'}) | SL: {SETTINGS['sl_pct']}% ({'ON' if SETTINGS['sl_enabled'] else 'OFF'}) | Knot SL: {csl_lbl} | "
             f"TTP Lock: {SETTINGS['ttp_lock_pct']}% / Trail: {SETTINGS['ttp_trail_pct']}% ({'ON' if SETTINGS['ttp_enabled'] else 'OFF'})",
             persist=True,
@@ -3431,9 +3600,9 @@ async def download_logs_24h():
     stats = calculate_stats()
     source_entries = SYSTEM_LOG_24H_ENTRIES if SYSTEM_LOG_24H_ENTRIES else SYSTEM_LOG_ENTRIES
     mode_lbl = "HEIKIN-ASHI" if str(SETTINGS.get("candle_type", "normal")).lower() == "heikin_ashi" else "NORMALNE"
-    b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 30.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
-    b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 40.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
-    b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 50.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
+    b1_lbl = f"{SETTINGS.get('rsi_buy1_level', 32.0)}" if SETTINGS.get("rsi_buy1_enabled", True) else "OFF"
+    b2_lbl = f"{SETTINGS.get('rsi_buy2_level', 38.0)}" if SETTINGS.get("rsi_buy2_enabled", True) else "OFF"
+    b3_lbl = f"{SETTINGS.get('rsi_buy3_level', 44.0)}" if SETTINGS.get("rsi_buy3_enabled", True) else "OFF"
 
     header_lines = [
         "======================================================================",
@@ -4284,25 +4453,38 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                             <b>Po predaji cakat na cisty novy BUY</b>
                         </label>
                         <label class="field">
-                            <input type="checkbox" id="s-rsi-smooth-enabled" {% if SETTINGS.rsi_smooth_enabled %}checked{% endif %}>
-                            <b>Vyhladit RSI</b>
-                        </label>
-                        <label class="field">
-                            Typ vyhladenia:
-                            <select id="s-rsi-smooth-type" class="select-ctl">
-                                <option value="EMA" {% if SETTINGS.rsi_smooth_type == 'EMA' %}selected{% endif %}>EMA</option>
-                                <option value="RMA" {% if SETTINGS.rsi_smooth_type == 'RMA' %}selected{% endif %}>RMA</option>
-                                <option value="SMA" {% if SETTINGS.rsi_smooth_type == 'SMA' %}selected{% endif %}>SMA</option>
+                            Vyhladenie RSI:
+                            <select id="s-rsi-smooth-mode" class="select-ctl">
+                                <option value="NONE" {% if SETTINGS.rsi_smooth_mode == 'NONE' %}selected{% endif %}>NONE – bez vyhladenia</option>
+                                <option value="SMA" {% if SETTINGS.rsi_smooth_mode == 'SMA' %}selected{% endif %}>SMA</option>
+                                <option value="EMA" {% if SETTINGS.rsi_smooth_mode == 'EMA' %}selected{% endif %}>EMA</option>
+                                <option value="RMA" {% if SETTINGS.rsi_smooth_mode == 'RMA' %}selected{% endif %}>RMA</option>
                             </select>
                         </label>
                         <label class="field">
-                            Dlzka vyhladenia:
+                            Dĺžka vyhladenia:
                             <input type="number" id="s-rsi-smooth-len" class="input-num" min="1" max="30" value="{{ SETTINGS.rsi_smooth_len }}">
                         </label>
-                        <label class="field">
-                            <input type="checkbox" id="s-hma-enabled" {% if SETTINGS.hma_enabled %}checked{% endif %}>
-                            <b>HMA 65 poistka (zelená povoľuje BUY, červená blokuje)</b>
+                        <label class="field"><input type="checkbox" id="s-hma-enabled" {% if SETTINGS.hma_enabled %}checked{% endif %}><b>Zapnúť Trend MA filter (bullish povoľuje BUY)</b></label>
+                        <label class="field">Typ čiary:
+                            <select id="s-ma-type" class="select-ctl">
+                                {% for ma in ['SMA','EMA','HMA','WMA','TMA','RMA','DEMA','TEMA','VWMA'] %}<option value="{{ ma }}" {% if SETTINGS.ma_type == ma %}selected{% endif %}>{{ ma }}</option>{% endfor %}
+                            </select>
                         </label>
+                        <label class="field">Dĺžka čiary:
+                            <input type="number" id="s-ma-period" class="input-num" min="2" max="500" value="{{ SETTINGS.ma_period }}">
+                        </label>
+                        <label class="field">Zdroj ceny:
+                            <select id="s-ma-source" class="select-ctl">
+                                {% for src in ['close','open','high','low','hl2','hlc3','ohlc4'] %}<option value="{{ src }}" {% if SETTINGS.ma_source == src %}selected{% endif %}>{{ src|upper }}</option>{% endfor %}
+                            </select>
+                        </label>
+                        <label class="field">Sklon – porovnať sviečok dozadu:
+                            <input type="number" id="s-ma-slope-bars" class="input-num" min="1" max="10" value="{{ SETTINGS.ma_slope_bars }}">
+                        </label>
+                        <label class="field"><input type="checkbox" id="s-ma-require-price" {% if SETTINGS.ma_require_price_pos %}checked{% endif %}><b>Vyžadovať cenu nad/pod MA</b></label>
+                        <label class="field"><input type="checkbox" id="s-ma-neutral" {% if SETTINGS.ma_neutral_zone %}checked{% endif %}><b>Neutrálna zóna pri nezhode</b></label>
+                        <label class="field"><input type="checkbox" id="s-rsi-15m-filter" {% if SETTINGS.rsi_15m_filter_enabled %}checked{% endif %}><b>Extra RSI 15m filter (iba pri TF pod 15m)</b></label>
                     </div>
                 </div>
 
@@ -4637,10 +4819,16 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
                 rsi_only_confirmed: document.getElementById("s-rsi-conf").checked,
                 rsi_sell_exit_enabled: document.getElementById("s-rsi-sell-exit").checked,
                 require_fresh_buy_after_exit: document.getElementById("s-fresh-buy-after-exit").checked,
-                rsi_smooth_enabled: document.getElementById("s-rsi-smooth-enabled").checked,
-                rsi_smooth_type: document.getElementById("s-rsi-smooth-type").value,
+                rsi_smooth_mode: document.getElementById("s-rsi-smooth-mode").value,
                 rsi_smooth_len: parseInt(document.getElementById("s-rsi-smooth-len").value, 10),
                 hma_enabled: document.getElementById("s-hma-enabled").checked,
+                ma_type: document.getElementById("s-ma-type").value,
+                ma_period: parseInt(document.getElementById("s-ma-period").value, 10),
+                ma_source: document.getElementById("s-ma-source").value,
+                ma_slope_bars: parseInt(document.getElementById("s-ma-slope-bars").value, 10),
+                ma_require_price_pos: document.getElementById("s-ma-require-price").checked,
+                ma_neutral_zone: document.getElementById("s-ma-neutral").checked,
+                rsi_15m_filter_enabled: document.getElementById("s-rsi-15m-filter").checked,
                 operator_notes: document.getElementById("s-operator-notes").value,
                 sl_enabled: document.getElementById("s-sl-enabled").checked,
                 sl_pct: parseFloat(document.getElementById("s-sl-pct").value),
@@ -4662,7 +4850,7 @@ HTML_TEMPLATE_CONTENT = r"""<!DOCTYPE html>
             if (js.status === "success") {
                 activeCandleTypeUi = (js.settings && js.settings.candle_type) || selectedCandle;
                 syncControlHighlights();
-                showToast("Vsetky nastavenia ulozene (" + (activeCandleTypeUi === "heikin_ashi" ? "Heikin-Ashi" : "Normálne") + ").");
+                showToast("Nastavenia RSI a Trend MA uložené.");
                 refreshStatus();
             } else {
                 showToast(js.message || "Chyba pri ukladani");
