@@ -151,9 +151,18 @@ class Apex612Strategy:
             return self._result(symbol, "NO_DATA", "CHYBA DAT", reason="Nedostatok sviečok pre RSI")
         current_price = _f(candles[-1][4])
         if s.rsi_only_confirmed:
-            eval_candles = [c for c in candles[:-1] if len(c) <= 8 or str(c[8]) == "1"]
-            if len(eval_candles) < int(s.rsi_len) + 3:
-                eval_candles = candles[:-1]
+            eval_candles = [
+                c for c in candles[:-1]
+                if len(c) > 8 and str(c[8]) == "1"
+            ]
+            if len(eval_candles) < min_needed:
+                return self._result(
+                    symbol,
+                    "NO_DATA",
+                    "Nedostatok potvrdených sviečok pre RSI",
+                    reason="Nedostatok potvrdených sviečok",
+                    price=current_price,
+                )
         else:
             eval_candles = candles
         closes = compute_heikin_ashi_closes(eval_candles) if s.candle_type == "heikin_ashi" else [_f(c[4]) for c in eval_candles]
@@ -201,7 +210,10 @@ class Apex612Strategy:
         if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
             c15 = self._candles(symbol, "15m")
             if s.rsi_only_confirmed:
-                c15_eval = [c for c in c15[:-1] if len(c) <= 8 or str(c[8]) == "1"]
+                c15_eval = [
+                    c for c in c15[:-1]
+                    if len(c) > 8 and str(c[8]) == "1"
+                ]
             else:
                 c15_eval = c15
 
