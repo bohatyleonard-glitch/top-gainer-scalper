@@ -1,16 +1,22 @@
+\
 #!/usr/bin/env python3
-"""Botko Engine local web dashboard. DEMO-only, read-only."""
+"""Botko Engine DEMO application: monitor, accounting and guarded manual order module."""
 from __future__ import annotations
 
 import os
+import asyncio
+import time
+from contextlib import asynccontextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import secrets
 
 from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
 
@@ -34,8 +40,38 @@ load_env_file(ROOT / ".env")
 
 from botko_engine.config import ConfigurationError, Settings
 from botko_engine.exchanges.okx_client import OKXClient
+from botko_engine.storage.sqlite_store import SQLiteStore
+from botko_engine.accounting.service import AccountingService
+from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 
-app = FastAPI(title="Botko Engine", docs_url=None, redoc_url=None)
+_runtime_status: dict[str, Any] = {
+    "engine_running": False, "last_cycle_ms": None, "last_error": None,
+    "account_connected": False, "api_reachable": False, "pairs_count": None, "pairs": [],
+    "usdc": None, "available_usdc": None, "latency_ms": None,
+    "last_accounting_sync_ms": None, "accounting_error": None,
+    "fills_inserted": 0, "movements_inserted": 0,
+}
+_order_service: OrderService | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _order_service
+    if _client is not None and _store is not None and _accounting_service is not None:
+        max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
+        _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order)
+    task = asyncio.create_task(engine_monitor_loop())
+    accounting_task = asyncio.create_task(accounting_reconciliation_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        accounting_task.cancel()
+        await asyncio.gather(task, accounting_task, return_exceptions=True)
+        _runtime_status["engine_running"] = False
+
+
+app = FastAPI(title="Botko Engine", docs_url=None, redoc_url=None, lifespan=lifespan)
 _security = HTTPBasic()
 
 
@@ -61,64 +97,147 @@ def require_dashboard_auth(credentials: HTTPBasicCredentials = Depends(_security
 
 _client: OKXClient | None = None
 _client_error: str | None = None
+_store: SQLiteStore | None = None
+_accounting_service: AccountingService | None = None
+_store_error: str | None = None
 
 try:
     _settings = Settings.from_env()
     if _settings.mode != "DEMO":
         raise ConfigurationError("Povolený je iba DEMO režim.")
     _client = OKXClient(_settings)
+    # Initialize the persistent accounting database at startup. On Render, set
+    # BOTKO_DB_PATH=/var/data/botko_engine.sqlite3 and mount a persistent disk.
+    try:
+        _store = SQLiteStore(_settings.database_path)
+        _accounting_service = AccountingService(_client, _store)
+    except Exception as store_exc:
+        _store_error = type(store_exc).__name__
 except Exception as exc:
     _client_error = str(exc)
 
 
+class OrderReconcileRequest(BaseModel):
+    instrument: str = Field(min_length=5, max_length=32)
+    client_order_id: str = Field(min_length=1, max_length=32)
+    confirmation: str = Field(min_length=8, max_length=80)
+
+
+class OrderRequest(BaseModel):
+    instrument: str = Field(min_length=5, max_length=32)
+    side: str = Field(pattern="^(BUY|SELL|buy|sell)$")
+    size: str = Field(min_length=1, max_length=40)
+    price: str = Field(min_length=1, max_length=40)
+    confirmation: str = Field(min_length=8, max_length=80)
+
+
+async def engine_monitor_loop() -> None:
+    """Operational heartbeat: refresh OKX connectivity, account, USDC and allowlist."""
+    _runtime_status["engine_running"] = True
+    while True:
+        try:
+            if _client is None:
+                raise RuntimeError(_client_error or "OKX klient nie je nakonfigurovaný.")
+            if not all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)):
+                _runtime_status["api_reachable"] = False
+                _runtime_status["account_connected"] = False
+                _runtime_status["last_error"] = "OKX DEMO API údaje nie sú nakonfigurované."
+                _runtime_status["last_cycle_ms"] = int(time.time() * 1000)
+                await asyncio.sleep(30)
+                continue
+            health = await asyncio.to_thread(_client.health_check)
+            _runtime_status["api_reachable"] = bool(health.get("ok"))
+            _runtime_status["latency_ms"] = health.get("latency_ms")
+            _runtime_status["account_connected"] = False
+            _runtime_status["pairs_count"] = None
+            _runtime_status["pairs"] = []
+            _runtime_status["usdc"] = None
+            _runtime_status["available_usdc"] = None
+            if health.get("ok") and _store is not None:
+                _client.settings.require_credentials()
+                pairs, balance = await asyncio.gather(
+                    asyncio.to_thread(_client.get_account_allowed_usdc_spot_pairs),
+                    asyncio.to_thread(_client.get_balance, "USDC"),
+                )
+                rows = balance.get("data") or []
+                details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
+                usdc = next((r for r in details if str(r.get("ccy", "")).upper() == "USDC"), None)
+                _runtime_status["pairs_count"] = len(pairs)
+                _runtime_status["pairs"] = sorted(pairs)[:100]
+                _runtime_status["usdc"] = (usdc or {}).get("cashBal")
+                _runtime_status["available_usdc"] = (usdc or {}).get("availBal")
+                _runtime_status["account_connected"] = True
+            _runtime_status["last_error"] = None if _runtime_status["account_connected"] else (
+                "OKX API dostupné, ale účet/údaje nie sú pripravené." if health.get("ok") else health.get("message")
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["last_error"] = f"{type(exc).__name__}: {exc}"
+            _runtime_status["account_connected"] = False
+        _runtime_status["last_cycle_ms"] = int(time.time() * 1000)
+        await asyncio.sleep(30)
+
+
+async def accounting_reconciliation_loop() -> None:
+    """Initial 90-day backfill, then rolling 7-day overlap every 15 minutes."""
+    first_run = True
+    while True:
+        try:
+            if (_accounting_service is not None and _client is not None
+                    and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase))):
+                days = 90 if first_run else 7
+                fills = await asyncio.to_thread(_accounting_service.sync_recent_fills, days)
+                if not fills.get("complete", False):
+                    raise RuntimeError("Niektoré OKX objednávky sa nepodarilo zosúladiť; opakujem úplnú synchronizáciu.")
+                movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
+                _runtime_status["fills_inserted"] = int(fills.get("fills_inserted", 0))
+                _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
+                _runtime_status["accounting_error"] = None
+                _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
+                first_run = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["accounting_error"] = f"{type(exc).__name__}: {exc}"
+            _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
+        await asyncio.sleep(900)
+
+
 def snapshot() -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "engine": "BOTKO ENGINE",
-        "mode": "DEMO",
-        "region": "EEA",
-        "trading_enabled": False,
-        "strategy": "NEPRIPOJENÁ",
-        "account_connected": False,
-        "api_reachable": False,
-        "latency_ms": None,
-        "usdc": None,
-        "available_usdc": None,
-        "pairs_count": None,
-        "pairs": [],
-        "message": "OKX DEMO API údaje zatiaľ nie sú nakonfigurované.",
-    }
+    """Return the latest background engine snapshot without triggering API calls."""
+    has_credentials = bool(_client and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)))
     if _client is None:
-        result["message"] = _client_error or result["message"]
-        return result
-
-    health = _client.health_check()
-    result["api_reachable"] = bool(health.get("ok"))
-    result["latency_ms"] = health.get("latency_ms")
-    result["message"] = (
-        "OKX EEA API je dostupné." if health.get("ok")
-        else "OKX EEA API momentálne nie je dostupné. Skontroluj pripojenie."
-    )
-    if not health.get("ok"):
-        return result
-
-    try:
-        _client.settings.require_credentials()
-        pairs = _client.get_account_allowed_usdc_spot_pairs()
-        result["pairs"] = sorted(pairs)[:100]
-        result["pairs_count"] = len(pairs)
-        balance_payload = _client.get_balance("USDC")
-        rows = balance_payload.get("data") or []
-        details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
-        usdc = next((r for r in details if str(r.get("ccy", "")).upper() == "USDC"), None)
-        if usdc is not None:
-            result["usdc"] = usdc.get("cashBal")
-            result["available_usdc"] = usdc.get("availBal")
-        result["account_connected"] = True
-        result["message"] = "OKX DEMO účet úspešne načítaný – iba režim čítania."
-    except Exception as exc:
-        # Do not expose credentials, headers, request signatures or raw response payloads.
-        result["message"] = f"Účet sa nepodarilo načítať ({type(exc).__name__}). Skontroluj DEMO API údaje a oprávnenia Read."
-    return result
+        message = _client_error or "OKX klient nie je nakonfigurovaný."
+    elif not has_credentials:
+        message = "OKX DEMO API údaje zatiaľ nie sú nakonfigurované."
+    elif _runtime_status.get("account_connected"):
+        message = "OKX DEMO účet pripojený; motor pravidelne obnovuje stav."
+    elif _runtime_status.get("api_reachable"):
+        message = "OKX API je dostupné, ale DEMO účet sa nepodarilo načítať."
+    else:
+        message = _runtime_status.get("last_error") or "Čakám na prvú kontrolu OKX."
+    return {
+        "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
+        "trading_enabled": False, "strategy": "NEPRIPOJENÁ",
+        "engine_running": bool(_runtime_status.get("engine_running")),
+        "account_connected": bool(_runtime_status.get("account_connected")),
+        "api_reachable": bool(_runtime_status.get("api_reachable")),
+        "latency_ms": _runtime_status.get("latency_ms"),
+        "usdc": _runtime_status.get("usdc"),
+        "available_usdc": _runtime_status.get("available_usdc"),
+        "pairs_count": _runtime_status.get("pairs_count"),
+        "pairs": list(_runtime_status.get("pairs") or []),
+        "message": message,
+        "accounting_storage_ready": _store is not None,
+        "last_cycle_ms": _runtime_status.get("last_cycle_ms"),
+        "last_error": _runtime_status.get("last_error"),
+        "order_execution_enabled": os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() == "1",
+        "last_accounting_sync_ms": _runtime_status.get("last_accounting_sync_ms"),
+        "accounting_error": _runtime_status.get("accounting_error"),
+        "fills_inserted": _runtime_status.get("fills_inserted", 0),
+        "movements_inserted": _runtime_status.get("movements_inserted", 0),
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -132,6 +251,109 @@ def api_status(_: str = Depends(require_dashboard_auth)):
         snapshot(),
         headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
     )
+
+
+@app.post("/api/orders")
+def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_auth)):
+    if os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() != "1":
+        raise HTTPException(status_code=423, detail="Zadávanie objednávok je vypnuté. Najprv dokončíme DEMO overenie a vedome ho povolíme.")
+    if payload.confirmation != "BOTKO_DEMO_ORDER_CONFIRM":
+        raise HTTPException(status_code=400, detail="Chýba presný potvrdzovací reťazec DEMO objednávky.")
+    if _order_service is None:
+        raise HTTPException(status_code=503, detail="Order service nie je inicializovaný.")
+    try:
+        result = _order_service.submit_limit_ioc(
+            instrument=payload.instrument, side=payload.side, size=payload.size, price=payload.price,
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except (ValueError, ConfigurationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OrderOutcomeUnknown as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        # Do not expose request headers, signatures, or secrets.
+        raise HTTPException(status_code=502, detail=f"OKX DEMO objednávku sa nepodarilo bezpečne potvrdiť ({type(exc).__name__}).") from exc
+
+
+@app.post("/api/orders/reconcile")
+def reconcile_demo_order(payload: OrderReconcileRequest, _: str = Depends(require_dashboard_auth)):
+    if _order_service is None:
+        raise HTTPException(status_code=503, detail="Order service nie je inicializovaný.")
+    if payload.confirmation != "BOTKO_DEMO_ORDER_CONFIRM":
+        raise HTTPException(status_code=400, detail="Chýba presný potvrdzovací reťazec DEMO objednávky.")
+    try:
+        result = _order_service.reconcile_by_client_id(
+            instrument=payload.instrument, client_order_id=payload.client_order_id,
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX DEMO synchronizácia sa nepodarila ({type(exc).__name__}).") from exc
+
+
+@app.get("/api/export-tax-csv")
+def export_tax_csv(month: str | None = None, _: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        content = _accounting_service.export_tax_csv(month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filename = f"botko_okx_{month}.csv" if month else "botko_okx_all_fills.csv"
+    return PlainTextResponse(content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/tax-archives")
+def list_tax_archives(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    return {"status": "success", "archives": _accounting_service.list_tax_archives()}
+
+
+@app.get("/api/tax-archives/{month}")
+def download_tax_archive(month: str, _: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        content = _accounting_service.export_tax_csv(month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filename = f"botko_okx_{month}.csv"
+    return PlainTextResponse(content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/export-movements-csv")
+def export_movements_csv(month: str | None = None, _: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        content = _accounting_service.export_movements_csv(month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filename = f"botko_movements_{month}.csv" if month else "botko_movements_all.csv"
+    return PlainTextResponse(content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/movement-archives")
+def list_movement_archives(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    return {"status": "success", "archives": _accounting_service.list_movement_archives()}
+
+
+@app.get("/api/movement-archives/{month}")
+def download_movement_archive(month: str, _: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        content = _accounting_service.export_movements_csv(month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filename = f"botko_movements_{month}.csv"
+    return PlainTextResponse(content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
 
 
 @app.get("/health")
@@ -165,7 +387,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 </style></head>
 <body><main class="wrap">
 <header class="top"><div class="brand"><div class="logo">B</div><div><h1>BOTKO ENGINE</h1><div class="sub">MODULAR SPOT TRADING SYSTEM</div></div></div><div class="pill">● DEMO ONLY</div></header>
-<section class="hero"><div><div class="eyebrow">ENGINE CONTROL CENTER</div><h2>Botko Engine <span style="color:var(--cyan)">v0.9</span></h2><p>Samostatný engine · OKX EEA · SPOT / USDC</p></div><div class="hero-status"><div id="connection"><span class="status-dot"></span>ČAKÁM NA KONTROLU</div><div class="hint" id="latency">OKX API</div></div></section>
+<section class="hero"><div><div class="eyebrow">ENGINE CONTROL CENTER</div><h2>Botko Engine <span style="color:var(--cyan)">v1.0</span></h2><p>Samostatný engine · OKX EEA · SPOT / USDC</p></div><div class="hero-status"><div id="connection"><span class="status-dot"></span>ČAKÁM NA KONTROLU</div><div class="hint" id="latency">OKX API</div></div></section>
 <section class="grid">
 <div class="card"><div class="k">REŽIM ÚČTU</div><div class="v" style="color:var(--green)">DEMO</div><div class="hint">LIVE je zablokovaný</div></div>
 <div class="card"><div class="k">USDC ZOSTATOK</div><div class="v" id="balance">—</div><div class="hint" id="available">Dostupné: —</div></div>
@@ -175,12 +397,12 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <section class="section"><div class="section-head"><h3>OBCHODNÝ UNIVERZUM</h3><span class="tag">IBA SPOT · USDC</span></div><div class="pairs" id="pairs"><span class="hint">Páry sa načítajú po pripojení účtu.</span></div></section>
 <section class="grid">
 <div class="card"><div class="k">STRATÉGIA</div><div class="v">OFF</div><div class="hint">Zatiaľ nepripojená – samostatný modul</div></div>
-<div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">0</div><div class="hint">Order placement zatiaľ nie je implementovaný</div></div>
-<div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, rebate, audit</div></div>
-<div class="card"><div class="k">OBCHODOVANIE</div><div class="v" style="color:var(--amber)">ZABLOKOVANÉ</div><div class="hint">Žiadne BUY / SELL príkazy</div></div>
+<div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Manuálny modul pripravený, zatiaľ uzamknutý</div></div>
+<div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
+<div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" style="color:var(--amber)">OFF</div><div class="hint">Bez stratégie sa automatické BUY / SELL nespúšťa</div></div>
 </section>
-<section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> dashboard neposiela obchodné príkazy. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
-<div class="bottom"><span>BOTKO ENGINE · DEMO READ-ONLY BUILD v0.9</span><span id="updated">Zatiaľ nenačítané</span></div>
+<section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
+<div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.0</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
 async function refreshStatus(){
@@ -203,3 +425,9 @@ async function refreshStatus(){
 }
 refreshStatus();
 </script></body></html>"""
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
