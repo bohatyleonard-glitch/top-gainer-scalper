@@ -25,8 +25,8 @@ class Apex612Settings:
     rsi_only_confirmed: bool = True
     rsi_sell_exit_enabled: bool = True
     candle_type: str = "normal"
-    rsi_smooth_enabled: bool = False
-    rsi_smooth_type: str = "EMA"
+    rsi_smooth_enabled: bool = True
+    rsi_smooth_type: str = "SMA"
     rsi_smooth_len: int = 3
     require_fresh_buy_after_exit: bool = True
     reentry_cooldown_sec: float = 900.0
@@ -200,15 +200,31 @@ class Apex612Strategy:
                 buy = True
         if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
             c15 = self._candles(symbol, "15m")
-            if len(c15) < min_needed:
-                buy, block = False, "Chýbajú 15M dáta pre filter"
+            if s.rsi_only_confirmed:
+                c15_eval = [c for c in c15[:-1] if len(c) <= 8 or str(c[8]) == "1"]
             else:
-                closes15 = compute_heikin_ashi_closes(c15) if s.candle_type == "heikin_ashi" else [_f(c[4]) for c in c15]
+                c15_eval = c15
+
+            if len(c15_eval) < min_needed:
+                buy, block = False, "Chýbajú potvrdené 15M dáta pre filter"
+            else:
+                closes15 = (
+                    compute_heikin_ashi_closes(c15_eval)
+                    if s.candle_type == "heikin_ashi"
+                    else [_f(c[4]) for c in c15_eval]
+                )
                 r15 = self._rsi(closes15)
                 live15 = r15[-1] if r15 else None
                 if live15 is None or live15 < matched[1]:
                     buy, block = False, f"15M RSI {live15 if live15 is not None else 'N/A'} < {matched[1]:.0f}"
-        sell = bool(s.rsi_enabled and s.rsi_sell_exit_enabled and sell_cross and self.last_sell_candle.get(coin) != candle_ts)
+
+        sell = bool(
+            s.rsi_enabled
+            and s.rsi_sell_exit_enabled
+            and coin in self.active_positions
+            and sell_cross
+            and self.last_sell_candle.get(coin) != candle_ts
+        )
         if coin in self.active_positions:
             signal = "SELL" if sell else "HOLD"
         elif buy and not exit_only_for_active:
