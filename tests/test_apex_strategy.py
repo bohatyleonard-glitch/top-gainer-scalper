@@ -36,9 +36,11 @@ class Apex612MathTests(unittest.TestCase):
         self.assertTrue(settings.rsi_buy1_enabled)
         self.assertTrue(settings.rsi_buy2_enabled)
         self.assertTrue(settings.rsi_buy3_enabled)
-        self.assertEqual((settings.rsi_buy1_level, settings.rsi_buy2_level, settings.rsi_buy3_level), (30.0, 40.0, 50.0))
-        self.assertEqual(settings.rsi_sell_level, 60.0)
-        self.assertTrue(callable(Apex612Strategy.evaluate))
+        self.assertEqual((settings.rsi_buy1_level, settings.rsi_buy2_level, settings.rsi_buy3_level), (35.0, 40.0, 52.0))
+        self.assertEqual(settings.rsi_sell_level, 70.0)
+        self.assertTrue(settings.rsi_smooth_enabled)
+        self.assertEqual(settings.rsi_smooth_type, "SMA")
+        self.assertEqual(settings.rsi_smooth_len, 3)
 
 
 if __name__ == "__main__":
