@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: botko-engine-demo
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    disk:
+      name: botko-engine-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: BOTKO_MODE
+        value: DEMO
+      - key: BOTKO_ORDER_EXECUTION_ENABLED
+        value: "0"
+      - key: BOTKO_MAX_ORDER_USDC
+        value: "100"
+      - key: BOTKO_DB_PATH
+        value: /var/data/botko_engine.sqlite3
+      - key: BOTKO_TAX_ARCHIVE_DIR
+        value: /var/data/botko_tax_archives
+      - key: BOTKO_DASHBOARD_USER
+        sync: false
+      - key: BOTKO_DASHBOARD_PASSWORD
+        sync: false
+      - key: OKX_API_KEY
+        sync: false
+      - key: OKX_SECRET
+        sync: false
+      - key: OKX_PASSPHRASE
+        sync: false

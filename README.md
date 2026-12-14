@@ -1,1 +1,46 @@
-# top-gainer-scalper
+# BOTKO ENGINE v1.1 – APEX 6.12 RSI signal integration (DEMO only)
+
+This build is a development integration package based on Botko Engine v1.0 and the supplied APEX 6.12 (3 RSI zones) source. It is **not approved for live trading or unattended automated trading**.
+
+## Included
+- Botko v1.0 OKX EEA DEMO client, account-specific EEA SPOT/USDC allowlist, SQLite store, fill-based accounting and guarded order service.
+- HTTP Basic authentication for dashboard and data endpoints.
+- New `botko_engine/strategy/apex_612.py` module containing APEX 6.12 RSI calculation and signal logic: TradingView-style Wilder RSI, optional SMA/EMA/RMA smoothing, normal/Heikin-Ashi closes, BUY1/BUY2/BUY3 crossovers, RSI SELL crossunder, confirmed-candle selection, fresh-buy-after-exit state, cooldown and 15m filter for sub-15m timeframes.
+- Protected read-only `POST /api/strategy/evaluate` endpoint. It returns a signal preview and explicitly returns `order_submitted=false`.
+- Strategy module has no access to the order service and cannot submit orders. `BOTKO_ORDER_EXECUTION_ENABLED` remains `0` by default.
+
+## Important differences / not yet ported
+- This is the **RSI signal layer only**. APEX's position lifecycle and exit monitor (stop-loss, candle-wick stop, TTP/lock/trailing, position sizing, parallel trade limits, partial-fill recovery and sell execution) have not yet been connected to Botko's order/accounting lifecycle.
+- The supplied APEX 6.12 file does not contain a working HMA calculation in the strategy evaluator. HMA is therefore not silently invented or enabled here.
+- APEX UI settings persistence, scanner loop, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
+- The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
+- Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
+
+## Strategy defaults copied from the supplied APEX 6.12 source
+- RSI length 14; BUY1 30, BUY2 40, BUY3 50; SELL 60.
+- Normal candles; confirmed candles; smoothing disabled (EMA/3 retained as the dormant smoothing choice).
+- Fresh BUY required after exit; cooldown 900 seconds.
+- The source evaluator applies a 15m RSI filter to BUY signals on 3m/5m/8m/10m timeframes.
+
+These are the defaults found in the uploaded source code, not a claim that they match any previously saved dashboard configuration. The supplied source's persisted runtime settings were not included as a separate state export.
+
+## Local checks
+Run from this directory:
+
+```bash
+python -m compileall -q .
+python -m unittest discover -s tests -v
+```
+
+The current package passed 51 automated unit tests in the build environment. This is not a real OKX account test. No DEMO order was placed, no Render deployment was performed, and no credentials were accessed.
+
+## Required next phase before any automated DEMO trading
+1. Add parity tests comparing APEX and Botko signals on the same recorded OKX candle fixtures.
+2. Port position lifecycle and protective exits into the Botko engine without allowing strategy code to place orders directly.
+3. Add a dedicated execution adapter for the intended order types and reconcile every order by `ordId`, `clOrdId` and individual `tradeId` fills.
+4. Test partial fills, timeout/unknown POST outcomes, restart recovery, duplicate prevention, fee-in-base and fee-in-quote cases.
+5. Validate monthly CSV against actual OKX DEMO history and the intended Blockpit import format.
+6. Run a supervised OKX DEMO end-to-end test before considering any further activation.
+
+## Environment
+Copy `.env.example` to `.env` and set the DEMO credentials and dashboard credentials. For Render, mount persistent disk and set `BOTKO_DB_PATH=/var/data/botko_engine.sqlite3`. Keep `BOTKO_MODE=DEMO` and `BOTKO_ORDER_EXECUTION_ENABLED=0`.

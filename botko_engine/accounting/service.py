@@ -1,0 +1,414 @@
+"""Reconcile an OKX order with its execution fills; never invent missing accounting data."""
+from decimal import Decimal, InvalidOperation
+import time
+import csv
+import io
+import os
+import re
+from pathlib import Path
+from datetime import datetime, timezone
+
+from botko_engine.core.models import ExecutionFill
+from botko_engine.exchanges.okx_client import OKXError
+
+
+def _decimal(value, field: str, *, allow_zero: bool = True) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise OKXError(f"OKX accounting field {field} is missing or not numeric")
+    if not result.is_finite() or (result < 0 if allow_zero else result <= 0):
+        raise OKXError(f"OKX accounting field {field} has an invalid value")
+    return result
+
+
+def normalize_okx_fill(row: dict, *, instrument: str, order_id: str, side: str) -> ExecutionFill:
+    """Convert one raw OKX fill. OKX fee is signed: charges are normally negative."""
+    base, quote = instrument.split("-", 1)
+    if quote != "USDC":
+        raise OKXError("Accounting accepts only USDC-quoted SPOT instruments")
+    if str(row.get("instId") or instrument).upper() != instrument:
+        raise OKXError("Fill instrument does not match the requested order")
+    if str(row.get("ordId") or "") != str(order_id):
+        raise OKXError("Fill ordId does not match the requested order")
+    trade_id = str(row.get("tradeId") or "")
+    if not trade_id:
+        raise OKXError("Fill is missing tradeId")
+    row_side = str(row.get("side") or side).lower()
+    if row_side != side:
+        raise OKXError("Fill side does not match the order side")
+    qty = _decimal(row.get("fillSz"), "fillSz", allow_zero=False)
+    price = _decimal(row.get("fillPx"), "fillPx", allow_zero=False)
+    try:
+        fee = Decimal(str(row.get("fee", "0")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise OKXError("OKX accounting field fee is not numeric")
+    if not fee.is_finite():
+        raise OKXError("OKX accounting field fee is not finite")
+    fee_ccy = str(row.get("feeCcy") or "")
+    if not fee_ccy:
+        raise OKXError("Fill is missing feeCcy")
+    try:
+        # fillTime is the actual execution time; ts is record-generation time.
+        ts = int(row.get("fillTime"))
+    except (TypeError, ValueError):
+        raise OKXError("Fill is missing a valid UTC timestamp")
+    if ts <= 0:
+        raise OKXError("Fill timestamp must be positive")
+
+    # OKX fee is signed. For BUY, a negative base-currency fee reduces the
+    # amount received. For SELL, it increases the amount of base asset consumed.
+    try:
+        rebate = Decimal(str(row.get("rebate", "0") or "0"))
+    except (InvalidOperation, TypeError, ValueError):
+        raise OKXError("OKX accounting field rebate is not numeric")
+    if not rebate.is_finite() or rebate < 0:
+        raise OKXError("OKX rebate must be a finite non-negative amount")
+    rebate_ccy = str(row.get("rebateCcy") or "").upper()
+    base_fee = fee if fee_ccy.upper() == base else Decimal("0")
+    base_rebate = rebate if rebate_ccy == base else Decimal("0")
+    if side == "buy":
+        net_base = qty + base_fee + base_rebate
+    else:
+        net_base = qty - base_fee - base_rebate
+    if net_base < 0:
+        raise OKXError("Fee exceeds executed base quantity; accounting requires review")
+
+    return ExecutionFill(
+        exchange="OKX", account_mode="DEMO", instrument=instrument, order_id=str(order_id),
+        client_order_id=str(row.get("clOrdId") or ""), trade_id=trade_id, side=side,
+        quantity=qty, price=price, fee=fee, fee_currency=fee_ccy.upper(), timestamp_ms=ts,
+        base_currency=base, quote_currency=quote, net_base_qty=net_base,
+        rebate=rebate, rebate_currency=rebate_ccy,
+    )
+
+
+class AccountingService:
+    def __init__(self, okx_client, store):
+        self.okx = okx_client
+        self.store = store
+
+    def sync_order(self, instrument: str, order_id: str) -> dict:
+        """Fetch order details + all fills, validate aggregates, persist idempotently."""
+        instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+        if not order_id:
+            raise ValueError("order_id is required")
+        order_payload = self.okx.get_order(instrument, str(order_id))
+        order_rows = order_payload.get("data")
+        if not isinstance(order_rows, list) or len(order_rows) != 1:
+            raise OKXError("OKX returned no unique order detail; accounting is incomplete")
+        raw_order = order_rows[0]
+        if str(raw_order.get("ordId") or "") != str(order_id):
+            raise OKXError("OKX order detail ordId mismatch")
+        if str(raw_order.get("instId") or "").upper() != instrument:
+            raise OKXError("OKX order detail instrument mismatch")
+        side = str(raw_order.get("side") or "").lower()
+        if side not in {"buy", "sell"}:
+            raise OKXError("OKX order detail has invalid side")
+        client_id = str(raw_order.get("clOrdId") or "")
+        fills = self.okx.get_fills_for_order(instrument, str(order_id))
+        normalized = [normalize_okx_fill(row, instrument=instrument, order_id=str(order_id), side=side) for row in fills]
+        for fill in normalized:
+            if client_id and fill.client_order_id and fill.client_order_id != client_id:
+                raise OKXError("Fill clOrdId does not match the order clOrdId")
+        if not normalized:
+            # A live/partially filled order can legitimately have no fills yet.
+            # Keep order status, but clearly mark that execution accounting is pending.
+            acc_fill = _decimal(raw_order.get("accFillSz", "0"), "accFillSz")
+            if acc_fill != 0:
+                raise OKXError("Order reports executed quantity but OKX returned no fills")
+
+        fill_total = sum((item.quantity for item in normalized), Decimal("0"))
+        order_fill_total = _decimal(raw_order.get("accFillSz", "0"), "accFillSz")
+        if fill_total != order_fill_total:
+            raise OKXError(f"Fill sum ({fill_total}) does not match OKX accFillSz ({order_fill_total})")
+
+        # Weighted average price check against the exchange order summary.
+        if fill_total > 0:
+            weighted_avg = sum((item.quantity * item.price for item in normalized), Decimal("0")) / fill_total
+            order_avg = _decimal(raw_order.get("avgPx", "0"), "avgPx", allow_zero=True)
+            if order_avg == 0 or abs(weighted_avg - order_avg) > max(Decimal("0.00000001"), order_avg * Decimal("0.000001")):
+                raise OKXError("Fill weighted average price does not reconcile with OKX order avgPx")
+
+        now_ms = int(time.time() * 1000)
+        order_record = {
+            "account_mode": "DEMO", "exchange": "OKX", "instrument": instrument,
+            "order_id": str(order_id), "client_order_id": client_id, "side": side,
+            "status": str(raw_order.get("state") or "unknown"),
+            "created_at_ms": int(raw_order.get("cTime") or 0) or None,
+            "updated_at_ms": int(raw_order.get("uTime") or 0) or None,
+            "acc_fill_sz": order_fill_total, "avg_px": raw_order.get("avgPx") or "0",
+            "fee": raw_order.get("fee") or "0", "fee_currency": raw_order.get("feeCcy") or "",
+            "last_synced_at_ms": now_ms,
+        }
+        from dataclasses import replace
+        normalized = [replace(fill, client_order_id=fill.client_order_id or client_id) for fill in normalized]
+        complete = (fill_total == order_fill_total)
+        event_payload = {"instrument": instrument, "fills_seen": len(normalized),
+                         "acc_fill_sz": str(order_fill_total),
+                         "weighted_avg_px": str((sum((x.quantity * x.price for x in normalized), Decimal("0")) / fill_total) if fill_total else Decimal("0")),
+                         "status": order_record["status"]}
+        inserted = self.store.persist_reconciled_order(
+            order_record, normalized,
+            {"event_type": "ORDER_RECONCILED" if complete else "ORDER_ACCOUNTING_PENDING",
+             "reference_id": str(order_id), "payload": event_payload}, now_ms,
+        )
+        if normalized:
+            months = {datetime.fromtimestamp(fill.timestamp_ms / 1000, tz=timezone.utc).strftime("%Y-%m") for fill in normalized}
+            for month in months:
+                self.archive_month(month)
+        return {"complete": complete, "order_id": str(order_id), "instrument": instrument,
+                "status": order_record["status"], "fills_seen": len(normalized),
+                "fills_inserted": inserted, "acc_fill_sz": str(order_fill_total)}
+
+
+    @staticmethod
+    def _month_bounds(month: str) -> tuple[int, int]:
+        if not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", month):
+            raise ValueError("Mesiac musí mať formát YYYY-MM.")
+        start = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc)
+        if start.month == 12:
+            end = start.replace(year=start.year + 1, month=1)
+        else:
+            end = start.replace(month=start.month + 1)
+        return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+    def _tax_csv(self, rows: list[dict]) -> str:
+        fields = [
+            "Date (UTC)", "Integration Name", "Label", "Outgoing Asset", "Outgoing Amount",
+            "Incoming Asset", "Incoming Amount", "Fee Asset", "Fee Amount", "Trx. ID", "Comments",
+            "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time", "Quantity",
+            "Net_Base_Qty", "Price", "Fee", "Fee_Currency", "Quote_Fee", "Quote_Value",
+            "Account_Mode", "Source", "OKX_Trade_ID", "Rebate", "Rebate_Currency", "Accounting_Status",
+        ]
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            instrument = str(row.get("instrument") or "")
+            base, quote = (instrument.split("-", 1) + [""])[:2]
+            side = str(row.get("side") or "").upper()
+            qty, price = Decimal(row["quantity"]), Decimal(row["price"])
+            gross = qty * price
+            fee = Decimal(row.get("fee") or "0")
+            timestamp = int(row.get("timestamp_ms") or 0)
+            dt = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc)
+            date_text = dt.strftime("%d.%m.%Y %H:%M:%S")
+            if side == "BUY":
+                out_asset, out_amount, in_asset, in_amount = quote, gross, base, qty
+            else:
+                out_asset, out_amount, in_asset, in_amount = base, qty, quote, gross
+            writer.writerow({
+                "Date (UTC)": date_text, "Integration Name": "OKX", "Label": "Trade",
+                "Outgoing Asset": out_asset, "Outgoing Amount": format(out_amount, "f"),
+                "Incoming Asset": in_asset, "Incoming Amount": format(in_amount, "f"),
+                "Fee Asset": row.get("fee_currency", ""), "Fee Amount": format(abs(fee), "f"),
+                "Trx. ID": row.get("trade_id") or row.get("order_id", ""),
+                "Comments": f"OKX_Order_ID={row.get('order_id','')}; Client_Order_ID={row.get('client_order_id','')}; Account=DEMO",
+                "Type": side, "Asset": instrument, "OKX_Order_ID": row.get("order_id", ""),
+                "Client_Order_ID": row.get("client_order_id", ""), "UTC_Time": dt.isoformat().replace("+00:00", "Z"),
+                "Quantity": format(qty, "f"), "Net_Base_Qty": row.get("net_base_qty", ""),
+                "Price": format(price, "f"), "Fee": format(fee, "f"), "Fee_Currency": row.get("fee_currency", ""),
+                "Quote_Fee": "", "Quote_Value": format(gross, "f"), "Account_Mode": "DEMO",
+                "Source": "BOTKO_OKX_FILL", "OKX_Trade_ID": row.get("trade_id", ""),
+                "Rebate": row.get("rebate", "0"), "Rebate_Currency": row.get("rebate_currency", ""),
+                "Accounting_Status": "CONFIRMED_OKX_FILL",
+            })
+        return "\ufeff" + output.getvalue()
+
+    def export_tax_csv(self, month: str | None = None) -> str:
+        if month:
+            start, end = self._month_bounds(month)
+            rows = self.store.list_fills(start, end)
+        else:
+            rows = self.store.list_fills()
+        return self._tax_csv(rows)
+
+    def archive_month(self, month: str) -> str:
+        start, end = self._month_bounds(month)
+        rows = self.store.list_fills(start, end)
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"BOTKO_OKX_{month}.csv"
+        content = self._tax_csv(rows)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(content, encoding="utf-8", newline="")
+        os.replace(temp, path)
+        return str(path)
+
+    def list_tax_archives(self) -> list[dict]:
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        if not directory.exists():
+            return []
+        result = []
+        for path in sorted(directory.glob("BOTKO_OKX_20??-??.csv"), reverse=True):
+            result.append({"month": path.stem.removeprefix("BOTKO_OKX_"), "size_bytes": path.stat().st_size})
+        return result
+
+
+    def _fetch_asset_history(self, kind: str, days_back: int) -> list[dict]:
+        start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
+        after = None
+        collected: list[dict] = []
+        for _ in range(100):
+            response = self.okx.get_asset_history_page(kind, after=after, limit=100)
+            rows = response.get("data") or []
+            if not isinstance(rows, list):
+                raise OKXError(f"OKX {kind} history returned invalid data")
+            collected.extend(row for row in rows if isinstance(row, dict))
+            if len(rows) < 100:
+                break
+            oldest = int(rows[-1].get("ts") or 0)
+            if oldest and oldest < start_ms:
+                break
+            next_after = str(rows[-1].get("ts") or "")
+            if not next_after or next_after == after:
+                raise OKXError(f"OKX {kind} history pagination did not advance; no rows were committed")
+            after = next_after
+        else:
+            raise OKXError(f"OKX {kind} history exceeded pagination safety limit")
+        unique = {}
+        for row in collected:
+            ts = int(row.get("ts") or 0)
+            if not ts or ts < start_ms:
+                continue
+            ident = str(row.get("depId") or row.get("wdId") or row.get("id") or row.get("txId") or "")
+            if ident:
+                unique[ident] = row
+        return list(unique.values())
+
+    def sync_account_movements(self, days_back: int = 90) -> dict:
+        """Synchronize completed deposits/withdrawals and internal transfers, idempotently."""
+        deposits = self._fetch_asset_history("deposit", days_back)
+        withdrawals = self._fetch_asset_history("withdrawal", days_back)
+        rows: list[dict] = []
+        for item in deposits:
+            state = str(item.get("state", ""))
+            if state not in {"1", "2"}:
+                continue
+            movement_id = str(item.get("depId") or item.get("txId") or "")
+            if not movement_id:
+                continue
+            asset = str(item.get("ccy") or "").upper()
+            amount = _decimal(item.get("amt"), "deposit amt", allow_zero=False)
+            timestamp_ms = int(item.get("ts") or 0)
+            if not asset or timestamp_ms <= 0:
+                raise OKXError("OKX deposit history row is missing asset or timestamp")
+            rows.append({
+                "movement_id": movement_id,
+                "movement_type": "INTERNAL_TRANSFER_IN" if str(item.get("type", "")) == "3" else "DEPOSIT",
+                "asset": asset, "amount": str(amount), "fee": "0", "fee_asset": asset, "status": state,
+                "transaction_id": str(item.get("txId") or ""), "okx_type": str(item.get("type") or ""),
+                "related_id": str(item.get("fromWdId") or ""), "timestamp_ms": timestamp_ms,
+            })
+        for item in withdrawals:
+            state = str(item.get("state", ""))
+            if state != "2":
+                continue
+            movement_id = str(item.get("wdId") or item.get("txId") or "")
+            if not movement_id:
+                continue
+            asset = str(item.get("ccy") or "").upper()
+            amount = _decimal(item.get("amt"), "withdrawal amt", allow_zero=False)
+            fee = _decimal(item.get("fee", "0") or "0", "withdrawal fee")
+            timestamp_ms = int(item.get("ts") or 0)
+            if not asset or timestamp_ms <= 0:
+                raise OKXError("OKX withdrawal history row is missing asset or timestamp")
+            rows.append({
+                "movement_id": movement_id,
+                "movement_type": "INTERNAL_TRANSFER_OUT" if str(item.get("type", "")) == "3" else "WITHDRAWAL",
+                "asset": asset, "amount": str(amount), "fee": str(fee),
+                "fee_asset": str(item.get("feeCcy") or asset).upper(),
+                "status": state, "transaction_id": str(item.get("txId") or ""),
+                "okx_type": str(item.get("type") or ""), "related_id": str(item.get("clientId") or ""),
+                "timestamp_ms": timestamp_ms,
+            })
+        inserted = self.store.persist_movements(rows) if rows else 0
+        months = {datetime.fromtimestamp(int(row["timestamp_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m") for row in rows if row.get("timestamp_ms")}
+        for month in months:
+            self.archive_movements_month(month)
+        return {"seen": len(rows), "inserted": inserted}
+
+    def sync_recent_fills(self, days_back: int = 90, *, max_pages: int = 100) -> dict:
+        """Discover recent account SPOT fills, then reconcile each USDC order against order detail + fills."""
+        start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
+        after = None
+        rows: list[dict] = []
+        complete = False
+        for _ in range(max_pages):
+            page = self.okx.get_fills_history_page(after=after, begin=str(start_ms), limit=100)
+            batch = page.get("data") or []
+            if not isinstance(batch, list):
+                raise OKXError("OKX fills-history returned invalid data")
+            rows.extend(row for row in batch if isinstance(row, dict))
+            if len(batch) < 100:
+                complete = True
+                break
+            next_after = str(batch[-1].get("billId") or "")
+            if not next_after or next_after == after:
+                raise OKXError("OKX fills-history pagination did not advance; no incomplete page is treated as complete")
+            after = next_after
+        if not complete:
+            raise OKXError("OKX fills-history exceeded pagination safety limit")
+        orders = {}
+        for row in rows:
+            instrument = str(row.get("instId") or "").upper()
+            order_id = str(row.get("ordId") or "")
+            if instrument.endswith("-USDC") and order_id:
+                orders[(instrument, order_id)] = True
+        reconciled = 0
+        inserted = 0
+        failures = []
+        for instrument, order_id in orders:
+            try:
+                result = self.sync_order(instrument, order_id)
+                reconciled += 1
+                inserted += int(result.get("fills_inserted", 0))
+            except Exception as exc:
+                failures.append({"instrument": instrument, "order_id": order_id, "error": type(exc).__name__})
+        return {"fills_seen": len(rows), "orders_seen": len(orders), "orders_reconciled": reconciled,
+                "fills_inserted": inserted, "complete": not failures, "failures": failures[:20]}
+
+    def _movement_csv(self, rows: list[dict]) -> str:
+        fields = ["Date (UTC)", "Type", "Asset", "Amount", "Fee", "Fee Asset", "Movement ID",
+                  "Transaction ID", "Status", "OKX Type", "Related ID", "Account Mode", "Source"]
+        out = io.StringIO(newline="")
+        writer = csv.DictWriter(out, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            dt = datetime.fromtimestamp(int(row["timestamp_ms"]) / 1000, tz=timezone.utc)
+            writer.writerow({
+                "Date (UTC)": dt.strftime("%d.%m.%Y %H:%M:%S"), "Type": row["movement_type"],
+                "Asset": row["asset"], "Amount": row["amount"], "Fee": row["fee"],
+                "Fee Asset": row["fee_asset"], "Movement ID": row["movement_id"],
+                "Transaction ID": row["transaction_id"], "Status": row["status"],
+                "OKX Type": row["okx_type"], "Related ID": row["related_id"],
+                "Account Mode": "DEMO", "Source": "OKX_ACCOUNT_HISTORY",
+            })
+        return "\ufeff" + out.getvalue()
+
+    def archive_movements_month(self, month: str) -> str:
+        start, end = self._month_bounds(month)
+        rows = self.store.list_movements(start, end)
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"BOTKO_MOVEMENTS_{month}.csv"
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(self._movement_csv(rows), encoding="utf-8", newline="")
+        os.replace(temp, path)
+        return str(path)
+
+    def export_movements_csv(self, month: str | None = None) -> str:
+        if month:
+            start, end = self._month_bounds(month)
+            rows = self.store.list_movements(start, end)
+        else:
+            rows = self.store.list_movements()
+        return self._movement_csv(rows)
+
+    def list_movement_archives(self) -> list[dict]:
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        if not directory.exists():
+            return []
+        return [{"month": p.stem.removeprefix("BOTKO_MOVEMENTS_"), "size_bytes": p.stat().st_size}
+                for p in sorted(directory.glob("BOTKO_MOVEMENTS_20??-??.csv"), reverse=True)]

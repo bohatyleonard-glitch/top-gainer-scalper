@@ -1,0 +1,264 @@
+"""Transactional SQLite persistence for orders, fills and audit events."""
+import json
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    client_order_id TEXT NOT NULL DEFAULT '',
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')),
+    status TEXT NOT NULL,
+    created_at_ms INTEGER,
+    updated_at_ms INTEGER,
+    acc_fill_sz TEXT NOT NULL DEFAULT '0',
+    avg_px TEXT NOT NULL DEFAULT '0',
+    fee TEXT NOT NULL DEFAULT '0',
+    fee_currency TEXT NOT NULL DEFAULT '',
+    last_synced_at_ms INTEGER,
+    UNIQUE(exchange, account_mode, order_id),
+    UNIQUE(exchange, account_mode, client_order_id)
+);
+CREATE TABLE IF NOT EXISTS fills (
+    id INTEGER PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    client_order_id TEXT NOT NULL DEFAULT '',
+    trade_id TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')),
+    quantity TEXT NOT NULL,
+    price TEXT NOT NULL,
+    fee TEXT NOT NULL,
+    fee_currency TEXT NOT NULL,
+    timestamp_ms INTEGER NOT NULL,
+    base_currency TEXT NOT NULL DEFAULT '',
+    quote_currency TEXT NOT NULL DEFAULT 'USDC',
+    net_base_qty TEXT NOT NULL DEFAULT '0',
+    rebate TEXT NOT NULL DEFAULT '0',
+    rebate_currency TEXT NOT NULL DEFAULT '',
+    UNIQUE(exchange, account_mode, instrument, trade_id)
+);
+CREATE TABLE IF NOT EXISTS accounting_events (
+    id INTEGER PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    reference_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(event_type, reference_id)
+);
+CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(exchange, account_mode, instrument, order_id);
+CREATE INDEX IF NOT EXISTS idx_fills_timestamp ON fills(timestamp_ms);
+CREATE TABLE IF NOT EXISTS movements (
+    id INTEGER PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL,
+    movement_id TEXT NOT NULL,
+    movement_type TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    fee TEXT NOT NULL DEFAULT '0',
+    fee_asset TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    transaction_id TEXT NOT NULL DEFAULT '',
+    okx_type TEXT NOT NULL DEFAULT '',
+    related_id TEXT NOT NULL DEFAULT '',
+    timestamp_ms INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'OKX_ACCOUNT_HISTORY',
+    UNIQUE(exchange, account_mode, movement_id)
+);
+CREATE INDEX IF NOT EXISTS idx_movements_timestamp ON movements(timestamp_ms);
+"""
+
+class SQLiteStore:
+    def __init__(self, database_path: str):
+        self.database_path = database_path
+        Path(os.path.dirname(os.path.abspath(database_path))).mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as conn:
+            conn.executescript(SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Additive migrations for databases created by earlier Botko versions."""
+        additions = {
+            "orders": {
+                "acc_fill_sz": "TEXT NOT NULL DEFAULT '0'",
+                "avg_px": "TEXT NOT NULL DEFAULT '0'",
+                "fee": "TEXT NOT NULL DEFAULT '0'",
+                "fee_currency": "TEXT NOT NULL DEFAULT ''",
+                "last_synced_at_ms": "INTEGER",
+            },
+            "fills": {
+                "base_currency": "TEXT NOT NULL DEFAULT ''",
+                "quote_currency": "TEXT NOT NULL DEFAULT 'USDC'",
+                "net_base_qty": "TEXT NOT NULL DEFAULT '0'",
+                "rebate": "TEXT NOT NULL DEFAULT '0'",
+                "rebate_currency": "TEXT NOT NULL DEFAULT ''",
+            },
+        }
+        for table, columns in additions.items():
+            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for name, declaration in columns.items():
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+    def connect(self):
+        conn = sqlite3.connect(self.database_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    def upsert_order(self, order: dict) -> None:
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO orders
+                    (account_mode,exchange,instrument,order_id,client_order_id,side,status,
+                     created_at_ms,updated_at_ms,acc_fill_sz,avg_px,fee,fee_currency,last_synced_at_ms)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(exchange,account_mode,order_id) DO UPDATE SET
+                      client_order_id=excluded.client_order_id, status=excluded.status,
+                      updated_at_ms=excluded.updated_at_ms, acc_fill_sz=excluded.acc_fill_sz,
+                      avg_px=excluded.avg_px, fee=excluded.fee, fee_currency=excluded.fee_currency,
+                      last_synced_at_ms=excluded.last_synced_at_ms""",
+                    (order["account_mode"], order["exchange"], order["instrument"], order["order_id"],
+                     order.get("client_order_id", ""), order["side"], order["status"],
+                     order.get("created_at_ms"), order.get("updated_at_ms"), str(order.get("acc_fill_sz", "0")),
+                     str(order.get("avg_px", "0")), str(order.get("fee", "0")),
+                     order.get("fee_currency", ""), order.get("last_synced_at_ms")),
+                )
+
+    def insert_fill(self, fill) -> bool:
+        with closing(self.connect()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    """INSERT OR IGNORE INTO fills
+                    (account_mode,exchange,instrument,order_id,client_order_id,trade_id,side,
+                     quantity,price,fee,fee_currency,timestamp_ms,base_currency,quote_currency,net_base_qty,rebate,rebate_currency)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (fill.account_mode, fill.exchange, fill.instrument, fill.order_id, fill.client_order_id,
+                     fill.trade_id, fill.side, str(fill.quantity), str(fill.price), str(fill.fee),
+                     fill.fee_currency, fill.timestamp_ms, fill.base_currency, fill.quote_currency,
+                     str(fill.net_base_qty if fill.net_base_qty is not None else fill.quantity),
+                     str(fill.rebate), fill.rebate_currency),
+                )
+                return cursor.rowcount == 1
+
+    def record_event(self, event_type: str, reference_id: str, payload: dict, created_at_ms: int) -> bool:
+        with closing(self.connect()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO accounting_events(event_type,reference_id,payload_json,created_at_ms) VALUES(?,?,?,?)",
+                    (event_type, reference_id, json.dumps(payload, sort_keys=True, default=str), created_at_ms),
+                )
+                return cursor.rowcount == 1
+
+
+    def persist_reconciled_order(self, order: dict, fills: list, event: dict, created_at_ms: int) -> int:
+        """Persist order snapshot, all unique fills and audit event atomically."""
+        inserted = 0
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO orders
+                    (account_mode,exchange,instrument,order_id,client_order_id,side,status,
+                     created_at_ms,updated_at_ms,acc_fill_sz,avg_px,fee,fee_currency,last_synced_at_ms)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(exchange,account_mode,order_id) DO UPDATE SET
+                      client_order_id=excluded.client_order_id, status=excluded.status,
+                      updated_at_ms=excluded.updated_at_ms, acc_fill_sz=excluded.acc_fill_sz,
+                      avg_px=excluded.avg_px, fee=excluded.fee, fee_currency=excluded.fee_currency,
+                      last_synced_at_ms=excluded.last_synced_at_ms""",
+                    (order["account_mode"], order["exchange"], order["instrument"], order["order_id"],
+                     order.get("client_order_id", ""), order["side"], order["status"],
+                     order.get("created_at_ms"), order.get("updated_at_ms"), str(order.get("acc_fill_sz", "0")),
+                     str(order.get("avg_px", "0")), str(order.get("fee", "0")),
+                     order.get("fee_currency", ""), order.get("last_synced_at_ms")),
+                )
+                for fill in fills:
+                    cursor = conn.execute(
+                        """INSERT OR IGNORE INTO fills
+                        (account_mode,exchange,instrument,order_id,client_order_id,trade_id,side,
+                         quantity,price,fee,fee_currency,timestamp_ms,base_currency,quote_currency,
+                         net_base_qty,rebate,rebate_currency)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (fill.account_mode, fill.exchange, fill.instrument, fill.order_id,
+                         fill.client_order_id, fill.trade_id, fill.side, str(fill.quantity),
+                         str(fill.price), str(fill.fee), fill.fee_currency, fill.timestamp_ms,
+                         fill.base_currency, fill.quote_currency,
+                         str(fill.net_base_qty if fill.net_base_qty is not None else fill.quantity),
+                         str(fill.rebate), fill.rebate_currency),
+                    )
+                    inserted += int(cursor.rowcount == 1)
+                conn.execute(
+                    "INSERT OR IGNORE INTO accounting_events(event_type,reference_id,payload_json,created_at_ms) VALUES(?,?,?,?)",
+                    (event["event_type"], event["reference_id"],
+                     json.dumps(event["payload"], sort_keys=True, default=str), created_at_ms),
+                )
+        return inserted
+
+    def get_fills_for_order(self, instrument: str, order_id: str) -> list[dict]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM fills WHERE exchange='OKX' AND account_mode='DEMO' AND instrument=? AND order_id=? ORDER BY timestamp_ms, trade_id",
+                (instrument, order_id),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+
+    def list_fills(self, start_ms: int | None = None, end_ms: int | None = None) -> list[dict]:
+        """Return persisted execution fills in chronological order."""
+        query = "SELECT * FROM fills WHERE 1=1"
+        params: list = []
+        if start_ms is not None:
+            query += " AND timestamp_ms >= ?"
+            params.append(int(start_ms))
+        if end_ms is not None:
+            query += " AND timestamp_ms < ?"
+            params.append(int(end_ms))
+        query += " ORDER BY timestamp_ms ASC, trade_id ASC"
+        with closing(self.connect()) as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+
+    def persist_movements(self, rows: list[dict]) -> int:
+        inserted = 0
+        with closing(self.connect()) as conn:
+            with conn:
+                for row in rows:
+                    cursor = conn.execute(
+                        """INSERT OR IGNORE INTO movements
+                        (account_mode,exchange,movement_id,movement_type,asset,amount,fee,fee_asset,status,
+                         transaction_id,okx_type,related_id,timestamp_ms,source)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ("DEMO", "OKX", row["movement_id"], row["movement_type"], row["asset"],
+                         str(row["amount"]), str(row.get("fee", "0")), row.get("fee_asset", ""),
+                         row.get("status", ""), row.get("transaction_id", ""), row.get("okx_type", ""),
+                         row.get("related_id", ""), int(row["timestamp_ms"]), row.get("source", "OKX_ACCOUNT_HISTORY")),
+                    )
+                    inserted += cursor.rowcount == 1
+        return inserted
+
+    def list_movements(self, start_ms: int | None = None, end_ms: int | None = None) -> list[dict]:
+        query = "SELECT * FROM movements WHERE 1=1"
+        params: list = []
+        if start_ms is not None:
+            query += " AND timestamp_ms >= ?"
+            params.append(int(start_ms))
+        if end_ms is not None:
+            query += " AND timestamp_ms < ?"
+            params.append(int(end_ms))
+        query += " ORDER BY timestamp_ms ASC, movement_id ASC"
+        with closing(self.connect()) as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]

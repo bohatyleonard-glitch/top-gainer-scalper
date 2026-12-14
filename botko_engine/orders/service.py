@@ -1,0 +1,135 @@
+"""Guarded OKX DEMO SPOT order execution; no strategy or automatic signals."""
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+import secrets
+import time
+import threading
+
+from botko_engine.exchanges.okx_client import OKXError
+
+
+def _d(value, field):
+    try:
+        out = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"Neplatná hodnota {field}.")
+    if not out.is_finite() or out <= 0:
+        raise ValueError(f"{field} musí byť kladné konečné číslo.")
+    return out
+
+
+def _floor_step(value: Decimal, step: Decimal) -> Decimal:
+    if step <= 0:
+        raise ValueError("OKX vrátilo neplatný lotSz/tickSz.")
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value, "f")
+
+
+class OrderOutcomeUnknown(OKXError):
+    """POST outcome is uncertain; clOrdId must be reconciled before another order."""
+
+    def __init__(self, client_order_id: str):
+        self.client_order_id = client_order_id
+        super().__init__(f"Výsledok POST nie je známy. NEOPAKUJ objednávku; najprv over clOrdId={client_order_id}.")
+
+
+class OrderService:
+    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100")):
+        self.okx = okx_client
+        self.accounting = accounting_service
+        self.max_quote_per_order = Decimal(max_quote_per_order)
+        if not self.max_quote_per_order.is_finite() or self.max_quote_per_order <= 0:
+            raise ValueError("max_quote_per_order must be a positive finite amount")
+        self._submission_lock = threading.Lock()
+        self._last_submit_monotonic = 0.0
+
+    def reconcile_by_client_id(self, *, instrument: str, client_order_id: str) -> dict:
+        """Resolve an uncertain POST using OKX clOrdId lookup; never places a new order."""
+        instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+        if not client_order_id or len(client_order_id) > 32:
+            raise ValueError("Neplatný clOrdId.")
+        payload = self.okx.get_order_by_client_id(instrument, client_order_id)
+        rows = payload.get("data") or []
+        if len(rows) != 1:
+            return {"resolved": False, "mode": "DEMO", "instrument": instrument,
+                    "clOrdId": client_order_id, "message": "OKX zatiaľ nevrátilo jednoznačný order. Neodosielaj nový príkaz."}
+        order_id = str(rows[0].get("ordId") or "")
+        if not order_id:
+            raise OKXError("OKX order detail nemá ordId; účtovníctvo ostáva neuzavreté.")
+        accounting = self.accounting.sync_order(instrument, order_id)
+        return {"resolved": True, "mode": "DEMO", "instrument": instrument,
+                "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting}
+
+    def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+        with self._submission_lock:
+            now = time.monotonic()
+            if now - self._last_submit_monotonic < 2.0:
+                raise ValueError("Bezpečnostná pauza: medzi manuálnymi DEMO objednávkami počkaj aspoň 2 sekundy.")
+            self._last_submit_monotonic = now
+            return self._submit_limit_ioc(instrument=instrument, side=side, size=size, price=price)
+
+    def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+        instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+        side = str(side or "").lower()
+        if side not in {"buy", "sell"}:
+            raise ValueError("Povolená strana je BUY alebo SELL.")
+        requested_size, requested_price = _d(size, "size"), _d(price, "price")
+        rules = self.okx.get_instrument_rules(instrument)
+        lot = _d(rules.get("lotSz"), "lotSz")
+        tick = _d(rules.get("tickSz"), "tickSz")
+        minimum = _d(rules.get("minSz"), "minSz")
+        normalized_size = _floor_step(requested_size, lot)
+        normalized_price = _floor_step(requested_price, tick)
+        if normalized_size < minimum:
+            raise ValueError(f"Objem po zaokrúhlení je pod minSz {minimum}.")
+        quote_value = normalized_size * normalized_price
+        min_notional = Decimal(str(rules.get("minNotional") or "0"))
+        if quote_value < min_notional:
+            raise ValueError(f"Objem objednávky je pod minimálnou hodnotou {min_notional} USDC.")
+        if quote_value > self.max_quote_per_order:
+            raise ValueError(f"Objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
+
+        # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
+        base, _quote = instrument.split("-", 1)
+        currency = "USDC" if side == "buy" else base
+        balance = self.okx.get_balance(currency)
+        rows = balance.get("data") or []
+        details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
+        detail = next((x for x in details if str(x.get("ccy") or "").upper() == currency), None)
+        available = Decimal(str((detail or {}).get("availBal") or "0"))
+        required = quote_value * Decimal("1.01") if side == "buy" else normalized_size
+        if available < required:
+            raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
+
+        client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
+        # POST is intentionally never retried. If the response is ambiguous, caller must
+        # reconcile by clOrdId before any further order can be sent.
+        try:
+            ack = self.okx.place_limit_ioc_order(instrument, side, _fmt(normalized_size), _fmt(normalized_price), client_id)
+        except Exception as exc:
+            raise OrderOutcomeUnknown(client_id) from exc
+        rows = ack.get("data") or []
+        if str(ack.get("code")) != "0" or len(rows) != 1:
+            raise OKXError(f"OKX nepotvrdilo objednávku: {ack.get('msg', 'neznáma chyba')}")
+        row = rows[0]
+        if str(row.get("sCode") or "0") != "0":
+            raise OKXError(f"OKX odmietlo objednávku: {row.get('sMsg', row.get('sCode'))}")
+        order_id = str(row.get("ordId") or "")
+        if not order_id:
+            # Keep clOrdId in error so an operator can reconcile this uncertain result.
+            raise OKXError(f"OKX nevrátilo ordId; pred ďalším pokusom over clOrdId={client_id} v OKX.")
+
+        sync = None
+        try:
+            sync = self.accounting.sync_order(instrument, order_id)
+        except Exception as exc:
+            sync = {"complete": False, "error": type(exc).__name__}
+        return {
+            "mode": "DEMO", "instrument": instrument, "side": side.upper(),
+            "size": _fmt(normalized_size), "limit_price": _fmt(normalized_price),
+            "estimated_quote": _fmt(quote_value), "clOrdId": client_id, "ordId": order_id,
+            "acknowledged_at_ms": int(time.time() * 1000), "accounting": sync,
+            "message": "Objednávka odoslaná do OKX DEMO. Výsledok fillov sa overuje cez OKX.",
+        }
