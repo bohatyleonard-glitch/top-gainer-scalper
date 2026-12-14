@@ -16,12 +16,12 @@ class Apex612Settings:
     rsi_enabled: bool = True
     rsi_len: int = 14
     rsi_buy1_enabled: bool = True
-    rsi_buy1_level: float = 30.0
+    rsi_buy1_level: float = 35.0
     rsi_buy2_enabled: bool = True
     rsi_buy2_level: float = 40.0
     rsi_buy3_enabled: bool = True
-    rsi_buy3_level: float = 50.0
-    rsi_sell_level: float = 60.0
+    rsi_buy3_level: float = 52.0
+    rsi_sell_level: float = 70.0
     rsi_only_confirmed: bool = True
     rsi_sell_exit_enabled: bool = True
     candle_type: str = "normal"
