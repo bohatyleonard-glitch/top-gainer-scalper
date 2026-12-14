@@ -16,13 +16,16 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
 
-## Strategy defaults copied from the supplied APEX 6.12 source
-- RSI length 14; BUY1 30, BUY2 40, BUY3 50; SELL 60.
-- Normal candles; confirmed candles; smoothing disabled (EMA/3 retained as the dormant smoothing choice).
+## Strategy defaults configured for Botko – APEX 6.12
+- RSI length 14.
+- BUY1 35, BUY2 40, BUY3 52.
+- RSI SELL 70.
+- Normal candles; signals evaluated after candle close.
+- RSI smoothing enabled: SMA, length 3.
 - Fresh BUY required after exit; cooldown 900 seconds.
 - The source evaluator applies a 15m RSI filter to BUY signals on 3m/5m/8m/10m timeframes.
 
-These are the defaults found in the uploaded source code, not a claim that they match any previously saved dashboard configuration. The supplied source's persisted runtime settings were not included as a separate state export.
+These are the configured defaults in the Botko strategy settings. They do not mean that automated trading is enabled.
 
 ## Local checks
 Run from this directory:
@@ -32,7 +35,9 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The current package passed 51 automated unit tests in the build environment. This is not a real OKX account test. No DEMO order was placed, no Render deployment was performed, and no credentials were accessed.
+The original v1.1 build reported 51 automated unit tests passing in its build environment. The updated RSI settings and test changes must be run through the full test suite again before relying on that result.
+
+The Botko dashboard has been deployed to Render and connected to the OKX DEMO account in read-only mode. This does not constitute a real order execution or accounting end-to-end test. No DEMO order has been placed.
 
 ## Required next phase before any automated DEMO trading
 1. Add parity tests comparing APEX and Botko signals on the same recorded OKX candle fixtures.
