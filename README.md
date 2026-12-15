@@ -22,7 +22,7 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - RSI SELL 70.
 - Normal candles; signals evaluated after candle close.
 - RSI smoothing enabled: SMA, length 3.
-- Fresh BUY required after exit; cooldown 900 seconds.
+- Fresh BUY required after exit; cooldown 120 seconds.
 - The source evaluator applies a 15m RSI filter to BUY signals on 3m/5m/8m/10m timeframes.
 
 These are the configured defaults in the Botko strategy settings. They do not mean that automated trading is enabled.
