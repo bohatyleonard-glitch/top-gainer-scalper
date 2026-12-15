@@ -46,6 +46,10 @@ class Apex612MathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.validate()
 
+    def test_default_cooldown_is_120_seconds(self):
+        settings = Apex612Settings()
+        self.assertEqual(settings.reentry_cooldown_sec, 120.0)
+
 
 class Apex612EvaluationTests(unittest.TestCase):
     SYMBOL = "SOL-USDC"
@@ -151,7 +155,7 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertNotEqual(result["signal"], "SELL")
 
     def test_cooldown_blocks_new_buy(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=900)
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
         strategy = self.make_strategy(settings)
         strategy.last_trade_time["SOL"] = time.time()
         self.set_rsi_values(strategy, 34.0, 36.0)
@@ -159,6 +163,15 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertFalse(result["buy"])
         self.assertEqual(result["signal"], "BLOCKED")
         self.assertIn("Pauza", result["block_reason"])
+
+    def test_buy_is_allowed_after_120_second_cooldown(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
+        strategy = self.make_strategy(settings)
+        strategy.last_trade_time["SOL"] = time.time() - 121
+        self.set_rsi_values(strategy, 34.0, 36.0)
+        result = strategy.evaluate(self.SYMBOL, "15m")
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["signal"], "BUY")
 
     def test_15m_filter_blocks_buy_when_15m_rsi_is_below_zone(self):
         settings = Apex612Settings(rsi_15m_filter_enabled=True)
