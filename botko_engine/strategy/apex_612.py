@@ -117,6 +117,7 @@ def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smoo
 
 class Apex612Strategy:
     """Stateful APEX RSI signal evaluator with an injected public candle reader."""
+
     def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None):
         self.candle_reader = candle_reader
         self.settings = settings or Apex612Settings()
@@ -151,8 +152,11 @@ class Apex612Strategy:
             return self._result(symbol, "NO_DATA", "CHYBA DAT", reason="Nedostatok sviečok pre RSI")
         current_price = _f(candles[-1][4])
         if s.rsi_only_confirmed:
+            # OKX confirm="1" is authoritative: include every closed candle,
+            # even when the newest returned row is already marked confirmed.
+            # An open candle (confirm="0") is excluded without positional slicing.
             eval_candles = [
-                c for c in candles[:-1]
+                c for c in candles
                 if len(c) > 8 and str(c[8]) == "1"
             ]
             if len(eval_candles) < min_needed:
@@ -173,9 +177,12 @@ class Apex612Strategy:
         if curr is None or prev is None:
             return self._result(symbol, "WAIT", "Nedostatok dát pre RSI", price=current_price, rsi=curr, candle_ts=candle_ts)
         zones = []
-        if s.rsi_buy1_enabled: zones.append(("BUY1", float(s.rsi_buy1_level)))
-        if s.rsi_buy2_enabled: zones.append(("BUY2", float(s.rsi_buy2_level)))
-        if s.rsi_buy3_enabled: zones.append(("BUY3", float(s.rsi_buy3_level)))
+        if s.rsi_buy1_enabled:
+            zones.append(("BUY1", float(s.rsi_buy1_level)))
+        if s.rsi_buy2_enabled:
+            zones.append(("BUY2", float(s.rsi_buy2_level)))
+        if s.rsi_buy3_enabled:
+            zones.append(("BUY3", float(s.rsi_buy3_level)))
         zones.sort(key=lambda x: x[1])
         crossed = [(name, level) for name, level in zones if prev <= level and curr > level]
         matched = crossed[0] if crossed else ("", 0.0)
@@ -211,7 +218,7 @@ class Apex612Strategy:
             c15 = self._candles(symbol, "15m")
             if s.rsi_only_confirmed:
                 c15_eval = [
-                    c for c in c15[:-1]
+                    c for c in c15
                     if len(c) > 8 and str(c[8]) == "1"
                 ]
             else:
@@ -245,8 +252,23 @@ class Apex612Strategy:
             signal = "BLOCKED"
         else:
             signal = "WAIT"
-        note = f"[{ 'HA' if s.candle_type == 'heikin_ashi' else 'NORM' }] RSI({s.rsi_len}) {curr:.2f} (pred {prev:.2f}) | BUY>{'/'.join(f'{v:.0f}' for _,v in zones) or 'OFF'} / SELL<{s.rsi_sell_level:.0f}"
-        result = {"symbol": symbol, "signal": signal, "buy": bool(buy and not exit_only_for_active), "buy_zone": f"{matched[0]} ({matched[1]:.0f})" if matched[0] else "", "sell": sell, "sell_reason": f"RSI SELL (pretnutie {s.rsi_sell_level:.1f} zhora nadol)" if sell else "", "block_reason": block, "signal_note": note, "signal_candle_ts": candle_ts, "price": current_price, "rsi": curr, "rsi_previous": prev, "timeframe": tf, "strategy": "APEX 6.12 RSI 3 ZONES"}
+        note = f"[{'HA' if s.candle_type == 'heikin_ashi' else 'NORM'}] RSI({s.rsi_len}) {curr:.2f} (pred {prev:.2f}) | BUY>{'/'.join(f'{v:.0f}' for _, v in zones) or 'OFF'} / SELL<{s.rsi_sell_level:.0f}"
+        result = {
+            "symbol": symbol,
+            "signal": signal,
+            "buy": bool(buy and not exit_only_for_active),
+            "buy_zone": f"{matched[0]} ({matched[1]:.0f})" if matched[0] else "",
+            "sell": sell,
+            "sell_reason": f"RSI SELL (pretnutie {s.rsi_sell_level:.1f} zhora nadol)" if sell else "",
+            "block_reason": block,
+            "signal_note": note,
+            "signal_candle_ts": candle_ts,
+            "price": current_price,
+            "rsi": curr,
+            "rsi_previous": prev,
+            "timeframe": tf,
+            "strategy": "APEX 6.12 RSI 3 ZONES",
+        }
         self.last_signal[coin] = result
         return result
 
@@ -254,17 +276,31 @@ class Apex612Strategy:
         coin = symbol.split("-")[0]
         self.active_positions.add(coin)
         self.last_trade_time[coin] = time.time()
-        if candle_ts: self.last_buy_candle[coin] = candle_ts
+        if candle_ts:
+            self.last_buy_candle[coin] = candle_ts
 
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
         coin = symbol.split("-")[0]
         self.active_positions.discard(coin)
         self.last_trade_time[coin] = time.time()
-        if candle_ts: self.last_sell_candle[coin] = candle_ts
+        if candle_ts:
+            self.last_sell_candle[coin] = candle_ts
         self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
         self.rsi_was_below_buy[coin] = False
 
     def _result(self, symbol: str, signal: str, note: str, **extra) -> dict:
-        result = {"symbol": symbol, "signal": signal, "buy": False, "buy_zone": "", "sell": False, "sell_reason": "", "block_reason": extra.pop("reason", ""), "signal_note": note, "signal_candle_ts": extra.pop("candle_ts", ""), "strategy": "APEX 6.12 RSI 3 ZONES", **extra}
+        result = {
+            "symbol": symbol,
+            "signal": signal,
+            "buy": False,
+            "buy_zone": "",
+            "sell": False,
+            "sell_reason": "",
+            "block_reason": extra.pop("reason", ""),
+            "signal_note": note,
+            "signal_candle_ts": extra.pop("candle_ts", ""),
+            "strategy": "APEX 6.12 RSI 3 ZONES",
+            **extra,
+        }
         self.last_signal[symbol.split("-")[0]] = result
         return result
