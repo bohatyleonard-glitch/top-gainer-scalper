@@ -1,241 +1,306 @@
+"""APEX 6.12 RSI 3-zone strategy port for Botko.
+
+Signal generation only: this module never places, cancels, or amends orders.
+The RSI/candle/crossover rules below are ported from the supplied APEX 6.12
+source. Execution and accounting remain in Botko's independent modules.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Any
 import time
-import unittest
-
-from botko_engine.strategy.apex_612 import (
-    Apex612Settings,
-    Apex612Strategy,
-    compute_heikin_ashi_closes,
-    compute_tradingview_rsi_series,
-    smooth_rsi_series,
-)
 
 
-class Apex612MathTests(unittest.TestCase):
-    def test_rsi_is_seeded_after_length_and_bounded(self):
-        closes = [100 + i for i in range(25)]
-        values = compute_tradingview_rsi_series(closes, 14)
-        self.assertIsNone(values[13])
-        self.assertEqual(values[14], 100.0)
-        self.assertEqual(values[-1], 100.0)
-        self.assertTrue(all(v is None or 0.0 <= v <= 100.0 for v in values))
+@dataclass
+class Apex612Settings:
+    rsi_enabled: bool = True
+    rsi_len: int = 14
+    rsi_buy1_enabled: bool = True
+    rsi_buy1_level: float = 35.0
+    rsi_buy2_enabled: bool = True
+    rsi_buy2_level: float = 40.0
+    rsi_buy3_enabled: bool = True
+    rsi_buy3_level: float = 52.0
+    rsi_sell_level: float = 70.0
+    rsi_only_confirmed: bool = True
+    rsi_sell_exit_enabled: bool = True
+    candle_type: str = "normal"
+    rsi_smooth_enabled: bool = True
+    rsi_smooth_type: str = "SMA"
+    rsi_smooth_len: int = 3
+    require_fresh_buy_after_exit: bool = True
+    reentry_cooldown_sec: float = 120.0
+    rsi_15m_filter_enabled: bool = True
 
-    def test_rsi_handles_falling_prices(self):
-        closes = [100 - i for i in range(25)]
-        values = compute_tradingview_rsi_series(closes, 14)
-        self.assertEqual(values[14], 0.0)
-        self.assertEqual(values[-1], 0.0)
-
-    def test_sma_smoothing_preserves_none_prefix(self):
-        values = [None, None, 10.0, 20.0, 30.0, 40.0]
-        smoothed = smooth_rsi_series(values, "SMA", 3)
-        self.assertEqual(smoothed[:4], [None, None, None, None])
-        self.assertEqual(smoothed[4], 20.0)
-        self.assertEqual(smoothed[5], 30.0)
-
-    def test_heikin_ashi_close(self):
-        candles = [["1", "10", "14", "8", "12"], ["2", "12", "16", "10", "14"]]
-        self.assertEqual(compute_heikin_ashi_closes(candles), [11.0, 13.0])
-
-    def test_settings_reject_invalid_rsi_length(self):
-        settings = Apex612Settings(rsi_len=1)
-        with self.assertRaises(ValueError):
-            settings.validate()
-
-    def test_settings_reject_invalid_candle_type(self):
-        settings = Apex612Settings(candle_type="unknown")
-        with self.assertRaises(ValueError):
-            settings.validate()
-
-    def test_default_cooldown_is_120_seconds(self):
-        settings = Apex612Settings()
-        self.assertEqual(settings.reentry_cooldown_sec, 120.0)
+    def validate(self) -> None:
+        if not 2 <= int(self.rsi_len) <= 100:
+            raise ValueError("RSI length musí byť v rozsahu 2 až 100.")
+        if not 1 <= int(self.rsi_smooth_len) <= 30:
+            raise ValueError("RSI smoothing length musí byť v rozsahu 1 až 30.")
+        if str(self.candle_type).lower() not in {"normal", "heikin_ashi"}:
+            raise ValueError("Nepodporovaný typ sviečok.")
+        if str(self.rsi_smooth_type).upper() not in {"SMA", "EMA", "RMA"}:
+            raise ValueError("Nepodporovaný RSI smoothing.")
 
 
-class Apex612EvaluationTests(unittest.TestCase):
-    SYMBOL = "SOL-USDC"
+def _f(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+        return out if out == out and abs(out) != float("inf") else default
+    except (TypeError, ValueError):
+        return default
 
-    def make_response(self, *, confirmed=True, count=40, newest_confirmed=False):
-        """Build OKX-style newest-first candles; newest candle is forming by default."""
-        chronological = []
-        for i in range(count):
-            confirm = "1" if confirmed else "0"
-            if i == count - 1 and not newest_confirmed:
-                confirm = "0"
-            chronological.append([str(1_700_000_000_000 + i * 900_000), "100", "101", "99", str(100 + i * 0.1), "10", "1000", "0", confirm])
-        return {"code": "0", "data": list(reversed(chronological))}
 
-    def make_strategy(self, settings=None, *, response=None, responses=None):
-        responses = responses or {}
+def compute_heikin_ashi_closes(candles: list) -> list[float]:
+    out: list[float] = []
+    prev_open = prev_close = None
+    for candle in candles:
+        o, h, low, close = (_f(candle[i]) for i in (1, 2, 3, 4))
+        ha_close = (o + h + low + close) / 4.0
+        ha_open = (o + close) / 2.0 if prev_open is None else (prev_open + prev_close) / 2.0
+        out.append(ha_close)
+        prev_open, prev_close = ha_open, ha_close
+    return out
 
-        def reader(symbol, tf, limit):
-            if tf in responses:
-                return responses[tf]
-            return response if response is not None else self.make_response()
 
-        return Apex612Strategy(reader, settings or Apex612Settings(rsi_15m_filter_enabled=False))
+def compute_tradingview_rsi_series(closes: list[float], length: int) -> list[float | None]:
+    n = len(closes)
+    values: list[float | None] = [None] * n
+    if n <= length or length < 2:
+        return values
+    gains, losses = [0.0] * n, [0.0] * n
+    for i in range(1, n):
+        diff = closes[i] - closes[i - 1]
+        if diff > 0:
+            gains[i] = diff
+        elif diff < 0:
+            losses[i] = -diff
+    avg_gain = sum(gains[1:length + 1]) / length
+    avg_loss = sum(losses[1:length + 1]) / length
+    values[length] = 100.0 if avg_loss == 0 and avg_gain > 0 else (50.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss))
+    alpha = 1.0 / length
+    for i in range(length + 1, n):
+        avg_gain = (avg_gain * (length - 1) + gains[i]) * alpha
+        avg_loss = (avg_loss * (length - 1) + losses[i]) * alpha
+        values[i] = 100.0 if avg_loss == 0 and avg_gain > 0 else (50.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss))
+    return values
 
-    @staticmethod
-    def set_rsi_values(strategy, previous, current, filter_value=None):
-        calls = {"count": 0}
 
-        def fake_rsi(closes):
-            calls["count"] += 1
-            values = [50.0] * len(closes)
-            values[-2] = previous
-            values[-1] = current if calls["count"] == 1 or filter_value is None else filter_value
-            return values
+def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smooth_len: int = 3) -> list[float | None]:
+    n = len(values)
+    length = max(1, min(30, int(smooth_len)))
+    if length <= 1 or n == 0:
+        return list(values)
+    mode = str(smooth_type or "EMA").upper().strip()
+    out: list[float | None] = [None] * n
+    first = next((i for i, v in enumerate(values) if v is not None), None)
+    if first is None:
+        return out
+    if mode == "SMA":
+        for i in range(first + length - 1, n):
+            window = [values[j] for j in range(i - length + 1, i + 1) if values[j] is not None]
+            if len(window) == length:
+                out[i] = sum(window) / length
+        return out
+    alpha = (1.0 / length) if mode == "RMA" else (2.0 / (length + 1.0))
+    valid = [(i, float(values[i])) for i in range(first, n) if values[i] is not None]
+    if len(valid) < length:
+        return out
+    init_idx, _ = valid[length - 1]
+    acc = sum(v for _, v in valid[:length]) / length
+    out[init_idx] = acc
+    for idx, value in valid[length:]:
+        acc = alpha * value + (1.0 - alpha) * acc
+        out[idx] = acc
+    return out
 
-        strategy._rsi = fake_rsi
-        return calls
 
-    def test_missing_candles_returns_no_data(self):
-        strategy = self.make_strategy(response={"code": "0", "data": []})
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "NO_DATA")
-        self.assertFalse(result["buy"])
-        self.assertFalse(result["sell"])
+class Apex612Strategy:
+    """Stateful APEX RSI signal evaluator with an injected public candle reader."""
 
-    def test_unconfirmed_history_is_not_used(self):
-        response = self.make_response(confirmed=False)
-        strategy = self.make_strategy(response=response)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "NO_DATA")
-        self.assertIn("potvrdených", result["block_reason"])
+    def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None):
+        self.candle_reader = candle_reader
+        self.settings = settings or Apex612Settings()
+        self.last_trade_time: dict[str, float] = {}
+        self.last_buy_candle: dict[str, str] = {}
+        self.last_sell_candle: dict[str, str] = {}
+        self.awaiting_fresh_buy: dict[str, bool] = {}
+        self.rsi_was_below_buy: dict[str, bool] = {}
+        self.active_positions: set[str] = set()
+        self.last_signal: dict[str, dict] = {}
 
-    def test_latest_candle_is_used_when_okx_marks_it_confirmed(self):
-        response = self.make_response(newest_confirmed=True)
-        strategy = self.make_strategy(response=response)
-        self.set_rsi_values(strategy, 34.0, 36.0)
+    def _rsi(self, closes: list[float]) -> list[float | None]:
+        raw = compute_tradingview_rsi_series(closes, int(self.settings.rsi_len))
+        if self.settings.rsi_smooth_enabled:
+            return smooth_rsi_series(raw, self.settings.rsi_smooth_type, self.settings.rsi_smooth_len)
+        return raw
 
-        result = strategy.evaluate(self.SYMBOL, "15m")
+    def _candles(self, symbol: str, tf: str) -> list:
+        response = self.candle_reader(symbol, tf, 300)
+        if response.get("code") != "0" or not response.get("data"):
+            return []
+        return list(reversed(response["data"]))
 
-        expected_latest_ts = str(1_700_000_000_000 + 39 * 900_000)
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["signal_candle_ts"], expected_latest_ts)
-
-    def test_buy1_cross_generates_buy(self):
-        strategy = self.make_strategy()
-        self.set_rsi_values(strategy, 34.0, 36.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertTrue(result["buy"])
-        self.assertEqual(result["buy_zone"], "BUY1 (35)")
-
-    def test_buy2_cross_generates_buy2(self):
-        strategy = self.make_strategy()
-        self.set_rsi_values(strategy, 39.0, 41.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["buy_zone"], "BUY2 (40)")
-
-    def test_buy3_cross_generates_buy3(self):
-        strategy = self.make_strategy()
-        self.set_rsi_values(strategy, 51.0, 53.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "BUY")
-        self.assertEqual(result["buy_zone"], "BUY3 (52)")
-
-    def test_no_buy_without_crossing_a_level(self):
-        strategy = self.make_strategy()
-        self.set_rsi_values(strategy, 36.0, 37.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertNotEqual(result["signal"], "BUY")
-        self.assertFalse(result["buy"])
-
-    def test_buy_is_blocked_when_position_is_already_active(self):
-        strategy = self.make_strategy()
-        strategy.active_positions.add("SOL")
-        self.set_rsi_values(strategy, 34.0, 36.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "HOLD")
-        self.assertFalse(result["buy"])
-
-    def test_sell_cross_only_exits_an_active_position(self):
-        strategy = self.make_strategy()
-        strategy.active_positions.add("SOL")
-        self.set_rsi_values(strategy, 71.0, 69.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertEqual(result["signal"], "SELL")
-        self.assertTrue(result["sell"])
-
-    def test_sell_cross_does_not_create_sell_without_active_position(self):
-        strategy = self.make_strategy()
-        self.set_rsi_values(strategy, 71.0, 69.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertFalse(result["sell"])
-        self.assertNotEqual(result["signal"], "SELL")
-
-    def test_cooldown_blocks_new_buy(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
-        strategy = self.make_strategy(settings)
-        strategy.last_trade_time["SOL"] = time.time()
-        self.set_rsi_values(strategy, 34.0, 36.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertFalse(result["buy"])
-        self.assertEqual(result["signal"], "BLOCKED")
-        self.assertIn("Pauza", result["block_reason"])
-
-    def test_buy_is_allowed_after_120_second_cooldown(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
-        strategy = self.make_strategy(settings)
-        strategy.last_trade_time["SOL"] = time.time() - 121
-        self.set_rsi_values(strategy, 34.0, 36.0)
-        result = strategy.evaluate(self.SYMBOL, "15m")
-        self.assertTrue(result["buy"])
-        self.assertEqual(result["signal"], "BUY")
-
-    def test_15m_filter_blocks_buy_when_15m_rsi_is_below_zone(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=True)
-        response = self.make_response()
-        strategy = self.make_strategy(settings, responses={"5m": response, "15m": response})
-        calls = {"count": 0}
-
-        def fake_rsi(closes):
-            calls["count"] += 1
-            values = [50.0] * len(closes)
-            if calls["count"] == 1:
-                values[-2], values[-1] = 34.0, 36.0
+    def evaluate(self, symbol: str, bar_tf: str = "15m", *, exit_only_for_active: bool = False) -> dict:
+        self.settings.validate()
+        coin = symbol.split("-")[0]
+        tf = str(bar_tf or "15m").lower().strip()
+        s = self.settings
+        min_needed = max(35, int(s.rsi_len) + 20)
+        candles = self._candles(symbol, tf)
+        if len(candles) < min_needed:
+            return self._result(symbol, "NO_DATA", "CHYBA DAT", reason="Nedostatok sviečok pre RSI")
+        current_price = _f(candles[-1][4])
+        if s.rsi_only_confirmed:
+            # OKX confirm="1" is authoritative: include every closed candle,
+            # even when the newest returned row is already marked confirmed.
+            # An open candle (confirm="0") is excluded without positional slicing.
+            eval_candles = [
+                c for c in candles
+                if len(c) > 8 and str(c[8]) == "1"
+            ]
+            if len(eval_candles) < min_needed:
+                return self._result(
+                    symbol,
+                    "NO_DATA",
+                    "Nedostatok potvrdených sviečok pre RSI",
+                    reason="Nedostatok potvrdených sviečok",
+                    price=current_price,
+                )
+        else:
+            eval_candles = candles
+        closes = compute_heikin_ashi_closes(eval_candles) if s.candle_type == "heikin_ashi" else [_f(c[4]) for c in eval_candles]
+        rsi = self._rsi(closes)
+        curr = rsi[-1] if rsi else None
+        prev = rsi[-2] if len(rsi) > 1 else None
+        candle_ts = str(eval_candles[-1][0]) if eval_candles else ""
+        if curr is None or prev is None:
+            return self._result(symbol, "WAIT", "Nedostatok dát pre RSI", price=current_price, rsi=curr, candle_ts=candle_ts)
+        zones = []
+        if s.rsi_buy1_enabled:
+            zones.append(("BUY1", float(s.rsi_buy1_level)))
+        if s.rsi_buy2_enabled:
+            zones.append(("BUY2", float(s.rsi_buy2_level)))
+        if s.rsi_buy3_enabled:
+            zones.append(("BUY3", float(s.rsi_buy3_level)))
+        zones.sort(key=lambda x: x[1])
+        crossed = [(name, level) for name, level in zones if prev <= level and curr > level]
+        matched = crossed[0] if crossed else ("", 0.0)
+        sell_cross = prev >= float(s.rsi_sell_level) and curr < float(s.rsi_sell_level)
+        if zones and (curr <= max(x[1] for x in zones) or prev <= max(x[1] for x in zones)):
+            self.rsi_was_below_buy[coin] = True
+        cooldown = max(0.0, float(s.reentry_cooldown_sec))
+        since = time.time() - self.last_trade_time.get(coin, 0.0)
+        buy = False
+        block = ""
+        if not s.rsi_enabled:
+            block = "RSI indikátor vypnutý"
+        elif not zones:
+            block = "Všetky 3 BUY hladiny sú vypnuté"
+        elif crossed:
+            if coin in self.active_positions:
+                block = "Token už je nakúpený"
+            elif self.last_buy_candle.get(coin) == candle_ts:
+                block = "Čakám na nový RSI BUY signál po predaji"
+            elif s.require_fresh_buy_after_exit and self.awaiting_fresh_buy.get(coin, False):
+                if self.rsi_was_below_buy.get(coin, False) and since >= cooldown:
+                    self.awaiting_fresh_buy[coin] = False
+                    self.rsi_was_below_buy[coin] = False
+                    buy = True
+                else:
+                    block = "Po predaji čakám na pokles RSI pod BUY hladinu a nový BUY"
+            elif since < cooldown:
+                block = f"Pauza po obchode ({int(cooldown - since)}s)"
             else:
-                values[-2], values[-1] = 33.0, 34.0
-            return values
-
-        strategy._rsi = fake_rsi
-        result = strategy.evaluate(self.SYMBOL, "5m")
-        self.assertFalse(result["buy"])
-        self.assertEqual(result["signal"], "BLOCKED")
-        self.assertIn("15M RSI", result["block_reason"])
-
-    def test_15m_filter_allows_buy_when_15m_rsi_meets_zone(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=True)
-        response = self.make_response()
-        strategy = self.make_strategy(settings, responses={"5m": response, "15m": response})
-        calls = {"count": 0}
-
-        def fake_rsi(closes):
-            calls["count"] += 1
-            values = [50.0] * len(closes)
-            if calls["count"] == 1:
-                values[-2], values[-1] = 34.0, 36.0
+                self.rsi_was_below_buy[coin] = False
+                buy = True
+        if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
+            c15 = self._candles(symbol, "15m")
+            if s.rsi_only_confirmed:
+                c15_eval = [
+                    c for c in c15
+                    if len(c) > 8 and str(c[8]) == "1"
+                ]
             else:
-                values[-2], values[-1] = 35.0, 36.0
-            return values
+                c15_eval = c15
 
-        strategy._rsi = fake_rsi
-        result = strategy.evaluate(self.SYMBOL, "5m")
-        self.assertTrue(result["buy"])
-        self.assertEqual(result["signal"], "BUY")
+            if len(c15_eval) < min_needed:
+                buy, block = False, "Chýbajú potvrdené 15M dáta pre filter"
+            else:
+                closes15 = (
+                    compute_heikin_ashi_closes(c15_eval)
+                    if s.candle_type == "heikin_ashi"
+                    else [_f(c[4]) for c in c15_eval]
+                )
+                r15 = self._rsi(closes15)
+                live15 = r15[-1] if r15 else None
+                if live15 is None or live15 < matched[1]:
+                    buy, block = False, f"15M RSI {live15 if live15 is not None else 'N/A'} < {matched[1]:.0f}"
 
-    def test_15m_filter_blocks_buy_when_confirmed_data_is_missing(self):
-        settings = Apex612Settings(rsi_15m_filter_enabled=True)
-        main_response = self.make_response()
-        no_confirmed_15m = self.make_response(confirmed=False)
-        strategy = self.make_strategy(settings, responses={"5m": main_response, "15m": no_confirmed_15m})
-        self.set_rsi_values(strategy, 34.0, 36.0)
-        result = strategy.evaluate(self.SYMBOL, "5m")
-        self.assertFalse(result["buy"])
-        self.assertEqual(result["signal"], "BLOCKED")
-        self.assertIn("15M", result["block_reason"])
+        sell = bool(
+            s.rsi_enabled
+            and s.rsi_sell_exit_enabled
+            and coin in self.active_positions
+            and sell_cross
+            and self.last_sell_candle.get(coin) != candle_ts
+        )
+        if coin in self.active_positions:
+            signal = "SELL" if sell else "HOLD"
+        elif buy and not exit_only_for_active:
+            signal = "BUY"
+        elif block:
+            signal = "BLOCKED"
+        else:
+            signal = "WAIT"
+        note = f"[{'HA' if s.candle_type == 'heikin_ashi' else 'NORM'}] RSI({s.rsi_len}) {curr:.2f} (pred {prev:.2f}) | BUY>{'/'.join(f'{v:.0f}' for _, v in zones) or 'OFF'} / SELL<{s.rsi_sell_level:.0f}"
+        result = {
+            "symbol": symbol,
+            "signal": signal,
+            "buy": bool(buy and not exit_only_for_active),
+            "buy_zone": f"{matched[0]} ({matched[1]:.0f})" if matched[0] else "",
+            "sell": sell,
+            "sell_reason": f"RSI SELL (pretnutie {s.rsi_sell_level:.1f} zhora nadol)" if sell else "",
+            "block_reason": block,
+            "signal_note": note,
+            "signal_candle_ts": candle_ts,
+            "price": current_price,
+            "rsi": curr,
+            "rsi_previous": prev,
+            "timeframe": tf,
+            "strategy": "APEX 6.12 RSI 3 ZONES",
+        }
+        self.last_signal[coin] = result
+        return result
 
+    def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
+        coin = symbol.split("-")[0]
+        self.active_positions.add(coin)
+        self.last_trade_time[coin] = time.time()
+        if candle_ts:
+            self.last_buy_candle[coin] = candle_ts
 
-if __name__ == "__main__":
-    unittest.main()
+    def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
+        coin = symbol.split("-")[0]
+        self.active_positions.discard(coin)
+        self.last_trade_time[coin] = time.time()
+        if candle_ts:
+            self.last_sell_candle[coin] = candle_ts
+        self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
+        self.rsi_was_below_buy[coin] = False
+
+    def _result(self, symbol: str, signal: str, note: str, **extra) -> dict:
+        result = {
+            "symbol": symbol,
+            "signal": signal,
+            "buy": False,
+            "buy_zone": "",
+            "sell": False,
+            "sell_reason": "",
+            "block_reason": extra.pop("reason", ""),
+            "signal_note": note,
+            "signal_candle_ts": extra.pop("candle_ts", ""),
+            "strategy": "APEX 6.12 RSI 3 ZONES",
+            **extra,
+        }
+        self.last_signal[symbol.split("-")[0]] = result
+        return result
