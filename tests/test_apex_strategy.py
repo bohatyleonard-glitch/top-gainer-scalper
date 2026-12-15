@@ -54,12 +54,12 @@ class Apex612MathTests(unittest.TestCase):
 class Apex612EvaluationTests(unittest.TestCase):
     SYMBOL = "SOL-USDC"
 
-    def make_response(self, *, confirmed=True, count=40):
-        """Build OKX-style newest-first candles; the newest candle is forming."""
+    def make_response(self, *, confirmed=True, count=40, newest_confirmed=False):
+        """Build OKX-style newest-first candles; newest candle is forming by default."""
         chronological = []
         for i in range(count):
             confirm = "1" if confirmed else "0"
-            if i == count - 1:
+            if i == count - 1 and not newest_confirmed:
                 confirm = "0"
             chronological.append([str(1_700_000_000_000 + i * 900_000), "100", "101", "99", str(100 + i * 0.1), "10", "1000", "0", confirm])
         return {"code": "0", "data": list(reversed(chronological))}
@@ -101,6 +101,17 @@ class Apex612EvaluationTests(unittest.TestCase):
         result = strategy.evaluate(self.SYMBOL, "15m")
         self.assertEqual(result["signal"], "NO_DATA")
         self.assertIn("potvrdených", result["block_reason"])
+
+    def test_latest_candle_is_used_when_okx_marks_it_confirmed(self):
+        response = self.make_response(newest_confirmed=True)
+        strategy = self.make_strategy(response=response)
+        self.set_rsi_values(strategy, 34.0, 36.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        expected_latest_ts = str(1_700_000_000_000 + 39 * 900_000)
+        self.assertEqual(result["signal"], "BUY")
+        self.assertEqual(result["signal_candle_ts"], expected_latest_ts)
 
     def test_buy1_cross_generates_buy(self):
         strategy = self.make_strategy()
