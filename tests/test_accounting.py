@@ -178,8 +178,11 @@ class AccountingTests(unittest.TestCase):
                 # Recreate storage/accounting services around the same durable DB.
                 restarted = SQLiteStore(path)
                 okx.complete = True
-                final = AccountingService(okx, restarted).sync_order("BTC-USDC", "sell-order")
+                service = AccountingService(okx, restarted)
+                final = service.sync_order("BTC-USDC", "sell-order")
                 self.assertEqual(final["fills_inserted"], 1)
+                replay = service.sync_order("BTC-USDC", "sell-order")
+                self.assertEqual(replay["fills_inserted"], 0)
                 self.assertEqual(PositionManager(restarted).get_position("BTC-USDC").quantity, Decimal("0"))
                 state = restarted.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
                 self.assertTrue(state["awaiting_fresh_buy"])
