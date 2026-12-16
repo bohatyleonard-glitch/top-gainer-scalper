@@ -97,9 +97,33 @@ class OrderServiceTests(unittest.TestCase):
         okx.get_balance.return_value = {
             "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
         }
-        with self.assertRaisesRegex(ValueError, "exceeds Botko's reconciled position"):
+        with self.assertRaisesRegex(ValueError, "exceeds fee-reserved Botko inventory"):
             service.submit_limit_ioc(
                 instrument="BTC-USDC", side="sell", size="0.03", price="1000"
+            )
+        okx.place_limit_ioc_order.assert_not_called()
+
+
+    def test_sell_reserves_base_fee_buffer_from_full_position(self):
+        service, okx, _ = self.make_service()
+        service.positions = MemoryPositionManager(Decimal("0.02"))
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
+        }
+        with self.assertRaisesRegex(ValueError, "fee-reserved Botko inventory"):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="sell", size="0.02", price="1000"
+            )
+        okx.place_limit_ioc_order.assert_not_called()
+
+    def test_sell_requires_base_fee_buffer_in_exchange_balance(self):
+        service, okx, _ = self.make_service()
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "0.001005"}]}]
+        }
+        with self.assertRaisesRegex(ValueError, "Nedostatočný dostupný zostatok"):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="sell", size="0.001", price="1000"
             )
         okx.place_limit_ioc_order.assert_not_called()
 
