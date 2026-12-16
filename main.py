@@ -58,6 +58,8 @@ _runtime_status: dict[str, Any] = {
     "protection_open_positions": 0, "protection_protected_positions": 0,
     "protection_exit_signals": 0, "protection_last_update_ms": None,
     "protection_error": None,
+    "pending_order_intents": 0, "last_order_intent_reconcile_ms": None,
+    "order_intent_reconcile_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
@@ -225,6 +227,21 @@ async def engine_monitor_loop() -> None:
                 _runtime_status["usdc"] = (usdc or {}).get("cashBal")
                 _runtime_status["available_usdc"] = (usdc or {}).get("availBal")
                 _runtime_status["account_connected"] = True
+                if _order_service is not None:
+                    try:
+                        pending_results = await asyncio.to_thread(_order_service.reconcile_pending_intents)
+                        _runtime_status["pending_order_intents"] = len(
+                            _store.list_unresolved_order_intents()
+                        )
+                        _runtime_status["last_order_intent_reconcile_ms"] = int(time.time() * 1000)
+                        _runtime_status["order_intent_reconcile_error"] = None
+                    except Exception as reconcile_exc:
+                        _runtime_status["order_intent_reconcile_error"] = (
+                            f"{type(reconcile_exc).__name__}: {reconcile_exc}"
+                        )
+                        _runtime_status["pending_order_intents"] = len(
+                            _store.list_unresolved_order_intents()
+                        )
             _runtime_status["last_error"] = None if _runtime_status["account_connected"] else (
                 "OKX API dostupné, ale účet/údaje nie sú pripravené." if health.get("ok") else health.get("message")
             )
@@ -349,6 +366,9 @@ def snapshot() -> dict[str, Any]:
         "strategy_connected": _strategy is not None, "strategy_execution": "DISABLED",
         "position_protection_mode": "MONITOR_ONLY",
         "exit_order_submission": "DISABLED",
+        "pending_order_intents": _runtime_status.get("pending_order_intents", 0),
+        "last_order_intent_reconcile_ms": _runtime_status.get("last_order_intent_reconcile_ms"),
+        "order_intent_reconcile_error": _runtime_status.get("order_intent_reconcile_error"),
         "engine_running": bool(_runtime_status.get("engine_running")),
         "account_connected": bool(_runtime_status.get("account_connected")),
         "api_reachable": bool(_runtime_status.get("api_reachable")),
