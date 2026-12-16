@@ -267,6 +267,67 @@ class OKXClient:
             raise ValueError("Candle limit must be between 1 and 300.")
         return self._request("GET", "/api/v5/market/candles", params={"instId": instrument, "bar": bar, "limit": int(limit)})
 
+    def get_account_config(self) -> dict:
+        """Read account configuration, including the configured SPOT fee currency mode.
+
+        OKX feeType: 0 charges fees in the currency received from the trade;
+        1 charges fees in the quote currency for SPOT. This is read-only and
+        never changes the account configuration.
+        """
+        payload = self._request("GET", "/api/v5/account/config", private=True)
+        rows = payload.get("data")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise OKXError("OKX account config returned an ambiguous response.")
+        fee_type = str(rows[0].get("feeType") or "")
+        if fee_type not in {"0", "1"}:
+            raise OKXError("OKX account config is missing a recognized SPOT feeType.")
+        return payload
+
+    def get_spot_trade_fee_rates(self, instrument: str) -> dict:
+        """Read the account's fee schedule for one account-enabled EEA SPOT/USDC pair."""
+        instrument = self.require_account_allowed_usdc_spot_pair(instrument)
+        payload = self._request(
+            "GET", "/api/v5/account/trade-fee",
+            params={"instType": "SPOT", "instId": instrument}, private=True,
+        )
+        rows = payload.get("data")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise OKXError("OKX SPOT trade-fee returned an ambiguous response.")
+        row = rows[0]
+        if str(row.get("instType") or "").upper() != "SPOT":
+            raise OKXError("OKX trade-fee response is not for SPOT.")
+        # Current OKX responses use feeGroup; legacy maker/taker fields may
+        # also be present. Keep the raw schedule for audit; sizing must not
+        # infer an executable fee from an unknown/multiple fee-group mapping.
+        fee_groups = row.get("feeGroup")
+        has_legacy_rates = "maker" in row or "taker" in row
+        if not isinstance(fee_groups, list) and not has_legacy_rates:
+            raise OKXError("OKX trade-fee response contains no recognized fee schedule.")
+        return payload
+
+    def get_spot_fee_profile(self, instrument: str) -> dict:
+        """Read-only snapshot of fee currency mode and SPOT fee rates.
+
+        No order sizing decisions are made here. Actual fill fee/feeCcy remains
+        the accounting source of truth.
+        """
+        instrument = self.require_account_allowed_usdc_spot_pair(instrument)
+        config = self.get_account_config()
+        rates = self.get_spot_trade_fee_rates(instrument)
+        fee_type = str(config["data"][0]["feeType"])
+        return {
+            "mode": "DEMO",
+            "instrument": instrument,
+            "fee_type": fee_type,
+            "fee_currency_policy": (
+                "received_currency" if fee_type == "0" else "quote_currency"
+            ),
+            "account_config": config["data"][0],
+            "trade_fee": rates["data"][0],
+            "sizing_authorized": False,
+            "note": "Read-only fee snapshot; confirmed fill feeCcy remains authoritative.",
+        }
+
     def get_balance(self, currency: str | None = None) -> dict:
         params = {"ccy": currency.upper()} if currency else None
         return self._request("GET", "/api/v5/account/balance", params=params, private=True)
