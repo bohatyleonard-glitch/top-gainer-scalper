@@ -1,0 +1,58 @@
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+from botko_engine.exit_manager import ExitState
+from botko_engine.storage.sqlite_store import SQLiteStore
+
+
+class ExitStateStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SQLiteStore(str(Path(self.temp.name) / "botko.sqlite3"))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def state(self, instrument="BTC-USDC", ts=123456):
+        return ExitState(
+            instrument=instrument,
+            entry_price=Decimal("100"),
+            peak_price=Decimal("101"),
+            active_stop_price=Decimal("100.6465"),
+            break_even_activated=True,
+            trailing_activated=True,
+            last_candle_ts=ts,
+        )
+
+    def test_saves_and_reloads_exit_state(self):
+        self.store.save_exit_state(self.state(), updated_at_ms=123500)
+        loaded = self.store.get_exit_state("BTC-USDC")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["entry_price"], "100")
+        self.assertEqual(loaded["peak_price"], "101")
+        self.assertEqual(loaded["active_stop_price"], "100.6465")
+        self.assertEqual(loaded["break_even_activated"], 1)
+        self.assertEqual(loaded["trailing_activated"], 1)
+        self.assertEqual(loaded["last_candle_ts"], 123456)
+
+    def test_upsert_replaces_older_state(self):
+        self.store.save_exit_state(self.state(ts=123456), updated_at_ms=123500)
+        self.store.save_exit_state(self.state(ts=123999), updated_at_ms=124000)
+        loaded = self.store.get_exit_state("BTC-USDC")
+        self.assertEqual(loaded["last_candle_ts"], 123999)
+
+    def test_delete_state_after_reconciled_close(self):
+        self.store.save_exit_state(self.state(), updated_at_ms=123500)
+        self.assertTrue(self.store.delete_exit_state("BTC-USDC"))
+        self.assertIsNone(self.store.get_exit_state("BTC-USDC"))
+        self.assertFalse(self.store.delete_exit_state("BTC-USDC"))
+
+    def test_rejects_non_usdc_instrument(self):
+        with self.assertRaisesRegex(ValueError, "USDC"):
+            self.store.save_exit_state(self.state("BTC-USDT"), updated_at_ms=123500)
+
+
+if __name__ == "__main__":
+    unittest.main()
