@@ -99,6 +99,13 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         self.assertEqual(protection.reconcile_calls, 2)
         orders.submit_limit_ioc.assert_called_once()
 
+    def test_returns_dust_without_submitting_when_fee_reserve_falls_below_minimum(self):
+        coordinator, _, orders = self.make_coordinator(quantity="0.0015")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
+        self.assertEqual(result.status, "DUST_REMAINS")
+        self.assertEqual(result.remaining_position, Decimal("0.0015"))
+        orders.submit_limit_ioc.assert_not_called()
+
     def test_rejects_stale_ticker(self):
         coordinator, _, orders = self.make_coordinator(ticker_age_ms=10_001)
         with self.assertRaisesRegex(ValueError, "stale"):
