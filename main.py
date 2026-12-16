@@ -547,6 +547,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="checks">
 <label><input type="checkbox" id="rsi_enabled"> RSI stratégia zapnutá</label>
 <label><input type="checkbox" id="rsi_only_confirmed"> Iba potvrdené sviečky</label>
+<label><input type="checkbox" id="rsi_sell_exit_enabled"> RSI SELL výstup aktívny</label>
 <label><input type="checkbox" id="rsi_smooth_enabled"> RSI smoothing</label>
 <label><input type="checkbox" id="require_fresh_buy_after_exit"> Vyžadovať nový BUY po SELL</label>
 <label><input type="checkbox" id="rsi_15m_filter_enabled"> 15M filter pre nižšie TF</label>
@@ -600,7 +601,7 @@ async function loadApexSettings(){
  }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('settingsMessage').textContent='Nastavenia sa nepodarilo načítať.';}
 }
 async function saveApexSettings(){
- const ids=['rsi_enabled','rsi_len','rsi_buy1_enabled','rsi_buy1_level','rsi_buy2_enabled','rsi_buy2_level','rsi_buy3_enabled','rsi_buy3_level','rsi_sell_level','rsi_only_confirmed','candle_type','rsi_smooth_enabled','rsi_smooth_type','rsi_smooth_len','require_fresh_buy_after_exit','reentry_cooldown_sec','rsi_15m_filter_enabled'];
+ const ids=['rsi_enabled','rsi_len','rsi_buy1_enabled','rsi_buy1_level','rsi_buy2_enabled','rsi_buy2_level','rsi_buy3_enabled','rsi_buy3_level','rsi_sell_level','rsi_only_confirmed','rsi_sell_exit_enabled','candle_type','rsi_smooth_enabled','rsi_smooth_type','rsi_smooth_len','require_fresh_buy_after_exit','reentry_cooldown_sec','rsi_15m_filter_enabled'];
  const payload={};
  ids.forEach(k=>{const el=document.getElementById(k);payload[k]=el.type==='checkbox'?el.checked:(el.type==='number'?Number(el.value):el.value);});
  const msg=document.getElementById('settingsMessage'); const btn=document.getElementById('saveApexSettings');
