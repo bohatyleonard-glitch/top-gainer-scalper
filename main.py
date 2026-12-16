@@ -509,6 +509,29 @@ def api_status(_: str = Depends(require_dashboard_auth)):
     )
 
 
+@app.get("/api/account/fee-profile")
+def get_account_fee_profile(instrument: str = "BTC-USDC", _: str = Depends(require_dashboard_auth)):
+    """Read-only OKX DEMO account fee settings for one allowed SPOT/USDC pair."""
+    if _client is None:
+        raise HTTPException(status_code=503, detail="OKX DEMO klient nie je inicializovaný.")
+    normalized = str(instrument or "").strip().upper()
+    if not normalized or len(normalized) > 32:
+        raise HTTPException(status_code=400, detail="Neplatný instrument.")
+    try:
+        profile = _client.get_spot_fee_profile(normalized)
+        return JSONResponse(
+            profile,
+            headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
+        )
+    except (ValueError, ConfigurationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OKX DEMO fee profil sa nepodarilo bezpečne načítať ({type(exc).__name__}).",
+        ) from exc
+
+
 @app.post("/api/orders")
 def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_auth)):
     if os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() != "1":
