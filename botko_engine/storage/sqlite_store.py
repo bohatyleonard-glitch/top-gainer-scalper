@@ -370,7 +370,10 @@ class SQLiteStore:
                     "SELECT fill_timestamp_ms FROM strategy_order_events WHERE client_order_id=? AND event_type=?",
                     (client_order_id, kind),
                 ).fetchone()
-                effective_ts = max(fill_ts, int(event["fill_timestamp_ms"]) if event else 0)
+                if event is not None and fill_ts <= int(event["fill_timestamp_ms"]):
+                    conn.commit()
+                    return True
+                effective_ts = fill_ts
                 state = conn.execute(
                     "SELECT * FROM strategy_runtime_state WHERE strategy_id=? AND instrument=?",
                     (intent["strategy_id"], intent["instrument"]),
