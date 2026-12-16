@@ -1,5 +1,6 @@
 import time
 import unittest
+from types import SimpleNamespace
 
 from botko_engine.strategy.apex_612 import (
     Apex612Settings,
@@ -8,6 +9,7 @@ from botko_engine.strategy.apex_612 import (
     compute_tradingview_rsi_series,
     smooth_rsi_series,
 )
+from botko_engine.strategy.filters.fibonacci import FibonacciBuyFilter, compute_fibonacci_levels
 
 
 class Apex612MathTests(unittest.TestCase):
@@ -45,6 +47,42 @@ class Apex612MathTests(unittest.TestCase):
         settings = Apex612Settings(candle_type="unknown")
         with self.assertRaises(ValueError):
             settings.validate()
+
+    def test_fibonacci_pivot_levels_are_computed_from_confirmed_swings(self):
+        candles = [
+            ["0", "5", "6", "4", "5", "0", "0", "0", "1"],
+            ["1", "9", "10", "8", "9", "0", "0", "0", "1"],
+            ["2", "6", "7", "5", "6", "0", "0", "0", "1"],
+            ["3", "4", "6", "3", "4", "0", "0", "0", "1"],
+            ["4", "5", "6", "4", "5", "0", "0", "0", "1"],
+            ["5", "6", "7", "5", "6", "0", "0", "0", "1"],
+            ["6", "5", "6", "4", "6", "0", "0", "0", "1"],
+        ]
+        levels = compute_fibonacci_levels(candles, pivot_len=1)
+        self.assertIsNotNone(levels)
+        self.assertAlmostEqual(levels["0.786"], 4.498)
+
+    def test_fibonacci_filter_requires_close_strictly_above_selected_line(self):
+        candles = [
+            ["0", "5", "6", "4", "5", "0", "0", "0", "1"],
+            ["1", "9", "10", "8", "9", "0", "0", "0", "1"],
+            ["2", "6", "7", "5", "6", "0", "0", "0", "1"],
+            ["3", "4", "6", "3", "4", "0", "0", "0", "1"],
+            ["4", "5", "6", "4", "5", "0", "0", "0", "1"],
+            ["5", "6", "7", "5", "6", "0", "0", "0", "1"],
+            ["6", "5", "6", "4", "6", "0", "0", "0", "1"],
+        ]
+        fib = FibonacciBuyFilter()
+        line = compute_fibonacci_levels(candles, 1)["0.786"]
+        self.assertTrue(fib.evaluate(candles, line + 0.01, pivot_len=1).allowed)
+        self.assertFalse(fib.evaluate(candles, line, pivot_len=1).allowed)
+        self.assertFalse(fib.evaluate(candles, line - 0.01, pivot_len=1).allowed)
+
+    def test_fibonacci_filter_fails_closed_when_pivots_are_unavailable(self):
+        candles = [["0", "5", "6", "4", "5", "0", "0", "0", "1"]]
+        result = FibonacciBuyFilter().evaluate(candles, 100.0, pivot_len=2)
+        self.assertFalse(result.allowed)
+        self.assertFalse(result.available)
 
     def test_default_cooldown_is_120_seconds(self):
         settings = Apex612Settings()
@@ -148,6 +186,46 @@ class Apex612EvaluationTests(unittest.TestCase):
         result = strategy.evaluate(self.SYMBOL, "15m")
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["buy_zone"], "BUY3 (52)")
+
+    def test_enabled_fibonacci_filter_blocks_rsi_buy_below_selected_line(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, fib_filter_enabled=True)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 39.0, 41.0)
+        strategy.fibonacci_filter.evaluate = lambda *args, **kwargs: SimpleNamespace(
+            allowed=False, reason="Cena uzavretej sviečky nie je nad zvolenou Fibonacci hladinou.",
+            selected_level="0.786", level_price=101.0, signal_price=100.0,
+        )
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertEqual(result["signal"], "BLOCKED")
+        self.assertIn("Fibonacci filter", result["block_reason"])
+        self.assertEqual(result["buy_zone"], "BUY2 (40)")
+
+    def test_disabled_fibonacci_filter_does_not_block_rsi_buy(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, fib_filter_enabled=False)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 39.0, 41.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["buy_zone"], "BUY2 (40)")
+
+    def test_price_crossing_fib_without_new_rsi_signal_does_not_buy(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, fib_filter_enabled=True)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 40.5, 41.0)
+        strategy.fibonacci_filter.evaluate = lambda *args, **kwargs: SimpleNamespace(
+            allowed=True, reason="Cena nad Fib.", selected_level="0.786",
+            level_price=99.0, signal_price=100.0,
+        )
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertNotEqual(result["signal"], "BUY")
 
     def test_no_buy_without_crossing_a_level(self):
         strategy = self.make_strategy()
