@@ -131,5 +131,36 @@ class OrderIntentStorageTests(unittest.TestCase):
             self.store.create_order_intent(invalid)
 
 
+    def test_two_store_instances_cannot_create_concurrent_unresolved_intents(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        second = SQLiteStore(self.store.database_path)
+        barrier = threading.Barrier(2)
+        outcomes = []
+        lock = threading.Lock()
+
+        def attempt(store, client_id):
+            barrier.wait(timeout=5)
+            try:
+                store.create_order_intent(self.intent(client_id))
+                result = "created"
+            except RuntimeError as exc:
+                result = "blocked" if "unresolved" in str(exc) else "unexpected"
+            with lock:
+                outcomes.append(result)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(attempt, self.store, "BKO-concurrent-A"),
+                pool.submit(attempt, second, "BKO-concurrent-B"),
+            ]
+            for future in futures:
+                future.result(timeout=10)
+
+        self.assertCountEqual(outcomes, ["created", "blocked"])
+        self.assertEqual(len(self.store.list_unresolved_order_intents()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
