@@ -1,0 +1,63 @@
+import tempfile
+import unittest
+
+from botko_engine.storage.sqlite_store import SQLiteStore
+
+
+class OrderIntentStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SQLiteStore(self.temp.name + "/botko.sqlite3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def intent(self, client_id="BKO123456789"):
+        return {
+            "client_order_id": client_id,
+            "instrument": "BTC-USDC",
+            "side": "buy",
+            "requested_size": "0.001",
+            "limit_price": "50000",
+            "created_at_ms": 1000,
+        }
+
+    def test_intent_is_durable_and_blocks_submission_until_reconciled(self):
+        self.store.create_order_intent(self.intent())
+        self.assertTrue(self.store.has_unresolved_order_intents())
+        loaded = self.store.get_order_intent("BKO123456789")
+        self.assertEqual(loaded["status"], "PREPARED")
+        self.assertEqual(loaded["instrument"], "BTC-USDC")
+
+        restarted = SQLiteStore(self.store.database_path)
+        self.assertTrue(restarted.has_unresolved_order_intents())
+        restarted.update_order_intent(
+            "BKO123456789", status="UNKNOWN", error="timeout", updated_at_ms=2000,
+        )
+        self.assertEqual(restarted.list_unresolved_order_intents()[0]["status"], "UNKNOWN")
+
+        restarted.update_order_intent(
+            "BKO123456789", status="RECONCILED", order_id="ord-1", updated_at_ms=3000,
+        )
+        self.assertFalse(restarted.has_unresolved_order_intents())
+        self.assertEqual(restarted.get_order_intent("BKO123456789")["order_id"], "ord-1")
+
+    def test_intent_ids_are_unique(self):
+        self.store.create_order_intent(self.intent())
+        with self.assertRaises(Exception):
+            self.store.create_order_intent(self.intent())
+
+    def test_rejects_non_usdc_or_non_spot_intent(self):
+        invalid = self.intent()
+        invalid["instrument"] = "BTC-USDT"
+        with self.assertRaisesRegex(ValueError, "USDC"):
+            self.store.create_order_intent(invalid)
+
+        invalid = self.intent("BKO123456790")
+        invalid["instrument"] = "BTC-USDC-SWAP"
+        with self.assertRaisesRegex(ValueError, "USDC"):
+            self.store.create_order_intent(invalid)
+
+
+if __name__ == "__main__":
+    unittest.main()
