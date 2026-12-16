@@ -135,6 +135,20 @@ class PositionProtectionServiceTests(unittest.TestCase):
                 updated_at_ms=1100,
             )
 
+
+    def test_repeated_confirmed_candle_is_idempotent(self):
+        service, store = self.service([buy_fill()])
+        candle = self.candle(1000, "100.2", "99.8")
+        first = service.process_confirmed_candle(
+            instrument="BTC-USDC", candle=candle, updated_at_ms=1100,
+        )
+        repeated = service.process_confirmed_candle(
+            instrument="BTC-USDC", candle=candle, updated_at_ms=1200,
+        )
+        self.assertEqual(first.status, "PROTECTED")
+        self.assertEqual(repeated.status, "NO_NEW_CANDLE")
+        self.assertEqual(store.exit_state["updated_at_ms"], 1100)
+
     def test_unknown_inventory_fails_closed(self):
         service, _ = self.service([sell_fill()])
         with self.assertRaisesRegex(RuntimeError, "opening inventory"):
