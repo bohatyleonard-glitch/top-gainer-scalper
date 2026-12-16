@@ -347,6 +347,8 @@ def snapshot() -> dict[str, Any]:
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
         "trading_enabled": False, "strategy": "APEX 6.12 RSI 3 ZONES – SIGNÁLY ONLY",
         "strategy_connected": _strategy is not None, "strategy_execution": "DISABLED",
+        "position_protection_mode": "MONITOR_ONLY",
+        "exit_order_submission": "DISABLED",
         "engine_running": bool(_runtime_status.get("engine_running")),
         "account_connected": bool(_runtime_status.get("account_connected")),
         "api_reachable": bool(_runtime_status.get("api_reachable")),
