@@ -505,7 +505,15 @@ h1{font-size:20px;letter-spacing:.13em;margin:0}.sub{color:var(--muted);font-siz
 .section{margin-top:20px;background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:20px}.section-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}.section h3{margin:0;font-size:14px;letter-spacing:.1em}
 .tag{font-size:11px;color:var(--amber);border:1px solid #68512e;border-radius:20px;padding:4px 9px}
 .pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}
-.notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}.bottom{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:18px}
+.notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}
+.settings-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.field{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:12px;font-weight:700}
+.field input,.field select{width:100%;padding:10px;background:#0b1421;border:1px solid #31425a;border-radius:8px;color:var(--text);font:inherit}
+.checks{display:flex;flex-wrap:wrap;gap:14px;margin:14px 0;color:var(--muted);font-size:13px}
+.checks label{display:flex;align-items:center;gap:7px}
+.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:15px}
+@media(max-width:850px){.settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.bottom{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:18px}
 button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer}button:hover{background:#194455}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.wrap{padding:18px 13px}.grid{grid-template-columns:1fr 1fr;gap:9px}.card{padding:13px;min-height:112px}.v{font-size:20px}.hero{padding:18px}.hero-status{text-align:left}}
 </style></head>
@@ -524,6 +532,32 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Manuálny modul pripravený, zatiaľ uzamknutý</div></div>
 <div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
 <div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" style="color:var(--amber)">OFF</div><div class="hint">Bez stratégie sa automatické BUY / SELL nespúšťa</div></div>
+</section>
+<section class="section">
+<div class="section-head"><h3>STRATÉGIA APEX 6.12 RSI · NASTAVENIA</h3><span class="tag" id="strategySaved">NAČÍTAVAM…</span></div>
+<p class="notice">Konfigurácia patrí samostatne stratégii APEX 6.12 RSI. Uložené hodnoty sa obnovia po reštarte Botka.</p>
+<div class="checks">
+<label><input type="checkbox" id="rsi_enabled"> RSI stratégia zapnutá</label>
+<label><input type="checkbox" id="rsi_only_confirmed"> Iba potvrdené sviečky</label>
+<label><input type="checkbox" id="rsi_smooth_enabled"> RSI smoothing</label>
+<label><input type="checkbox" id="require_fresh_buy_after_exit"> Vyžadovať nový BUY po SELL</label>
+<label><input type="checkbox" id="rsi_15m_filter_enabled"> 15M filter pre nižšie TF</label>
+<label><input type="checkbox" id="rsi_buy1_enabled"> BUY1 aktívny</label>
+<label><input type="checkbox" id="rsi_buy2_enabled"> BUY2 aktívny</label>
+<label><input type="checkbox" id="rsi_buy3_enabled"> BUY3 aktívny</label>
+</div>
+<div class="settings-grid">
+<label class="field">RSI dĺžka<input id="rsi_len" type="number" min="2" max="100" step="1"></label>
+<label class="field">BUY1 hladina<input id="rsi_buy1_level" type="number" min="0" max="100" step="0.1"></label>
+<label class="field">BUY2 hladina<input id="rsi_buy2_level" type="number" min="0" max="100" step="0.1"></label>
+<label class="field">BUY3 hladina<input id="rsi_buy3_level" type="number" min="0" max="100" step="0.1"></label>
+<label class="field">SELL hladina<input id="rsi_sell_level" type="number" min="0" max="100" step="0.1"></label>
+<label class="field">Typ sviečok<select id="candle_type"><option value="normal">Normal</option><option value="heikin_ashi">Heikin Ashi</option></select></label>
+<label class="field">RSI smoothing<select id="rsi_smooth_type"><option value="SMA">SMA</option><option value="EMA">EMA</option><option value="RMA">RMA</option></select></label>
+<label class="field">Smoothing dĺžka<input id="rsi_smooth_len" type="number" min="1" max="30" step="1"></label>
+<label class="field">Pauza po obchode (sekundy)<input id="reentry_cooldown_sec" type="number" min="0" max="86400" step="1"></label>
+</div>
+<div class="actions"><button id="saveApexSettings" onclick="saveApexSettings()">ULOŽIŤ NASTAVENIA</button><span class="notice" id="settingsMessage" role="status">Zmeny sa použijú až po úspešnom uložení.</span></div>
 </section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
@@ -547,7 +581,33 @@ async function refreshStatus(){
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
+async function loadApexSettings(){
+ const status=document.getElementById('strategySaved');
+ try{
+  const r=await fetch('/api/strategies/apex_612_rsi/settings',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json(); const s=d.settings;
+  Object.keys(s).forEach(k=>{const el=document.getElementById(k);if(!el)return;if(el.type==='checkbox')el.checked=!!s[k];else el.value=s[k];});
+  status.textContent=d.saved?'ULOŽENÉ V SQLITE':'PREDVOLENÉ HODNOTY';
+ }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('settingsMessage').textContent='Nastavenia sa nepodarilo načítať.';}
+}
+async function saveApexSettings(){
+ const ids=['rsi_enabled','rsi_len','rsi_buy1_enabled','rsi_buy1_level','rsi_buy2_enabled','rsi_buy2_level','rsi_buy3_enabled','rsi_buy3_level','rsi_sell_level','rsi_only_confirmed','candle_type','rsi_smooth_enabled','rsi_smooth_type','rsi_smooth_len','require_fresh_buy_after_exit','reentry_cooldown_sec','rsi_15m_filter_enabled'];
+ const payload={};
+ ids.forEach(k=>{const el=document.getElementById(k);payload[k]=el.type==='checkbox'?el.checked:(el.type==='number'?Number(el.value):el.value);});
+ const msg=document.getElementById('settingsMessage'); const btn=document.getElementById('saveApexSettings');
+ btn.disabled=true;msg.textContent='Ukladám nastavenia…';
+ try{
+  const r=await fetch('/api/strategies/apex_612_rsi/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||'Uloženie zlyhalo.');
+  msg.textContent='Nastavenia boli uložené do SQLite a stratégia ich používa.';
+  document.getElementById('strategySaved').textContent='ULOŽENÉ V SQLITE';
+ }catch(e){msg.textContent=e.message||'Nastavenia sa nepodarilo uložiť.';}
+ finally{btn.disabled=false;}
+}
 refreshStatus();
+loadApexSettings();
 </script></body></html>"""
 
 
