@@ -87,6 +87,28 @@ class OrderIntentStorageTests(unittest.TestCase):
         )
         self.assertEqual(self.store.get_order_intent("BKO123456789")["order_id"], "ord-1")
 
+
+    def test_rejects_invalid_size_price_and_timestamp(self):
+        for field, value in (
+            ("requested_size", "0"),
+            ("requested_size", "-1"),
+            ("requested_size", "NaN"),
+            ("limit_price", "Infinity"),
+            ("limit_price", "0"),
+            ("created_at_ms", 0),
+        ):
+            invalid = self.intent("BKO" + str(abs(hash((field, value))))[:12])
+            invalid[field] = value
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(ValueError):
+                    self.store.create_order_intent(invalid)
+
+    def test_rejects_empty_base_instrument(self):
+        invalid = self.intent()
+        invalid["instrument"] = "-USDC"
+        with self.assertRaisesRegex(ValueError, "USDC"):
+            self.store.create_order_intent(invalid)
+
     def test_rejects_non_usdc_or_non_spot_intent(self):
         invalid = self.intent()
         invalid["instrument"] = "BTC-USDT"
