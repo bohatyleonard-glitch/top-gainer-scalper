@@ -52,6 +52,16 @@ class OrderIntentStorageTests(unittest.TestCase):
             self.store.create_order_intent(self.intent())
 
 
+    def test_second_unresolved_intent_is_rejected_atomically(self):
+        self.store.create_order_intent(self.intent("BKO-first"))
+        with self.assertRaisesRegex(RuntimeError, "unresolved"):
+            self.store.create_order_intent(self.intent("BKO-second"))
+        self.assertEqual(
+            [row["client_order_id"] for row in self.store.list_unresolved_order_intents()],
+            ["BKO-first"],
+        )
+
+
     def test_rejects_skipped_or_regressive_state_transitions(self):
         self.store.create_order_intent(self.intent())
         with self.assertRaisesRegex(ValueError, "transition"):
