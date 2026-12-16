@@ -99,7 +99,7 @@ class OrderServiceTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "exceeds Botko's reconciled position"):
             service.submit_limit_ioc(
-                instrument="BTC-USDC", side="sell", size="0.03", price="50000"
+                instrument="BTC-USDC", side="sell", size="0.03", price="1000"
             )
         okx.place_limit_ioc_order.assert_not_called()
 
