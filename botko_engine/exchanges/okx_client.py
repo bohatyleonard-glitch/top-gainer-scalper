@@ -322,6 +322,12 @@ class OKXClient:
             "fee_currency_policy": (
                 "received_currency" if fee_type == "0" else "quote_currency"
             ),
+            # For SPOT SELL, feeType=0 means the currency received (the quote
+            # asset); feeType=1 explicitly means quote currency. This is a
+            # descriptive account-policy field only: confirmed fill feeCcy
+            # remains authoritative and this snapshot does not authorize sizing.
+            "sell_fee_currency_policy": "quote_currency",
+            "sell_fee_currency": instrument.split("-", 1)[1],
             "account_config": config["data"][0],
             "trade_fee": rates["data"][0],
             "sizing_authorized": False,
