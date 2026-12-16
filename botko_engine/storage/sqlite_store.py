@@ -218,16 +218,39 @@ class SQLiteStore:
                    "RECONCILED", "REJECTED"}
         if status not in allowed:
             raise ValueError("Invalid order intent status")
+        transitions = {
+            "PREPARED": {"PREPARED", "UNKNOWN", "ACKNOWLEDGED_PENDING_ACCOUNTING", "REJECTED"},
+            "UNKNOWN": {"UNKNOWN", "ACKNOWLEDGED_PENDING_ACCOUNTING"},
+            "ACKNOWLEDGED_PENDING_ACCOUNTING": {"ACKNOWLEDGED_PENDING_ACCOUNTING", "RECONCILED"},
+            "RECONCILED": {"RECONCILED"},
+            "REJECTED": {"REJECTED"},
+        }
         with closing(self.connect()) as conn:
             with conn:
-                cursor = conn.execute(
+                current = conn.execute(
+                    "SELECT status,order_id,updated_at_ms FROM order_intents WHERE client_order_id=?",
+                    (client_order_id,),
+                ).fetchone()
+                if current is None:
+                    raise ValueError("Order intent does not exist")
+                if status not in transitions.get(current["status"], set()):
+                    raise ValueError(
+                        f"Invalid order intent transition: {current['status']} -> {status}"
+                    )
+                timestamp = int(updated_at_ms)
+                if timestamp < int(current["updated_at_ms"]):
+                    raise ValueError("Order intent update timestamp cannot move backwards")
+                effective_order_id = str(order_id or current["order_id"] or "")
+                if current["order_id"] and order_id and str(order_id) != current["order_id"]:
+                    raise ValueError("Order intent ordId cannot be changed once assigned")
+                if status in {"ACKNOWLEDGED_PENDING_ACCOUNTING", "RECONCILED"} and not effective_order_id:
+                    raise ValueError("Acknowledged order intent requires an OKX ordId")
+                conn.execute(
                     """UPDATE order_intents SET status=?,order_id=?,error=?,updated_at_ms=?
                        WHERE client_order_id=?""",
-                    (status, str(order_id or ""), str(error or "")[:500],
-                     int(updated_at_ms), client_order_id),
+                    (status, effective_order_id, str(error or "")[:500],
+                     timestamp, client_order_id),
                 )
-                if cursor.rowcount != 1:
-                    raise ValueError("Order intent does not exist")
 
     def get_order_intent(self, client_order_id: str) -> dict | None:
         with closing(self.connect()) as conn:
