@@ -46,8 +46,6 @@ class DecisionEngine:
         account: dict,
         market: dict,
         exchange_rules: dict,
-        total_exposure_usdc: Any = "0",
-        open_positions: int = 0,
     ) -> Decision:
         pair = str(instrument or "").strip().upper()
         if not pair.endswith("-USDC") or pair.count("-") != 1:
@@ -90,6 +88,10 @@ class DecisionEngine:
             return Decision(pair, signal, False, False,
                             "BUY blocked: reconciled position already exists", raw_signal, position_view)
 
+        total_exposure = _positive(account.get("total_exposure_usdc"), "total exposure", allow_zero=True)
+        open_positions = account.get("open_positions")
+        if isinstance(open_positions, bool) or not isinstance(open_positions, int) or open_positions < 0:
+            raise ValueError("Invalid open positions count")
         price = _positive(market.get("price"), "market price")
         stop = _positive(market.get("stop_price"), "stop price")
         available = _positive(account.get("available_usdc"), "available USDC", allow_zero=True)
@@ -105,7 +107,7 @@ class DecisionEngine:
             entry_price=price,
             stop_price=stop,
             current_position_usdc=position.cost_basis_usdc,
-            total_exposure_usdc=_positive(total_exposure_usdc, "total exposure", allow_zero=True),
+            total_exposure_usdc=total_exposure,
             open_positions=open_positions,
             lot_size=lot,
             min_size=minimum,
