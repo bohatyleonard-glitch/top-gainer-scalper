@@ -81,6 +81,20 @@ CREATE TABLE IF NOT EXISTS movements (
     UNIQUE(exchange, account_mode, movement_id)
 );
 CREATE INDEX IF NOT EXISTS idx_movements_timestamp ON movements(timestamp_ms);
+
+CREATE TABLE IF NOT EXISTS exit_states (
+    instrument TEXT PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
+    entry_price TEXT NOT NULL,
+    peak_price TEXT NOT NULL,
+    active_stop_price TEXT NOT NULL,
+    break_even_activated INTEGER NOT NULL DEFAULT 0,
+    trailing_activated INTEGER NOT NULL DEFAULT 0,
+    last_candle_ts INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
 """
 
 class SQLiteStore:
@@ -296,3 +310,59 @@ class SQLiteStore:
         query += " ORDER BY timestamp_ms ASC, movement_id ASC"
         with closing(self.connect()) as conn:
             return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+
+    def save_exit_state(self, state, updated_at_ms: int) -> None:
+        """Atomically persist one DEMO exit state after a confirmed candle."""
+        instrument = str(state.instrument or "").strip().upper()
+        if not instrument.endswith("-USDC") or instrument.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT exit states can be persisted")
+        if int(state.last_candle_ts) <= 0 or int(updated_at_ms) <= 0:
+            raise ValueError("Exit state timestamps must be positive")
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO exit_states
+                    (instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
+                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(instrument) DO UPDATE SET
+                      account_mode=excluded.account_mode, exchange=excluded.exchange,
+                      entry_price=excluded.entry_price, peak_price=excluded.peak_price,
+                      active_stop_price=excluded.active_stop_price,
+                      break_even_activated=excluded.break_even_activated,
+                      trailing_activated=excluded.trailing_activated,
+                      last_candle_ts=excluded.last_candle_ts,
+                      updated_at_ms=excluded.updated_at_ms""",
+                    (instrument, "DEMO", "OKX", str(state.entry_price), str(state.peak_price),
+                     str(state.active_stop_price), int(bool(state.break_even_activated)),
+                     int(bool(state.trailing_activated)), int(state.last_candle_ts), int(updated_at_ms)),
+                )
+
+    def get_exit_state(self, instrument: str) -> dict | None:
+        """Load the last persisted DEMO exit state for an instrument."""
+        pair = str(instrument or "").strip().upper()
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT exit states can be loaded")
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                """SELECT instrument,entry_price,peak_price,active_stop_price,
+                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms
+                   FROM exit_states
+                   WHERE instrument=? AND account_mode='DEMO' AND exchange='OKX'""",
+                (pair,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def delete_exit_state(self, instrument: str) -> bool:
+        """Delete exit state only after the position is independently reconciled closed."""
+        pair = str(instrument or "").strip().upper()
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT exit states can be deleted")
+        with closing(self.connect()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM exit_states WHERE instrument=? AND account_mode='DEMO' AND exchange='OKX'",
+                    (pair,),
+                )
+                return cursor.rowcount == 1
