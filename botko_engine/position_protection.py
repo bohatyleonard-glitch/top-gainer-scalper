@@ -76,6 +76,26 @@ class PositionProtectionService:
                 pair, "BLOCKED", "Fill-ledger position has invalid quantity or average entry",
                 position, None,
             )
+        if record is not None:
+            candle_ts = candle.get("timestamp_ms") if isinstance(candle, dict) else None
+            if isinstance(candle_ts, bool) or not isinstance(candle_ts, int) or candle_ts <= 0:
+                raise ValueError("Invalid confirmed candle timestamp")
+            stored_ts = record.get("last_candle_ts")
+            if isinstance(stored_ts, bool) or not isinstance(stored_ts, int) or stored_ts <= 0:
+                return ProtectionResult(
+                    pair, "BLOCKED", "Persisted protective state has an invalid timestamp",
+                    position, None,
+                )
+            if candle_ts == stored_ts:
+                return ProtectionResult(
+                    pair, "NO_NEW_CANDLE", "Latest confirmed candle was already processed",
+                    position, None,
+                )
+            if candle_ts < stored_ts:
+                return ProtectionResult(
+                    pair, "BLOCKED", "Received candle is older than persisted protective state",
+                    position, None,
+                )
         state = ExitState.from_record(record) if record is not None else None
         if state is not None:
             if state.instrument != pair or state.entry_price != position.average_entry_price:
