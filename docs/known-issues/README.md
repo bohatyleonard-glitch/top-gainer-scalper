@@ -7,11 +7,11 @@ Tento priečinok je centrálny zoznam technických otázok Botko Engine. Každá
 - Miesto: botko_engine/orders/service.py, botko_engine/exit_order_coordinator.py.
 - Pozorovanie: SELL sizing a kontrola voľného base zostatku používajú pevnú 1 % rezervu. Pri base-currency fee môže byť ochranná; pri quote-currency fee môže zbytočne obmedziť predaj.
 - Riziko: reziduálna pozícia alebo dust po ochrannom SELL; odstránenie rezervy bez presnej znalosti poplatku môže viesť k odmietnutiu objednávky alebo nekonzistentnému inventáru.
-- Aktuálne opatrenie: nemeníme produkčnú logiku, kým neoveríme OKX EEA DEMO fee režim a skutočné fee / feeCcy na fill-och.
+- Aktuálne opatrenie: 1 % rezerva zostáva zachovaná. Jej výpočet je centralizovaný v `botko_engine/fee_policy.py` a používa ho OrderService aj ExitOrderCoordinator, aby sa sizing a kontrola zostatku nerozišli. Refaktor nemení výšku rezervy ani neoprávňuje sizing podľa odhadovaného fee profilu.
 - Nové zistenie z OKX API dokumentácie: `GET /api/v5/account/config` vracia `feeType`; `0` znamená poplatok v mene prijatej z obchodu, `1` v quote mene (pre SPOT). Pri SELL SPOT teda oba režimy štandardne smerujú poplatok do quote meny USDC; pri BUY môže byť pri `feeType=0` poplatok v prijatej base mene. Každý fill však musí byť účtovaný podľa skutočného `feeCcy`, nie podľa predpokladu.
 - Implementované read-only metódy `get_account_config()`, `get_spot_trade_fee_rates()` a `get_spot_fee_profile()`; snapshot výslovne nemá oprávnenie meniť sizing (`sizing_authorized=False`). Ešte nie je overené na reálnom OKX DEMO účte.
 - Pridaný autentifikovaný GET endpoint `/api/account/fee-profile?instrument=BTC-USDC` na prečítanie profilu z dashboardu. Endpoint nemení nastavenie účtu ani neposiela objednávky. Jeho funkčnosť voči reálnemu EEA DEMO účtu čaká na test v prostredí s platnými DEMO API údajmi.
-- Ďalší krok: testovať OrderService SELL s base aj USDC fee; potom navrhnúť fee-aware sizing a pravidlá pre zvyškovú pozíciu.
+- Testy pokrývajú SELL fill s base aj USDC fee, ale 1 % rezerva môže ponechať zvyškovú pozíciu pri quote-fee. Ďalší krok: overiť profil na skutočnom OKX EEA DEMO účte a až potom navrhnúť bezpečný postup na úplné uzatvorenie bez prekročenia inventára.
 - Stav: OPEN.
 
 ## OPEN – automatický ochranný SELL nie je zapojený do hlavného cyklu
