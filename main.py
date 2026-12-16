@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import secrets
+import threading
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -54,6 +55,7 @@ _runtime_status: dict[str, Any] = {
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
+_strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
@@ -155,6 +157,7 @@ class ApexRSIConfigRequest(BaseModel):
     rsi_buy3_level: float = Field(default=52.0, ge=0, le=100)
     rsi_sell_level: float = Field(default=70.0, ge=0, le=100)
     rsi_only_confirmed: bool = True
+    rsi_sell_exit_enabled: bool = True
     candle_type: str = Field(default="normal", pattern="^(normal|heikin_ashi)$")
     rsi_smooth_enabled: bool = True
     rsi_smooth_type: str = Field(default="SMA", pattern="^(SMA|EMA|RMA)$")
@@ -305,6 +308,7 @@ def _apex_settings_payload(settings: Apex612Settings) -> dict[str, Any]:
         "rsi_buy3_level": settings.rsi_buy3_level,
         "rsi_sell_level": settings.rsi_sell_level,
         "rsi_only_confirmed": settings.rsi_only_confirmed,
+        "rsi_sell_exit_enabled": settings.rsi_sell_exit_enabled,
         "candle_type": settings.candle_type,
         "rsi_smooth_enabled": settings.rsi_smooth_enabled,
         "rsi_smooth_type": settings.rsi_smooth_type,
@@ -348,7 +352,8 @@ def update_apex_settings(payload: ApexRSIConfigRequest, _: str = Depends(require
         candidate.validate()
         _validate_apex_levels(candidate)
         _store.save_strategy_config("apex_612_rsi", _apex_settings_payload(candidate), int(time.time() * 1000))
-        _strategy.settings = candidate
+        with _strategy_lock:
+            _strategy.settings = candidate
         return {"status": "saved", "strategy_id": "apex_612_rsi",
                 "settings": _apex_settings_payload(candidate)}
     except ValueError as exc:
@@ -362,7 +367,8 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=503, detail="APEX stratégia alebo OKX klient nie je pripravený.")
     try:
         instrument = _client.require_account_allowed_usdc_spot_pair(payload.instrument)
-        result = await asyncio.to_thread(_strategy.evaluate, instrument, payload.timeframe.lower())
+        with _strategy_lock:
+            result = await asyncio.to_thread(_strategy.evaluate, instrument, payload.timeframe.lower())
         return JSONResponse({**result, "mode": "DEMO", "order_submitted": False,
                              "execution_enabled": False}, headers={"Cache-Control": "no-store"})
     except (ValueError, RuntimeError) as exc:
