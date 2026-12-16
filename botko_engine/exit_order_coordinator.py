@@ -62,7 +62,7 @@ class ExitOrderCoordinator:
         row = rows[0]
         if str(row.get("instId") or "").upper() != instrument:
             raise ValueError("OKX ticker instrument mismatch; protective SELL blocked")
-        price = _positive_decimal(row.get("last"), "OKX ticker last price")
+        price = _positive_decimal(row.get("bidPx"), "OKX ticker best bid price")
         raw_ts = row.get("ts")
         if isinstance(raw_ts, bool):
             raise ValueError("Invalid OKX ticker timestamp")
