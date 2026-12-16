@@ -37,7 +37,7 @@ class DecisionEngineTests(unittest.TestCase):
             max_total_exposure_usdc=Decimal("300"), max_open_positions=4,
             risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"),
         ))
-        self.account = {"mode": "DEMO", "available_usdc": "1000", "equity_usdc": "10000"}
+        self.account = {"mode": "DEMO", "available_usdc": "1000", "equity_usdc": "10000", "total_exposure_usdc": "0", "open_positions": 0}
         self.market = {"valid": True, "price": "100", "stop_price": "99"}
         self.rules = {"lotSz": "0.001", "minSz": "0.001", "minNotional": "1"}
 
@@ -64,7 +64,7 @@ class DecisionEngineTests(unittest.TestCase):
 
     def test_buy_blocked_by_risk_manager(self):
         result = self.evaluate(self.engine(), account={
-            "mode": "DEMO", "available_usdc": "0", "equity_usdc": "10000"})
+            "mode": "DEMO", "available_usdc": "0", "equity_usdc": "10000", "total_exposure_usdc": "0", "open_positions": 0})
         self.assertFalse(result.approved)
         self.assertFalse(result.executable)
         self.assertIsNotNone(result.risk)
