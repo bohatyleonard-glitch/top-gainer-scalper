@@ -7,6 +7,7 @@ source. Execution and accounting remain in Botko's independent modules.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Callable, Any
 import time
 
@@ -50,6 +51,21 @@ class Apex612Settings:
             raise ValueError("Fibonacci pivot length musí byť v rozsahu 1 až 10.")
         if str(self.fib_selected_level) not in {"0.50", "0.618", "0.786", "1.272"}:
             raise ValueError("Nepodporovaná Fibonacci nákupná hladina.")
+
+        # Persisted settings and direct Python callers must receive the same
+        # finite-number protection as the dashboard API's constrained fields.
+        numeric_levels = (
+            self.rsi_buy1_level,
+            self.rsi_buy2_level,
+            self.rsi_buy3_level,
+            self.rsi_sell_level,
+        )
+        if any(not math.isfinite(float(level)) or not 0.0 <= float(level) <= 100.0
+               for level in numeric_levels):
+            raise ValueError("RSI hladiny musia byť konečné čísla v rozsahu 0 až 100.")
+        cooldown = float(self.reentry_cooldown_sec)
+        if not math.isfinite(cooldown) or not 0.0 <= cooldown <= 86400.0:
+            raise ValueError("Cooldown musí byť konečné číslo v rozsahu 0 až 86400 sekúnd.")
 
 
 def _f(value: Any, default: float = 0.0) -> float:
