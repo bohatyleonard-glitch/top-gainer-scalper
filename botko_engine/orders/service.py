@@ -76,6 +76,25 @@ class OrderService:
                 "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting,
                 "intent_status": final_status}
 
+    def reconcile_pending_intents(self) -> list[dict]:
+        """Resolve every persisted ambiguous/prepared order without issuing new POSTs."""
+        results = []
+        for intent in self.store.list_unresolved_order_intents():
+            try:
+                result = self.reconcile_by_client_id(
+                    instrument=intent["instrument"],
+                    client_order_id=intent["client_order_id"],
+                )
+            except Exception as exc:
+                result = {
+                    "resolved": False, "mode": "DEMO",
+                    "instrument": intent["instrument"],
+                    "clOrdId": intent["client_order_id"],
+                    "error": type(exc).__name__,
+                }
+            results.append(result)
+        return results
+
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
             now = time.monotonic()
