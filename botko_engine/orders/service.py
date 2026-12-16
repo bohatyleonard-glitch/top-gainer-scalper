@@ -5,6 +5,7 @@ import time
 import threading
 
 from botko_engine.exchanges.okx_client import OKXError
+from botko_engine.fee_policy import max_sellable_base, required_base_balance
 
 
 def _d(value, field):
@@ -168,7 +169,7 @@ class OrderService:
             # Reserve up to 1% of base inventory for a possible base-currency
             # execution fee. This deliberately leaves a small residual rather
             # than risking a negative ledger position on a full-size SELL.
-            max_sell_size = _floor_step(position.quantity / Decimal("1.01"), lot)
+            max_sell_size = max_sellable_base(position.quantity, lot)
             if not position.is_open or normalized_size > max_sell_size:
                 raise ValueError(
                     f"SELL exceeds fee-reserved Botko inventory: requested {normalized_size}, "
@@ -179,7 +180,7 @@ class OrderService:
         details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
         detail = next((x for x in details if str(x.get("ccy") or "").upper() == currency), None)
         available = Decimal(str((detail or {}).get("availBal") or "0"))
-        required = quote_value * Decimal("1.01") if side == "buy" else normalized_size * Decimal("1.01")
+        required = quote_value * Decimal("1.01") if side == "buy" else required_base_balance(normalized_size)
         if available < required:
             raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
 
