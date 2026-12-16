@@ -104,6 +104,31 @@ class OrderServiceTests(unittest.TestCase):
         okx.place_limit_ioc_order.assert_not_called()
 
 
+    def test_strategy_sell_is_limited_to_strategy_owned_inventory(self):
+        service, okx, _ = self.make_service()
+
+        class StrategyAwarePositions(MemoryPositionManager):
+            def get_strategy_position(self, strategy_id, instrument):
+                self.strategy_lookup = (strategy_id, instrument)
+                return SimpleNamespace(
+                    instrument=instrument, quantity=Decimal("0.001"),
+                    is_open=True,
+                )
+
+        positions = StrategyAwarePositions(Decimal("0.02"))
+        service.positions = positions
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
+        }
+        with self.assertRaisesRegex(ValueError, "fee-reserved strategy inventory"):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="sell", size="0.002", price="1000",
+                strategy_id="apex_612_rsi", signal_candle_ts="1700000000000",
+                signal_id="apex_612_rsi:BTC-USDC:1700000000000:SELL",
+            )
+        self.assertEqual(positions.strategy_lookup, ("apex_612_rsi", "BTC-USDC"))
+        okx.place_limit_ioc_order.assert_not_called()
+
     def test_sell_reserves_base_fee_buffer_from_full_position(self):
         service, okx, _ = self.make_service()
         service.positions = MemoryPositionManager(Decimal("0.02"))

@@ -172,14 +172,20 @@ class OrderService:
         if side == "sell":
             if self.positions is None:
                 raise RuntimeError("SELL is blocked: fill-ledger PositionManager is required")
-            position = self.positions.get_position(instrument)
+            # Strategy orders may consume only their own fill-attributed
+            # inventory. Manual orders continue to use the aggregate Botko ledger.
+            position = (
+                self.positions.get_strategy_position(strategy_id, instrument)
+                if strategy_id else self.positions.get_position(instrument)
+            )
             # Reserve up to 1% of base inventory for a possible base-currency
             # execution fee. This deliberately leaves a small residual rather
             # than risking a negative ledger position on a full-size SELL.
             max_sell_size = max_sellable_base(position.quantity, lot)
+            ownership = "strategy" if strategy_id else "Botko"
             if not position.is_open or normalized_size > max_sell_size:
                 raise ValueError(
-                    f"SELL exceeds fee-reserved Botko inventory: requested {normalized_size}, "
+                    f"SELL exceeds fee-reserved {ownership} inventory: requested {normalized_size}, "
                     f"maximum {max_sell_size}, ledger quantity {position.quantity}"
                 )
         balance = self.okx.get_balance(currency)
