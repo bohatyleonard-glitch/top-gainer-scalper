@@ -292,5 +292,51 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(kwargs["headers"]["x-simulated-trading"], "1")
 
 
+    def test_spot_fee_profile_reads_demo_fee_type_and_current_fee_group(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        session = Mock()
+        public = Mock()
+        public.json.return_value = {"code": "0", "data": [
+            {"instType": "SPOT", "instId": "BTC-USDC", "quoteCcy": "USDC", "state": "live"},
+        ]}
+        account_instruments = Mock()
+        account_instruments.json.return_value = {"code": "0", "data": [
+            {"instType": "SPOT", "instId": "BTC-USDC", "quoteCcy": "USDC",
+             "tradeQuoteCcyList": ["USDC"]},
+        ]}
+        account_config = Mock()
+        account_config.json.return_value = {"code": "0", "data": [{"feeType": "1"}]}
+        fee_rates = Mock()
+        fee_rates.json.return_value = {"code": "0", "data": [{
+            "instType": "SPOT", "feeGroup": [
+                {"groupId": "1", "maker": "-0.0008", "taker": "-0.001"}
+            ], "ts": "1760000000000",
+        }]}
+        session.request.side_effect = [public, account_instruments, account_config, fee_rates]
+        client = OKXClient(settings, session=session, min_request_interval=0)
+        profile = client.get_spot_fee_profile("BTC-USDC")
+        self.assertEqual(profile["mode"], "DEMO")
+        self.assertEqual(profile["fee_type"], "1")
+        self.assertEqual(profile["fee_currency_policy"], "quote_currency")
+        self.assertFalse(profile["sizing_authorized"])
+        self.assertEqual(profile["trade_fee"]["feeGroup"][0]["taker"], "-0.001")
+        self.assertEqual(session.request.call_args_list[2].args[1],
+                         "https://eea.okx.com/api/v5/account/config")
+        self.assertEqual(session.request.call_args_list[3].args[1],
+                         "https://eea.okx.com/api/v5/account/trade-fee?instType=SPOT&instId=BTC-USDC")
+        for call in session.request.call_args_list[1:]:
+            self.assertEqual(call.kwargs["headers"]["x-simulated-trading"], "1")
+
+    def test_account_config_rejects_unknown_fee_type(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        session = Mock()
+        response = Mock()
+        response.json.return_value = {"code": "0", "data": [{"feeType": "2"}]}
+        session.request.return_value = response
+        client = OKXClient(settings, session=session, min_request_interval=0)
+        with self.assertRaisesRegex(Exception, "recognized SPOT feeType"):
+            client.get_account_config()
+
+
 if __name__ == "__main__":
     unittest.main()
