@@ -86,7 +86,7 @@ class OrderServiceTests(unittest.TestCase):
 
     def test_reconcile_by_client_id_only_reads_and_syncs_existing_order(self):
         service, okx, accounting = self.make_service()
-        okx.get_order_by_client_id.return_value = {"code": "0", "data": [{"ordId": "ord-2"}]}
+        okx.get_order_by_client_id.return_value = {"code": "0", "data": [{"ordId": "ord-2", "clOrdId": "BKO123456789", "instId": "BTC-USDC"}]}
         accounting.store.create_order_intent({
             "client_order_id": "BKO123456789", "instrument": "BTC-USDC", "side": "buy",
             "requested_size": "0.001", "limit_price": "50000", "created_at_ms": 1,
@@ -97,6 +97,50 @@ class OrderServiceTests(unittest.TestCase):
         okx.place_limit_ioc_order.assert_not_called()
         accounting.sync_order.assert_called_once_with("BTC-USDC", "ord-2")
 
+
+
+    def test_reconcile_requires_persisted_intent(self):
+        service, okx, _ = self.make_service()
+        with self.assertRaisesRegex(ValueError, "Neznámy clOrdId"):
+            service.reconcile_by_client_id(
+                instrument="BTC-USDC", client_order_id="BKO123456789"
+            )
+        okx.get_order_by_client_id.assert_not_called()
+
+    def test_reconcile_rejects_mismatched_exchange_client_id(self):
+        service, okx, accounting = self.make_service()
+        accounting.store.create_order_intent({
+            "client_order_id": "BKO123456789", "instrument": "BTC-USDC", "side": "buy",
+            "requested_size": "0.001", "limit_price": "50000", "created_at_ms": 1,
+        })
+        okx.get_order_by_client_id.return_value = {
+            "code": "0", "data": [{
+                "ordId": "ord-2", "clOrdId": "BKOOTHER123", "instId": "BTC-USDC"
+            }]
+        }
+        with self.assertRaisesRegex(Exception, "clOrdId does not match"):
+            service.reconcile_by_client_id(
+                instrument="BTC-USDC", client_order_id="BKO123456789"
+            )
+        accounting.sync_order.assert_not_called()
+        okx.place_limit_ioc_order.assert_not_called()
+
+    def test_reconcile_rejects_mismatched_exchange_instrument(self):
+        service, okx, accounting = self.make_service()
+        accounting.store.create_order_intent({
+            "client_order_id": "BKO123456789", "instrument": "BTC-USDC", "side": "buy",
+            "requested_size": "0.001", "limit_price": "50000", "created_at_ms": 1,
+        })
+        okx.get_order_by_client_id.return_value = {
+            "code": "0", "data": [{
+                "ordId": "ord-2", "clOrdId": "BKO123456789", "instId": "ETH-USDC"
+            }]
+        }
+        with self.assertRaisesRegex(Exception, "instrument does not match"):
+            service.reconcile_by_client_id(
+                instrument="BTC-USDC", client_order_id="BKO123456789"
+            )
+        accounting.sync_order.assert_not_called()
 
     def test_intent_is_persisted_before_exchange_post(self):
         service, okx, accounting = self.make_service()
