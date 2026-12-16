@@ -207,12 +207,16 @@ class Apex612Strategy:
             elif self.last_buy_candle.get(coin) == candle_ts:
                 block = "Čakám na nový RSI BUY signál po predaji"
             elif s.require_fresh_buy_after_exit and self.awaiting_fresh_buy.get(coin, False):
-                if self.rsi_was_below_buy.get(coin, False) and since >= cooldown:
+                # We are already inside the "crossed" branch: at least one
+                # enabled BUY level has just been crossed from below to above.
+                # That crossing itself is the required fresh post-SELL signal;
+                # do not require a separate drop below the highest BUY level.
+                if since >= cooldown:
                     self.awaiting_fresh_buy[coin] = False
                     self.rsi_was_below_buy[coin] = False
                     buy = True
                 else:
-                    block = "Po predaji čakám na pokles RSI pod BUY hladinu a nový BUY"
+                    block = f"Pauza po predaji ({int(cooldown - since)}s)"
             elif since < cooldown:
                 block = f"Pauza po obchode ({int(cooldown - since)}s)"
             else:
