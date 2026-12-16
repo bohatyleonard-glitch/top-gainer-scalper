@@ -116,8 +116,10 @@ class ExitOrderCoordinator:
                 pair, "EXIT_COMPLETE", "Confirmed fills flattened the Botko position",
                 requested_size, Decimal("0"), submitted,
             )
-        return ExitOrderResult(
-            pair, "EXIT_PARTIAL",
-            "One IOC SELL was reconciled; remaining inventory stays protected and requires a later step",
-            requested_size, remaining, submitted,
-        )
+        if remaining < position.quantity:
+            status = "EXIT_PARTIAL"
+            reason = "One IOC SELL was reconciled; remaining inventory stays protected and requires a later step"
+        else:
+            status = "EXIT_REMAINS"
+            reason = "IOC SELL did not reduce confirmed inventory; no automatic retry was attempted"
+        return ExitOrderResult(pair, status, reason, requested_size, remaining, submitted)
