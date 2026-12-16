@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from typing import Callable, Any
 import time
 
+from .filters.fibonacci import FibonacciBuyFilter
+
 
 @dataclass
 class Apex612Settings:
@@ -31,6 +33,9 @@ class Apex612Settings:
     require_fresh_buy_after_exit: bool = True
     reentry_cooldown_sec: float = 120.0
     rsi_15m_filter_enabled: bool = True
+    fib_filter_enabled: bool = False
+    fib_pivot_len: int = 2
+    fib_selected_level: str = "0.786"
 
     def validate(self) -> None:
         if not 2 <= int(self.rsi_len) <= 100:
@@ -41,6 +46,10 @@ class Apex612Settings:
             raise ValueError("Nepodporovaný typ sviečok.")
         if str(self.rsi_smooth_type).upper() not in {"SMA", "EMA", "RMA"}:
             raise ValueError("Nepodporovaný RSI smoothing.")
+        if not 1 <= int(self.fib_pivot_len) <= 10:
+            raise ValueError("Fibonacci pivot length musí byť v rozsahu 1 až 10.")
+        if str(self.fib_selected_level) not in {"0.50", "0.618", "0.786", "1.272"}:
+            raise ValueError("Nepodporovaná Fibonacci nákupná hladina.")
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -128,6 +137,7 @@ class Apex612Strategy:
         self.rsi_was_below_buy: dict[str, bool] = {}
         self.active_positions: set[str] = set()
         self.last_signal: dict[str, dict] = {}
+        self.fibonacci_filter = FibonacciBuyFilter()
 
     def _rsi(self, closes: list[float]) -> list[float | None]:
         raw = compute_tradingview_rsi_series(closes, int(self.settings.rsi_len))
@@ -245,6 +255,24 @@ class Apex612Strategy:
                 if live15 is None or live15 < matched[1]:
                     buy, block = False, f"15M RSI {live15 if live15 is not None else 'N/A'} < {matched[1]:.0f}"
 
+        fib_result = None
+        if buy and s.fib_filter_enabled:
+            fib_result = self.fibonacci_filter.evaluate(
+                eval_candles,
+                signal_price,
+                pivot_len=s.fib_pivot_len,
+                selected_level=s.fib_selected_level,
+            )
+            if not fib_result.allowed:
+                buy = False
+                block = (
+                    f"Fibonacci filter: {fib_result.reason} "
+                    + (f"(Fib {fib_result.selected_level} = {fib_result.level_price:.8g}, "
+                       f"close = {fib_result.signal_price:.8g})"
+                       if fib_result.level_price is not None
+                       else "(zvolená Fib hladina zatiaľ nie je vypočítateľná)")
+                )
+
         sell = bool(
             s.rsi_enabled
             and s.rsi_sell_exit_enabled
@@ -274,6 +302,10 @@ class Apex612Strategy:
             "price": signal_price,
             "rsi": curr,
             "rsi_previous": prev,
+            "fib_filter_enabled": bool(s.fib_filter_enabled),
+            "fib_selected_level": s.fib_selected_level if s.fib_filter_enabled else None,
+            "fib_level_price": fib_result.level_price if fib_result else None,
+            "fib_filter_allowed": fib_result.allowed if fib_result else None,
             "timeframe": tf,
             "strategy": "APEX 6.12 RSI 3 ZONES",
         }
