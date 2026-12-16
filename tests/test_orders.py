@@ -42,7 +42,7 @@ class OrderServiceTests(unittest.TestCase):
         okx.get_balance.return_value = {"data": [{"details": [{"ccy": "USDC", "availBal": "1000"}]}]}
         okx.place_limit_ioc_order.return_value = {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
         accounting = Mock()
-        accounting.sync_order.return_value = {"complete": True, "fills_inserted": 1}
+        accounting.sync_order.return_value = {"complete": True, "status": "filled", "fills_inserted": 1}
         accounting.store = MemoryIntentStore()
         return OrderService(okx, accounting, max_quote_per_order=Decimal("100")), okx, accounting
 
