@@ -113,6 +113,20 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["signal_candle_ts"], expected_latest_ts)
 
+    def test_reported_price_matches_last_confirmed_signal_candle(self):
+        response = self.make_response(newest_confirmed=False)
+        # Give the still-forming newest candle a deliberately different price.
+        response["data"][0][4] = "9999"
+        strategy = self.make_strategy(response=response)
+        self.set_rsi_values(strategy, 36.0, 37.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        confirmed_close = float(response["data"][1][4])
+        self.assertEqual(result["signal_candle_ts"], response["data"][1][0])
+        self.assertEqual(result["price"], confirmed_close)
+        self.assertNotEqual(result["price"], 9999.0)
+
     def test_buy1_cross_generates_buy(self):
         strategy = self.make_strategy()
         self.set_rsi_values(strategy, 34.0, 36.0)
