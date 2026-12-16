@@ -21,7 +21,8 @@ class MemoryIntentStore:
 
     def create_order_intent(self, intent):
         self.intents[intent["client_order_id"]] = {
-            **intent, "status": "PREPARED", "order_id": "", "error": ""
+            **intent, "account_mode": "DEMO", "exchange": "OKX",
+            "status": "PREPARED", "order_id": "", "error": ""
         }
 
     def update_order_intent(self, client_order_id, **kwargs):
