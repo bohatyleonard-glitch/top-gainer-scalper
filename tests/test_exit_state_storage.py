@@ -49,6 +49,18 @@ class ExitStateStorageTests(unittest.TestCase):
         self.assertIsNone(self.store.get_exit_state("BTC-USDC"))
         self.assertFalse(self.store.delete_exit_state("BTC-USDC"))
 
+
+    def test_round_trip_restores_exit_state_dataclass(self):
+        state = self.state()
+        self.store.save_exit_state(state, updated_at_ms=123500)
+        restored = ExitState.from_record(self.store.get_exit_state("BTC-USDC"))
+        self.assertEqual(restored, state)
+
+    def test_rejects_stale_exit_state_update(self):
+        self.store.save_exit_state(self.state(ts=123456), updated_at_ms=123500)
+        with self.assertRaisesRegex(ValueError, "advance monotonically"):
+            self.store.save_exit_state(self.state(ts=123400), updated_at_ms=123600)
+
     def test_rejects_non_usdc_instrument(self):
         with self.assertRaisesRegex(ValueError, "USDC"):
             self.store.save_exit_state(self.state("BTC-USDT"), updated_at_ms=123500)
