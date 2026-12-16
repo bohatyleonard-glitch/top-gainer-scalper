@@ -1,9 +1,12 @@
+import tempfile
 import unittest
 from decimal import Decimal
 
 from botko_engine.exit_manager import ExitManager
 from botko_engine.position_protection import PositionProtectionService
 from botko_engine.positions import PositionManager
+from botko_engine.core.models import ExecutionFill
+from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class MemoryStore:
@@ -174,6 +177,64 @@ class PositionProtectionServiceTests(unittest.TestCase):
         service, _ = self.service([sell_fill()])
         with self.assertRaisesRegex(RuntimeError, "opening inventory"):
             service.reconcile("BTC-USDC")
+
+
+
+class SQLitePositionProtectionIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SQLiteStore(self.temp.name + "/integration.sqlite3")
+        self.service = PositionProtectionService(
+            PositionManager(self.store), ExitManager(), self.store
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def persist_fill(self, *, side, order_id, client_order_id, ts, quantity):
+        fill = ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id=order_id, client_order_id=client_order_id,
+            trade_id="trade-" + order_id, side=side,
+            quantity=Decimal(quantity), price=Decimal("100"),
+            fee=Decimal("0"), fee_currency="USDC", timestamp_ms=ts,
+            base_currency="BTC", quote_currency="USDC",
+            net_base_qty=Decimal(quantity),
+        )
+        self.store.persist_reconciled_order(
+            {
+                "account_mode": "DEMO", "exchange": "OKX", "instrument": "BTC-USDC",
+                "order_id": order_id, "client_order_id": client_order_id,
+                "side": side, "status": "filled", "created_at_ms": ts,
+                "updated_at_ms": ts, "acc_fill_sz": quantity, "avg_px": "100",
+                "fee": "0", "fee_currency": "USDC", "last_synced_at_ms": ts,
+            },
+            [fill],
+            {"event_type": "TEST_FILL", "reference_id": order_id, "payload": {}},
+            ts,
+        )
+
+    def test_sqlite_restarts_keep_pending_exit_until_confirmed_sell_fill(self):
+        self.persist_fill(side="buy", order_id="buy-1", client_order_id="cl-buy-1",
+                          ts=1000, quantity="1")
+        triggered = self.service.process_confirmed_candle(
+            instrument="BTC-USDC",
+            candle={"timestamp_ms": 2000, "high": "100.2", "low": "97.4", "confirmed": True},
+            updated_at_ms=2100,
+        )
+        self.assertEqual(triggered.status, "EXIT_SIGNAL")
+
+        restarted = PositionProtectionService(
+            PositionManager(self.store), ExitManager(), self.store
+        )
+        pending = restarted.reconcile("BTC-USDC")
+        self.assertEqual(pending.status, "EXIT_SIGNAL_PENDING")
+
+        self.persist_fill(side="sell", order_id="sell-1", client_order_id="cl-sell-1",
+                          ts=3000, quantity="1")
+        closed = restarted.reconcile("BTC-USDC")
+        self.assertEqual(closed.status, "FLAT")
+        self.assertIsNone(self.store.get_exit_state("BTC-USDC"))
 
 
 if __name__ == "__main__":
