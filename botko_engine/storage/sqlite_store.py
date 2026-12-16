@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS exit_states (
     break_even_activated INTEGER NOT NULL DEFAULT 0,
     trailing_activated INTEGER NOT NULL DEFAULT 0,
     last_candle_ts INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    exit_pending INTEGER NOT NULL DEFAULT 0,
+    exit_reason TEXT NOT NULL DEFAULT ''
 );
 
 """
@@ -122,6 +124,10 @@ class SQLiteStore:
                 "net_base_qty": "TEXT NOT NULL DEFAULT '0'",
                 "rebate": "TEXT NOT NULL DEFAULT '0'",
                 "rebate_currency": "TEXT NOT NULL DEFAULT ''",
+            },
+            "exit_states": {
+                "exit_pending": "INTEGER NOT NULL DEFAULT 0",
+                "exit_reason": "TEXT NOT NULL DEFAULT ''",
             },
         }
         for table, columns in additions.items():
@@ -324,8 +330,9 @@ class SQLiteStore:
                 cursor = conn.execute(
                     """INSERT INTO exit_states
                     (instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
-                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,
+                     exit_pending,exit_reason)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(instrument) DO UPDATE SET
                       account_mode=excluded.account_mode, exchange=excluded.exchange,
                       entry_price=excluded.entry_price, peak_price=excluded.peak_price,
@@ -333,11 +340,16 @@ class SQLiteStore:
                       break_even_activated=excluded.break_even_activated,
                       trailing_activated=excluded.trailing_activated,
                       last_candle_ts=excluded.last_candle_ts,
-                      updated_at_ms=excluded.updated_at_ms
-                    WHERE excluded.last_candle_ts > exit_states.last_candle_ts""",
+                      updated_at_ms=excluded.updated_at_ms,
+                      exit_pending=excluded.exit_pending,
+                      exit_reason=excluded.exit_reason
+                    WHERE excluded.last_candle_ts > exit_states.last_candle_ts
+                       OR (excluded.last_candle_ts = exit_states.last_candle_ts
+                           AND excluded.exit_pending = 1 AND exit_states.exit_pending = 0)""",
                     (instrument, "DEMO", "OKX", str(state.entry_price), str(state.peak_price),
                      str(state.active_stop_price), int(bool(state.break_even_activated)),
-                     int(bool(state.trailing_activated)), int(state.last_candle_ts), int(updated_at_ms)),
+                     int(bool(state.trailing_activated)), int(state.last_candle_ts), int(updated_at_ms),
+                     int(bool(state.exit_pending)), str(state.exit_reason)),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Exit state candle timestamp must advance monotonically")
@@ -350,7 +362,8 @@ class SQLiteStore:
         with closing(self.connect()) as conn:
             row = conn.execute(
                 """SELECT instrument,entry_price,peak_price,active_stop_price,
-                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms
+                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,
+                          exit_pending,exit_reason
                    FROM exit_states
                    WHERE instrument=? AND account_mode='DEMO' AND exchange='OKX'""",
                 (pair,),
