@@ -317,10 +317,12 @@ def _apex_settings_payload(settings: Apex612Settings) -> dict[str, Any]:
 
 @app.get("/api/strategies")
 def list_strategies(_: str = Depends(require_dashboard_auth)):
+    enabled = bool(_strategy is not None and _strategy.settings.rsi_enabled)
     return {
-        "active_strategy": "apex_612_rsi",
+        "active_strategy": "apex_612_rsi" if enabled else None,
         "strategies": [
-            {"id": "apex_612_rsi", "name": "APEX 6.12 RSI – 3 zóny", "available": True, "enabled": True},
+            {"id": "apex_612_rsi", "name": "APEX 6.12 RSI – 3 zóny",
+             "available": True, "enabled": enabled},
         ],
     }
 
