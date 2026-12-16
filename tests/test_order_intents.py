@@ -41,10 +41,6 @@ class OrderIntentStorageTests(unittest.TestCase):
             order_id="ord-1", updated_at_ms=2500,
         )
         restarted.update_order_intent(
-            "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
-            order_id="ord-1", updated_at_ms=2500,
-        )
-        restarted.update_order_intent(
             "BKO123456789", status="RECONCILED", order_id="ord-1", updated_at_ms=3000,
         )
         self.assertFalse(restarted.has_unresolved_order_intents())
