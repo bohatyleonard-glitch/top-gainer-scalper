@@ -164,6 +164,43 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "HOLD")
         self.assertFalse(result["buy"])
 
+    def test_post_sell_reentry_on_buy2_cross(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
+        strategy = self.make_strategy(settings)
+        strategy.mark_sell(self.SYMBOL, "sell-candle")
+        strategy.last_trade_time["SOL"] = time.time() - 121
+        self.set_rsi_values(strategy, 38.0, 41.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["buy_zone"], "BUY2 (40)")
+        self.assertFalse(strategy.awaiting_fresh_buy["SOL"])
+
+    def test_post_sell_reentry_on_buy3_cross(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
+        strategy = self.make_strategy(settings)
+        strategy.mark_sell(self.SYMBOL, "sell-candle")
+        strategy.last_trade_time["SOL"] = time.time() - 121
+        self.set_rsi_values(strategy, 51.0, 53.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["buy_zone"], "BUY3 (52)")
+
+    def test_post_sell_crossing_multiple_buy_levels_selects_lowest(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
+        strategy = self.make_strategy(settings)
+        strategy.mark_sell(self.SYMBOL, "sell-candle")
+        strategy.last_trade_time["SOL"] = time.time() - 121
+        self.set_rsi_values(strategy, 34.0, 55.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["buy_zone"], "BUY1 (35)")
+
     def test_sell_cross_only_exits_an_active_position(self):
         strategy = self.make_strategy()
         strategy.active_positions.add("SOL")
