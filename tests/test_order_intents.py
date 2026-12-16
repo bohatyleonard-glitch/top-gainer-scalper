@@ -146,11 +146,39 @@ class OrderIntentStorageTests(unittest.TestCase):
         self.assertEqual(saved["signal_candle_ts"], "1700000000000")
         self.assertEqual(saved["signal_id"], "apex_612_rsi:BTC-USDC:1700000000000")
 
+    def test_strategy_signal_id_is_unique_even_after_terminal_intent(self):
+        first = self.intent("BKO-signal-first")
+        first.update({
+            "source": "STRATEGY", "strategy_id": "apex_612_rsi",
+            "signal_candle_ts": "1700000000000",
+            "signal_id": "apex_612_rsi:BTC-USDC:1700000000000:BUY",
+        })
+        self.store.create_order_intent(first)
+        self.store.update_order_intent(
+            "BKO-signal-first", status="REJECTED", error="exchange rejected",
+            updated_at_ms=2000,
+        )
+
+        duplicate = dict(first)
+        duplicate["client_order_id"] = "BKO-signal-second"
+        with self.assertRaisesRegex(Exception, "uq_strategy_signal_intent"):
+            self.store.create_order_intent(duplicate)
+
+    def test_strategy_intent_requires_signal_id(self):
+        intent = self.intent("BKO-missing-signal-id")
+        intent.update({
+            "source": "STRATEGY", "strategy_id": "apex_612_rsi",
+            "signal_candle_ts": "1700000000000",
+        })
+        with self.assertRaisesRegex(ValueError, "signal_id"):
+            self.store.create_order_intent(intent)
+
     def test_confirmed_buy_fill_updates_runtime_idempotently(self):
         intent = self.intent("BKO-strategy-buy")
         intent.update({
             "source": "STRATEGY", "strategy_id": "apex_612_rsi",
             "signal_candle_ts": "1700000000000",
+            "signal_id": "apex_612_rsi:BTC-USDC:1700000000000:BUY",
         })
         self.store.create_order_intent(intent)
         self.assertTrue(self.store.apply_strategy_order_fill(
@@ -186,6 +214,7 @@ class OrderIntentStorageTests(unittest.TestCase):
         intent.update({
             "side": "sell", "source": "STRATEGY", "strategy_id": "apex_612_rsi",
             "signal_candle_ts": "1700000900000",
+            "signal_id": "apex_612_rsi:BTC-USDC:1700000900000:SELL",
         })
         self.store.create_order_intent(intent)
         self.assertTrue(self.store.apply_strategy_order_fill(
