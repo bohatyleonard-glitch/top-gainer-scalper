@@ -238,7 +238,7 @@ class Apex612Strategy:
                 buy = True
         if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
             c15 = self._candles(symbol, "15m")
-            if s.rsi_only_confirmed:
+            if confirmed_required:
                 c15_eval = [
                     c for c in c15
                     if len(c) > 8 and str(c[8]) == "1"
