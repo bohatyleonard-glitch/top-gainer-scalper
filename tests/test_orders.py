@@ -5,6 +5,32 @@ from unittest.mock import Mock
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 
 
+class MemoryIntentStore:
+    def __init__(self):
+        self.intents = {}
+
+    def has_unresolved_order_intents(self):
+        return any(x["status"] in {
+            "PREPARED", "UNKNOWN", "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        } for x in self.intents.values())
+
+    def list_unresolved_order_intents(self):
+        return [dict(x) for x in self.intents.values() if x["status"] in {
+            "PREPARED", "UNKNOWN", "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        }]
+
+    def create_order_intent(self, intent):
+        self.intents[intent["client_order_id"]] = {
+            **intent, "status": "PREPARED", "order_id": "", "error": ""
+        }
+
+    def update_order_intent(self, client_order_id, **kwargs):
+        self.intents[client_order_id].update(kwargs)
+
+    def get_order_intent(self, client_order_id):
+        return self.intents.get(client_order_id)
+
+
 class OrderServiceTests(unittest.TestCase):
     def make_service(self):
         okx = Mock()
@@ -17,6 +43,7 @@ class OrderServiceTests(unittest.TestCase):
         okx.place_limit_ioc_order.return_value = {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
         accounting = Mock()
         accounting.sync_order.return_value = {"complete": True, "fills_inserted": 1}
+        accounting.store = MemoryIntentStore()
         return OrderService(okx, accounting, max_quote_per_order=Decimal("100")), okx, accounting
 
     def test_buy_order_is_normalized_and_reconciled(self):
@@ -60,11 +87,53 @@ class OrderServiceTests(unittest.TestCase):
     def test_reconcile_by_client_id_only_reads_and_syncs_existing_order(self):
         service, okx, accounting = self.make_service()
         okx.get_order_by_client_id.return_value = {"code": "0", "data": [{"ordId": "ord-2"}]}
+        accounting.store.create_order_intent({
+            "client_order_id": "BKO123456789", "instrument": "BTC-USDC", "side": "buy",
+            "requested_size": "0.001", "limit_price": "50000", "created_at_ms": 1,
+        })
         result = service.reconcile_by_client_id(instrument="BTC-USDC", client_order_id="BKO123456789")
         self.assertTrue(result["resolved"])
         self.assertEqual(result["ordId"], "ord-2")
         okx.place_limit_ioc_order.assert_not_called()
         accounting.sync_order.assert_called_once_with("BTC-USDC", "ord-2")
+
+
+    def test_intent_is_persisted_before_exchange_post(self):
+        service, okx, accounting = self.make_service()
+        result = service.submit_limit_ioc(
+            instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+        )
+        intent = accounting.store.get_order_intent(result["clOrdId"])
+        self.assertEqual(intent["status"], "RECONCILED")
+        self.assertEqual(intent["order_id"], "ord-1")
+        self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
+
+    def test_unknown_post_is_persisted_and_blocks_new_submission(self):
+        service, okx, accounting = self.make_service()
+        okx.place_limit_ioc_order.side_effect = TimeoutError("simulated timeout")
+        with self.assertRaises(OrderOutcomeUnknown) as caught:
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+            )
+        intent = accounting.store.get_order_intent(caught.exception.client_order_id)
+        self.assertEqual(intent["status"], "UNKNOWN")
+        okx.place_limit_ioc_order.side_effect = None
+        with self.assertRaises(OrderOutcomeUnknown):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+            )
+        self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
+
+    def test_pending_intent_reconciliation_never_posts_again(self):
+        service, okx, accounting = self.make_service()
+        accounting.store.create_order_intent({
+            "client_order_id": "BKO123456789", "instrument": "BTC-USDC", "side": "buy",
+            "requested_size": "0.001", "limit_price": "50000", "created_at_ms": 1,
+        })
+        okx.get_order_by_client_id.return_value = {"code": "0", "data": []}
+        result = service.reconcile_pending_intents()
+        self.assertFalse(result[0]["resolved"])
+        okx.place_limit_ioc_order.assert_not_called()
 
     def test_manual_orders_have_short_global_submission_pause(self):
         service, okx, _ = self.make_service()
