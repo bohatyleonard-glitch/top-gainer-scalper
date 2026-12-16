@@ -329,6 +329,20 @@ class FoundationTests(unittest.TestCase):
         for call in session.request.call_args_list[1:]:
             self.assertEqual(call.kwargs["headers"]["x-simulated-trading"], "1")
 
+    def test_received_currency_fee_type_means_quote_fee_for_spot_sell(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        client = OKXClient(settings, session=Mock(), min_request_interval=0)
+        client.require_account_allowed_usdc_spot_pair = Mock(return_value="ETH-USDC")
+        client.get_account_config = Mock(return_value={"data": [{"feeType": "0"}]})
+        client.get_spot_trade_fee_rates = Mock(return_value={"data": [{
+            "instType": "SPOT", "maker": "-0.0008", "taker": "-0.001",
+        }]})
+        profile = client.get_spot_fee_profile("ETH-USDC")
+        self.assertEqual(profile["fee_currency_policy"], "received_currency")
+        self.assertEqual(profile["sell_fee_currency_policy"], "quote_currency")
+        self.assertEqual(profile["sell_fee_currency"], "USDC")
+        self.assertFalse(profile["sizing_authorized"])
+
     def test_account_config_rejects_unknown_fee_type(self):
         settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
         session = Mock()
