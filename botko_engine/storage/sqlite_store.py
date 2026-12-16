@@ -57,6 +57,11 @@ CREATE TABLE IF NOT EXISTS accounting_events (
 );
 CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(exchange, account_mode, instrument, order_id);
 CREATE INDEX IF NOT EXISTS idx_fills_timestamp ON fills(timestamp_ms);
+CREATE TABLE IF NOT EXISTS strategy_configs (
+    strategy_id TEXT PRIMARY KEY,
+    config_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS movements (
     id INTEGER PRIMARY KEY,
     account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
@@ -118,6 +123,35 @@ class SQLiteStore:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
         return conn
+
+    def get_strategy_config(self, strategy_id: str) -> dict | None:
+        """Load a persisted strategy configuration, or return None if unset."""
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT config_json FROM strategy_configs WHERE strategy_id=?",
+                (strategy_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            try:
+                value = json.loads(row["config_json"])
+            except (TypeError, json.JSONDecodeError):
+                return None
+            return value if isinstance(value, dict) else None
+
+    def save_strategy_config(self, strategy_id: str, config: dict, updated_at_ms: int) -> None:
+        """Atomically persist one strategy's validated configuration."""
+        payload = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO strategy_configs(strategy_id,config_json,updated_at_ms)
+                    VALUES(?,?,?)
+                    ON CONFLICT(strategy_id) DO UPDATE SET
+                      config_json=excluded.config_json,
+                      updated_at_ms=excluded.updated_at_ms""",
+                    (strategy_id, payload, int(updated_at_ms)),
+                )
 
     def upsert_order(self, order: dict) -> None:
         with closing(self.connect()) as conn:
