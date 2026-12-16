@@ -153,6 +153,24 @@ class AccountingService:
             {"event_type": "ORDER_RECONCILED" if complete else "ORDER_ACCOUNTING_PENDING",
              "reference_id": str(order_id), "payload": event_payload}, now_ms,
         )
+        # Only strategy-tagged intents may advance strategy runtime state. A BUY
+        # fill is sufficient to establish execution; a SELL advances the
+        # post-exit gate only once the fill ledger proves the position is flat.
+        if normalized and client_id:
+            intent = self.store.get_order_intent(client_id)
+            if intent and intent.get("source") == "STRATEGY":
+                latest_fill_ms = max(item.timestamp_ms for item in normalized)
+                if side == "buy":
+                    self.store.apply_strategy_order_fill(
+                        client_id, event_type="BUY", fill_timestamp_ms=latest_fill_ms,
+                    )
+                else:
+                    from botko_engine.positions import PositionManager
+                    remaining = PositionManager(self.store).get_position(instrument)
+                    if not remaining.is_open:
+                        self.store.apply_strategy_order_fill(
+                            client_id, event_type="SELL", fill_timestamp_ms=latest_fill_ms,
+                        )
         if normalized:
             months = {datetime.fromtimestamp(fill.timestamp_ms / 1000, tz=timezone.utc).strftime("%Y-%m") for fill in normalized}
             for month in months:
