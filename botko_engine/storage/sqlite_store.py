@@ -40,10 +40,23 @@ CREATE TABLE IF NOT EXISTS order_intents (
     )),
     order_id TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'MANUAL' CHECK(source IN ('MANUAL','STRATEGY')),
+    strategy_id TEXT NOT NULL DEFAULT '',
+    signal_candle_ts TEXT NOT NULL DEFAULT '',
+    signal_id TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status, created_at_ms);
+CREATE TABLE IF NOT EXISTS strategy_order_events (
+    client_order_id TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK(event_type IN ('BUY','SELL')),
+    strategy_id TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    fill_timestamp_ms INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(client_order_id,event_type)
+);
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY,
     account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
@@ -142,6 +155,12 @@ class SQLiteStore:
     def _migrate(conn: sqlite3.Connection) -> None:
         """Additive migrations for databases created by earlier Botko versions."""
         additions = {
+            "order_intents": {
+                "source": "TEXT NOT NULL DEFAULT 'MANUAL'",
+                "strategy_id": "TEXT NOT NULL DEFAULT ''",
+                "signal_candle_ts": "TEXT NOT NULL DEFAULT ''",
+                "signal_id": "TEXT NOT NULL DEFAULT ''",
+            },
             "orders": {
                 "acc_fill_sz": "TEXT NOT NULL DEFAULT '0'",
                 "avg_px": "TEXT NOT NULL DEFAULT '0'",
@@ -226,6 +245,21 @@ class SQLiteStore:
             raise ValueError("Order intent size must be positive and finite")
         if not limit_price.is_finite() or limit_price <= 0:
             raise ValueError("Order intent limit price must be positive and finite")
+        source = str(intent.get("source") or ("STRATEGY" if intent.get("strategy_id") else "MANUAL")).upper()
+        strategy_id = str(intent.get("strategy_id") or "").strip()
+        signal_candle_ts = str(intent.get("signal_candle_ts") or "").strip()
+        signal_id = str(intent.get("signal_id") or "").strip()
+        if source not in {"MANUAL", "STRATEGY"}:
+            raise ValueError("Invalid order intent source")
+        if source == "STRATEGY":
+            if not strategy_id or not signal_candle_ts:
+                raise ValueError("Strategy order intents require strategy_id and signal_candle_ts")
+            if len(strategy_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in strategy_id):
+                raise ValueError("Invalid strategy_id")
+            if len(signal_candle_ts) > 64 or len(signal_id) > 128:
+                raise ValueError("Strategy signal metadata is too long")
+        elif strategy_id or signal_candle_ts or signal_id:
+            raise ValueError("Manual order intents cannot carry strategy signal metadata")
         created = int(intent["created_at_ms"])
         if created <= 0:
             raise ValueError("Order intent timestamp must be positive")
@@ -247,10 +281,12 @@ class SQLiteStore:
                 conn.execute(
                     """INSERT INTO order_intents
                     (client_order_id,account_mode,exchange,instrument,side,requested_size,
-                     limit_price,status,created_at_ms,updated_at_ms)
-                    VALUES (?, 'DEMO','OKX',?,?,?,?, 'PREPARED',?,?)""",
+                     limit_price,status,source,strategy_id,signal_candle_ts,signal_id,
+                     created_at_ms,updated_at_ms)
+                    VALUES (?, 'DEMO','OKX',?,?,?,?, 'PREPARED',?,?,?,?,?,?)""",
                     (client_id, instrument, side, str(intent["requested_size"]),
-                     str(intent["limit_price"]), created, created),
+                     str(intent["limit_price"]), source, strategy_id, signal_candle_ts,
+                     signal_id, created, created),
                 )
                 conn.commit()
             except Exception:
@@ -304,6 +340,84 @@ class SQLiteStore:
                 (client_order_id,),
             ).fetchone()
             return dict(row) if row is not None else None
+
+    def apply_strategy_order_fill(
+        self, client_order_id: str, *, event_type: str, fill_timestamp_ms: int
+    ) -> bool:
+        """Idempotently project a confirmed strategy-owned fill into runtime state."""
+        kind = str(event_type or "").upper()
+        fill_ts = int(fill_timestamp_ms)
+        if kind not in {"BUY", "SELL"} or fill_ts <= 0:
+            raise ValueError("Invalid confirmed strategy fill event")
+        import time
+        now_ms = max(int(time.time() * 1000), fill_ts)
+        with closing(self.connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                intent = conn.execute(
+                    "SELECT * FROM order_intents WHERE client_order_id=?",
+                    (client_order_id,),
+                ).fetchone()
+                if intent is None or intent["source"] != "STRATEGY" or not intent["strategy_id"]:
+                    conn.rollback()
+                    return False
+                expected_side = "buy" if kind == "BUY" else "sell"
+                if intent["side"] != expected_side:
+                    raise ValueError("Confirmed fill side does not match strategy order intent")
+                if not str(intent["instrument"]).endswith("-USDC"):
+                    raise ValueError("Strategy fill instrument is outside the USDC SPOT allowlist")
+                event = conn.execute(
+                    "SELECT fill_timestamp_ms FROM strategy_order_events WHERE client_order_id=? AND event_type=?",
+                    (client_order_id, kind),
+                ).fetchone()
+                effective_ts = max(fill_ts, int(event["fill_timestamp_ms"]) if event else 0)
+                state = conn.execute(
+                    "SELECT * FROM strategy_runtime_state WHERE strategy_id=? AND instrument=?",
+                    (intent["strategy_id"], intent["instrument"]),
+                ).fetchone()
+                previous = dict(state) if state else {}
+                last_trade_time = max(float(previous.get("last_trade_time", 0.0)), effective_ts / 1000.0)
+                last_buy = str(previous.get("last_buy_candle") or "")
+                last_sell = str(previous.get("last_sell_candle") or "")
+                awaiting = bool(previous.get("awaiting_fresh_buy", 0))
+                below = bool(previous.get("rsi_was_below_buy", 0))
+                if kind == "BUY":
+                    last_buy = str(intent["signal_candle_ts"])
+                else:
+                    last_sell = str(intent["signal_candle_ts"])
+                    awaiting = True
+                    below = False
+                updated = max(now_ms, int(previous.get("updated_at_ms", 0)) + 1)
+                conn.execute(
+                    """INSERT INTO strategy_runtime_state
+                       (strategy_id,instrument,last_trade_time,last_buy_candle,last_sell_candle,
+                        awaiting_fresh_buy,rsi_was_below_buy,updated_at_ms)
+                       VALUES (?,?,?,?,?,?,?,?)
+                       ON CONFLICT(strategy_id,instrument) DO UPDATE SET
+                         last_trade_time=excluded.last_trade_time,
+                         last_buy_candle=excluded.last_buy_candle,
+                         last_sell_candle=excluded.last_sell_candle,
+                         awaiting_fresh_buy=excluded.awaiting_fresh_buy,
+                         rsi_was_below_buy=excluded.rsi_was_below_buy,
+                         updated_at_ms=excluded.updated_at_ms""",
+                    (intent["strategy_id"], intent["instrument"], last_trade_time,
+                     last_buy, last_sell, int(awaiting), int(below), updated),
+                )
+                conn.execute(
+                    """INSERT INTO strategy_order_events
+                       (client_order_id,event_type,strategy_id,instrument,fill_timestamp_ms,created_at_ms)
+                       VALUES (?,?,?,?,?,?)
+                       ON CONFLICT(client_order_id,event_type) DO UPDATE SET
+                         fill_timestamp_ms=MAX(strategy_order_events.fill_timestamp_ms,excluded.fill_timestamp_ms),
+                         created_at_ms=MAX(strategy_order_events.created_at_ms,excluded.created_at_ms)""",
+                    (client_order_id, kind, intent["strategy_id"], intent["instrument"],
+                     effective_ts, now_ms),
+                )
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
 
     def list_unresolved_order_intents(self) -> list[dict]:
         with closing(self.connect()) as conn:
