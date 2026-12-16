@@ -45,6 +45,9 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 from botko_engine.accounting.service import AccountingService
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
+from botko_engine.positions import PositionManager
+from botko_engine.exit_manager import ExitManager
+from botko_engine.position_protection import PositionProtectionService
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -52,18 +55,24 @@ _runtime_status: dict[str, Any] = {
     "usdc": None, "available_usdc": None, "latency_ms": None,
     "last_accounting_sync_ms": None, "accounting_error": None,
     "fills_inserted": 0, "movements_inserted": 0,
+    "protection_open_positions": 0, "protection_protected_positions": 0,
+    "protection_exit_signals": 0, "protection_last_update_ms": None,
+    "protection_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
+_position_protection: PositionProtectionService | None = None
 _strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _order_service, _strategy
+    global _order_service, _strategy, _position_protection
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
         _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order)
+    if _store is not None:
+        _position_protection = PositionProtectionService(PositionManager(_store), ExitManager(), _store)
     if _client is not None:
         # Each strategy owns its configuration; load APEX settings from persistent storage.
         apex_settings = Apex612Settings()
@@ -80,12 +89,14 @@ async def lifespan(app: FastAPI):
         _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), apex_settings)
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
+    protection_task = asyncio.create_task(position_protection_loop())
     try:
         yield
     finally:
         task.cancel()
         accounting_task.cancel()
-        await asyncio.gather(task, accounting_task, return_exceptions=True)
+        protection_task.cancel()
+        await asyncio.gather(task, accounting_task, protection_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
 
@@ -251,6 +262,74 @@ async def accounting_reconciliation_loop() -> None:
         await asyncio.sleep(900)
 
 
+async def position_protection_loop() -> None:
+    """Restore and advance local exit protection from DEMO fills and confirmed 15m candles.
+
+    This loop is monitoring-only. EXIT_SIGNAL is reported but never submitted.
+    """
+    while True:
+        try:
+            if (_position_protection is None or _client is None or _store is None
+                    or not _runtime_status.get("account_connected")):
+                await asyncio.sleep(30)
+                continue
+
+            positions = await asyncio.to_thread(_position_protection.positions.get_positions)
+            open_count = 0
+            protected_count = 0
+            exit_count = 0
+
+            for position in positions:
+                await asyncio.to_thread(_position_protection.reconcile, position.instrument)
+                if not position.is_open:
+                    continue
+
+                open_count += 1
+                await asyncio.to_thread(
+                    _client.require_account_allowed_usdc_spot_pair, position.instrument
+                )
+                payload = await asyncio.to_thread(
+                    _client.get_candles, position.instrument, "15m", 3
+                )
+                rows = payload.get("data") or []
+                confirmed = next(
+                    (row for row in rows
+                     if isinstance(row, (list, tuple)) and len(row) > 8
+                     and str(row[8]) == "1"),
+                    None,
+                )
+                if confirmed is None:
+                    continue
+                candle = {
+                    "timestamp_ms": int(confirmed[0]),
+                    "high": str(confirmed[2]),
+                    "low": str(confirmed[3]),
+                    "confirmed": True,
+                }
+                result = await asyncio.to_thread(
+                    _position_protection.process_confirmed_candle,
+                    instrument=position.instrument,
+                    candle=candle,
+                    updated_at_ms=int(time.time() * 1000),
+                )
+                if result.status in {"PROTECTED", "NO_NEW_CANDLE"}:
+                    protected_count += 1
+                if result.status == "EXIT_SIGNAL":
+                    exit_count += 1
+
+            _runtime_status["protection_open_positions"] = open_count
+            _runtime_status["protection_protected_positions"] = protected_count
+            _runtime_status["protection_exit_signals"] = exit_count
+            _runtime_status["protection_last_update_ms"] = int(time.time() * 1000)
+            _runtime_status["protection_error"] = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["protection_error"] = f"{type(exc).__name__}: {exc}"
+            _runtime_status["protection_last_update_ms"] = int(time.time() * 1000)
+        await asyncio.sleep(30)
+
+
 def snapshot() -> dict[str, Any]:
     """Return the latest background engine snapshot without triggering API calls."""
     has_credentials = bool(_client and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)))
@@ -285,6 +364,11 @@ def snapshot() -> dict[str, Any]:
         "accounting_error": _runtime_status.get("accounting_error"),
         "fills_inserted": _runtime_status.get("fills_inserted", 0),
         "movements_inserted": _runtime_status.get("movements_inserted", 0),
+        "protection_open_positions": _runtime_status.get("protection_open_positions", 0),
+        "protection_protected_positions": _runtime_status.get("protection_protected_positions", 0),
+        "protection_exit_signals": _runtime_status.get("protection_exit_signals", 0),
+        "protection_last_update_ms": _runtime_status.get("protection_last_update_ms"),
+        "protection_error": _runtime_status.get("protection_error"),
     }
 
 
