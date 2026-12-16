@@ -403,6 +403,38 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertTrue(result["buy"])
         self.assertEqual(result["signal"], "BUY")
 
+
+    def test_15m_filter_uses_confirmed_candles_when_fibonacci_forces_confirmation(self):
+        settings = Apex612Settings(
+            rsi_only_confirmed=False,
+            rsi_15m_filter_enabled=True,
+            fib_filter_enabled=True,
+        )
+        response = self.make_response(newest_confirmed=False)
+        strategy = self.make_strategy(settings, responses={"5m": response, "15m": response})
+        lengths = []
+
+        def fake_rsi(closes):
+            lengths.append(len(closes))
+            values = [50.0] * len(closes)
+            if len(lengths) == 1:
+                values[-2], values[-1] = 34.0, 36.0
+            else:
+                values[-2], values[-1] = 35.0, 36.0
+            return values
+
+        strategy._rsi = fake_rsi
+        strategy.fibonacci_filter.evaluate = lambda *args, **kwargs: SimpleNamespace(
+            allowed=True, reason="Cena nad Fib.", selected_level="0.786",
+            level_price=99.0, signal_price=100.0,
+        )
+
+        result = strategy.evaluate(self.SYMBOL, "5m")
+
+        self.assertEqual(lengths, [39, 39])
+        self.assertTrue(result["buy"])
+        self.assertEqual(result["signal"], "BUY")
+
     def test_15m_filter_blocks_buy_when_confirmed_data_is_missing(self):
         settings = Apex612Settings(rsi_15m_filter_enabled=True)
         main_response = self.make_response()
