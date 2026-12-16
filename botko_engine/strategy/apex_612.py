@@ -143,17 +143,60 @@ def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smoo
 class Apex612Strategy:
     """Stateful APEX RSI signal evaluator with an injected public candle reader."""
 
-    def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None):
+    def __init__(
+        self,
+        candle_reader: Callable[[str, str, int], dict],
+        settings: Apex612Settings | None = None,
+        runtime_store=None,
+    ):
         self.candle_reader = candle_reader
         self.settings = settings or Apex612Settings()
+        self.runtime_store = runtime_store
         self.last_trade_time: dict[str, float] = {}
         self.last_buy_candle: dict[str, str] = {}
         self.last_sell_candle: dict[str, str] = {}
         self.awaiting_fresh_buy: dict[str, bool] = {}
         self.rsi_was_below_buy: dict[str, bool] = {}
+        # Open inventory is deliberately not restored from this state. It is
+        # rebuilt from confirmed fills by PositionManager.
         self.active_positions: set[str] = set()
         self.last_signal: dict[str, dict] = {}
         self.fibonacci_filter = FibonacciBuyFilter()
+        self._restore_runtime_state()
+
+    def _restore_runtime_state(self) -> None:
+        if self.runtime_store is None:
+            return
+        saved = self.runtime_store.load_strategy_runtime_state("apex_612_rsi")
+        for instrument, state in saved.items():
+            pair = str(instrument or "").strip().upper()
+            if not pair.endswith("-USDC") or pair.count("-") != 1:
+                continue
+            coin = pair.split("-", 1)[0]
+            last_trade_time = float(state.get("last_trade_time", 0.0))
+            if not math.isfinite(last_trade_time) or last_trade_time < 0:
+                raise ValueError(f"Invalid persisted runtime state for {pair}")
+            self.last_trade_time[coin] = last_trade_time
+            self.last_buy_candle[coin] = str(state.get("last_buy_candle") or "")
+            self.last_sell_candle[coin] = str(state.get("last_sell_candle") or "")
+            self.awaiting_fresh_buy[coin] = bool(state.get("awaiting_fresh_buy", 0))
+            self.rsi_was_below_buy[coin] = bool(state.get("rsi_was_below_buy", 0))
+
+    def _persist_runtime_state(self, coin: str) -> None:
+        if self.runtime_store is None:
+            return
+        self.runtime_store.save_strategy_runtime_state(
+            "apex_612_rsi",
+            f"{coin}-USDC",
+            {
+                "last_trade_time": self.last_trade_time.get(coin, 0.0),
+                "last_buy_candle": self.last_buy_candle.get(coin, ""),
+                "last_sell_candle": self.last_sell_candle.get(coin, ""),
+                "awaiting_fresh_buy": self.awaiting_fresh_buy.get(coin, False),
+                "rsi_was_below_buy": self.rsi_was_below_buy.get(coin, False),
+            },
+            int(time.time() * 1000),
+        )
 
     def _rsi(self, closes: list[float]) -> list[float | None]:
         raw = compute_tradingview_rsi_series(closes, int(self.settings.rsi_len))
@@ -336,6 +379,7 @@ class Apex612Strategy:
             "strategy": "APEX 6.12 RSI 3 ZONES",
         }
         self.last_signal[coin] = result
+        self._persist_runtime_state(coin)
         return result
 
     def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
@@ -344,6 +388,7 @@ class Apex612Strategy:
         self.last_trade_time[coin] = time.time()
         if candle_ts:
             self.last_buy_candle[coin] = candle_ts
+        self._persist_runtime_state(coin)
 
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
         coin = symbol.split("-")[0]
@@ -353,6 +398,7 @@ class Apex612Strategy:
             self.last_sell_candle[coin] = candle_ts
         self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
         self.rsi_was_below_buy[coin] = False
+        self._persist_runtime_state(coin)
 
     def _result(self, symbol: str, signal: str, note: str, **extra) -> dict:
         result = {
