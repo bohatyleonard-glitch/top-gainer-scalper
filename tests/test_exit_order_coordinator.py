@@ -40,7 +40,7 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         }
         orders.okx.get_ticker.return_value = ticker or {
             "code": "0",
-            "data": [{"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW - ticker_age_ms)}],
+            "data": [{"instId": "BTC-USDC", "bidPx": "1000", "ts": str(self.NOW - ticker_age_ms)}],
         }
         orders.submit_limit_ioc.return_value = {
             "intent_status": intent_status, "clOrdId": "BKO123", "ordId": "ord-1",
@@ -107,8 +107,8 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
 
     def test_rejects_missing_or_ambiguous_ticker(self):
         for payload in ({"code": "0", "data": []},
-                        {"code": "0", "data": [{"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW)} ,
-                                                {"instId": "BTC-USDC", "last": "1001", "ts": str(self.NOW)}]}):
+                        {"code": "0", "data": [{"instId": "BTC-USDC", "bidPx": "1000", "ts": str(self.NOW)} ,
+                                                {"instId": "BTC-USDC", "bidPx": "1001", "ts": str(self.NOW)}]}):
             coordinator, _, orders = self.make_coordinator(ticker=payload)
             with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "exactly one"):
                 coordinator.execute_pending_exit(instrument="BTC-USDC")
@@ -116,7 +116,7 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
 
     def test_rejects_ticker_for_another_instrument(self):
         coordinator, _, orders = self.make_coordinator(ticker={
-            "code": "0", "data": [{"instId": "ETH-USDC", "last": "1000", "ts": str(self.NOW)}],
+            "code": "0", "data": [{"instId": "ETH-USDC", "bidPx": "1000", "ts": str(self.NOW)}],
         })
         with self.assertRaisesRegex(ValueError, "mismatch"):
             coordinator.execute_pending_exit(instrument="BTC-USDC")
@@ -124,7 +124,7 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
 
     def test_rejects_bad_price_and_future_timestamp(self):
         for row in (
-            {"instId": "BTC-USDC", "last": "NaN", "ts": str(self.NOW)},
+            {"instId": "BTC-USDC", "bidPx": "NaN", "ts": str(self.NOW)},
             {"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW + 5_001)},
         ):
             coordinator, _, orders = self.make_coordinator(ticker={"code": "0", "data": [row]})
