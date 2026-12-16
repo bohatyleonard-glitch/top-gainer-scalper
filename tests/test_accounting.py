@@ -110,6 +110,21 @@ class AccountingTests(unittest.TestCase):
             os.environ["BOTKO_TAX_ARCHIVE_DIR"] = archive_dir
             try:
                 store = SQLiteStore(path)
+                store.create_order_intent({
+                    "client_order_id": "BKOOPEN", "instrument": "BTC-USDC",
+                    "side": "buy", "requested_size": "0.02", "limit_price": "100",
+                    "created_at_ms": 1759999999900, "source": "STRATEGY",
+                    "strategy_id": "apex_612_rsi", "signal_candle_ts": "1759999999000",
+                    "signal_id": "apex_612_rsi:BTC-USDC:1759999999000:BUY",
+                })
+                store.update_order_intent(
+                    "BKOOPEN", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+                    order_id="opening", updated_at_ms=1759999999950,
+                )
+                store.update_order_intent(
+                    "BKOOPEN", status="RECONCILED", order_id="opening",
+                    updated_at_ms=1759999999990,
+                )
                 opening = normalize_okx_fill({
                     "instId": "BTC-USDC", "ordId": "opening", "clOrdId": "BKOOPEN",
                     "tradeId": "opening-fill", "side": "buy", "fillSz": "0.02",
@@ -124,6 +139,14 @@ class AccountingTests(unittest.TestCase):
                     "strategy_id": "fibonacci", "signal_candle_ts": "1760000000001",
                     "signal_id": "fibonacci:BTC-USDC:1760000000001:BUY",
                 })
+                store.update_order_intent(
+                    "BKOFIBBUY", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+                    order_id="fibonacci-opening", updated_at_ms=1760000000002,
+                )
+                store.update_order_intent(
+                    "BKOFIBBUY", status="RECONCILED", order_id="fibonacci-opening",
+                    updated_at_ms=1760000000003,
+                )
                 fibonacci_opening = normalize_okx_fill({
                     "instId": "BTC-USDC", "ordId": "fibonacci-opening", "clOrdId": "BKOFIBBUY",
                     "tradeId": "fibonacci-opening-fill", "side": "buy", "fillSz": "0.005",

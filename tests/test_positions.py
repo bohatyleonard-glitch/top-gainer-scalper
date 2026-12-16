@@ -99,6 +99,14 @@ class PositionManagerTests(unittest.TestCase):
                         "signal_id": f"{strategy_id}:BTC-USDC:{client_id}",
                     })
                 store.create_order_intent(intent)
+                store.update_order_intent(
+                    client_id, status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+                    order_id="ord-" + client_id, updated_at_ms=1001,
+                )
+                store.update_order_intent(
+                    client_id, status="RECONCILED",
+                    order_id="ord-" + client_id, updated_at_ms=1002,
+                )
 
             def add_fill(client_id, trade_id, side, quantity, timestamp):
                 item = ExecutionFill(
