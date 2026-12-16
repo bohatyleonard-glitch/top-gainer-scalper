@@ -39,6 +39,9 @@ class OrderService:
     def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100")):
         self.okx = okx_client
         self.accounting = accounting_service
+        self.store = getattr(accounting_service, "store", None)
+        if self.store is None:
+            raise ValueError("OrderService requires durable accounting storage for order intents")
         self.max_quote_per_order = Decimal(max_quote_per_order)
         if not self.max_quote_per_order.is_finite() or self.max_quote_per_order <= 0:
             raise ValueError("max_quote_per_order must be a positive finite amount")
@@ -58,9 +61,20 @@ class OrderService:
         order_id = str(rows[0].get("ordId") or "")
         if not order_id:
             raise OKXError("OKX order detail nemá ordId; účtovníctvo ostáva neuzavreté.")
+        self.store.update_order_intent(
+            client_order_id, status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+            order_id=order_id, updated_at_ms=int(time.time() * 1000),
+        )
         accounting = self.accounting.sync_order(instrument, order_id)
+        final_status = "RECONCILED" if accounting.get("complete") else "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        self.store.update_order_intent(
+            client_order_id, status=final_status, order_id=order_id,
+            error="" if final_status == "RECONCILED" else "Accounting reconciliation is incomplete",
+            updated_at_ms=int(time.time() * 1000),
+        )
         return {"resolved": True, "mode": "DEMO", "instrument": instrument,
-                "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting}
+                "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting,
+                "intent_status": final_status}
 
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
@@ -72,6 +86,10 @@ class OrderService:
 
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+        if self.store.has_unresolved_order_intents():
+            pending = self.store.list_unresolved_order_intents()
+            pending_id = pending[0]["client_order_id"] if pending else "unknown"
+            raise OrderOutcomeUnknown(pending_id)
         side = str(side or "").lower()
         if side not in {"buy", "sell"}:
             raise ValueError("Povolená strana je BUY alebo SELL.")
@@ -104,32 +122,66 @@ class OrderService:
             raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
 
         client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
-        # POST is intentionally never retried. If the response is ambiguous, caller must
-        # reconcile by clOrdId before any further order can be sent.
+        now_ms = int(time.time() * 1000)
+        # Commit the intent before POST. If the process crashes at any point after this
+        # write, restart recovery will reconcile this clOrdId and will never blindly resend.
+        self.store.create_order_intent({
+            "client_order_id": client_id, "instrument": instrument, "side": side,
+            "requested_size": _fmt(normalized_size), "limit_price": _fmt(normalized_price),
+            "created_at_ms": now_ms,
+        })
         try:
             ack = self.okx.place_limit_ioc_order(instrument, side, _fmt(normalized_size), _fmt(normalized_price), client_id)
         except Exception as exc:
+            self.store.update_order_intent(
+                client_id, status="UNKNOWN", error=type(exc).__name__,
+                updated_at_ms=int(time.time() * 1000),
+            )
             raise OrderOutcomeUnknown(client_id) from exc
         rows = ack.get("data") or []
         if str(ack.get("code")) != "0" or len(rows) != 1:
-            raise OKXError(f"OKX nepotvrdilo objednávku: {ack.get('msg', 'neznáma chyba')}")
+            reason = f"OKX nepotvrdilo objednávku: {ack.get('msg', 'neznáma chyba')}"
+            self.store.update_order_intent(
+                client_id, status="REJECTED", error=reason,
+                updated_at_ms=int(time.time() * 1000),
+            )
+            raise OKXError(reason)
         row = rows[0]
         if str(row.get("sCode") or "0") != "0":
-            raise OKXError(f"OKX odmietlo objednávku: {row.get('sMsg', row.get('sCode'))}")
+            reason = f"OKX odmietlo objednávku: {row.get('sMsg', row.get('sCode'))}"
+            self.store.update_order_intent(
+                client_id, status="REJECTED", error=reason,
+                updated_at_ms=int(time.time() * 1000),
+            )
+            raise OKXError(reason)
         order_id = str(row.get("ordId") or "")
         if not order_id:
-            # Keep clOrdId in error so an operator can reconcile this uncertain result.
-            raise OKXError(f"OKX nevrátilo ordId; pred ďalším pokusom over clOrdId={client_id} v OKX.")
+            self.store.update_order_intent(
+                client_id, status="UNKNOWN", error="Acknowledgement did not include ordId",
+                updated_at_ms=int(time.time() * 1000),
+            )
+            raise OrderOutcomeUnknown(client_id)
 
+        self.store.update_order_intent(
+            client_id, status="ACKNOWLEDGED_PENDING_ACCOUNTING", order_id=order_id,
+            updated_at_ms=int(time.time() * 1000),
+        )
         sync = None
         try:
             sync = self.accounting.sync_order(instrument, order_id)
         except Exception as exc:
             sync = {"complete": False, "error": type(exc).__name__}
+        intent_status = "RECONCILED" if sync and sync.get("complete") else "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        self.store.update_order_intent(
+            client_id, status=intent_status, order_id=order_id,
+            error="" if intent_status == "RECONCILED" else str((sync or {}).get("error") or "Accounting pending"),
+            updated_at_ms=int(time.time() * 1000),
+        )
         return {
             "mode": "DEMO", "instrument": instrument, "side": side.upper(),
             "size": _fmt(normalized_size), "limit_price": _fmt(normalized_price),
             "estimated_quote": _fmt(quote_value), "clOrdId": client_id, "ordId": order_id,
             "acknowledged_at_ms": int(time.time() * 1000), "accounting": sync,
+            "intent_status": intent_status,
             "message": "Objednávka odoslaná do OKX DEMO. Výsledok fillov sa overuje cez OKX.",
         }
