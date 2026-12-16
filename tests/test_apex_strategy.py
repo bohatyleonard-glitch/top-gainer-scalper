@@ -90,8 +90,9 @@ class Apex612MathTests(unittest.TestCase):
             ["0", "7", "8", "6", "7", "0", "0", "0", "1"],
             ["1", "9.5", "10", "9", "9.5", "0", "0", "0", "1"],
             ["2", "8.5", "9", "8", "8.5", "0", "0", "0", "1"],
-            ["3", "12.5", "13", "12", "12.5", "0", "0", "0", "1"],
-            ["4", "13.5", "14", "13", "13.5", "0", "0", "0", "1"],
+            ["3", "12.8", "13", "12.5", "12.8", "0", "0", "0", "1"],
+            ["4", "12.8", "13.5", "12", "12.8", "0", "0", "0", "1"],
+            ["5", "13.5", "14", "13", "13.5", "0", "0", "0", "1"],
         ]
         levels = compute_fibonacci_levels(candles, pivot_len=1)
         self.assertIsNotNone(levels)
@@ -103,16 +104,20 @@ class Apex612MathTests(unittest.TestCase):
     def test_fibonacci_keeps_zero_span_pine_arithmetic(self):
         candles = [
             ["0", "7", "8", "6", "7", "0", "0", "0", "1"],
-            ["1", "9.5", "10", "10", "9.5", "0", "0", "0", "1"],
-            ["2", "9", "9.5", "8.5", "9", "0", "0", "0", "1"],
-            ["3", "10.5", "11", "10", "10.5", "0", "0", "0", "1"],
-            ["4", "12", "13", "11", "12", "0", "0", "0", "1"],
+            ["1", "8", "9", "7", "8", "0", "0", "0", "1"],
+            ["2", "9.5", "10", "9", "9.5", "0", "0", "0", "1"],
+            ["3", "8.5", "9", "8", "8.5", "0", "0", "0", "1"],
+            ["4", "9", "9.5", "8.5", "9", "0", "0", "0", "1"],
+            ["5", "11.5", "12", "11", "11.5", "0", "0", "0", "1"],
+            ["6", "10.8", "11", "10.5", "10.8", "0", "0", "0", "1"],
+            ["7", "11", "12", "10", "11", "0", "0", "0", "1"],
+            ["8", "12", "13", "11", "12", "0", "0", "0", "1"],
+            ["9", "13", "14", "12", "13", "0", "0", "0", "1"],
         ]
-        levels = compute_fibonacci_levels(candles, pivot_len=1)
-        # This fixture is intentionally checked for finite arithmetic; the
-        # exact pivot selection is covered by the reversed-range fixture.
-        if levels is not None:
-            self.assertTrue(all(value == value for value in levels.values()))
+        levels = compute_fibonacci_levels(candles, pivot_len=2)
+        self.assertIsNotNone(levels)
+        for value in levels.values():
+            self.assertAlmostEqual(value, 10.0)
 
     def test_heikin_ashi_ohlc_is_used_for_fibonacci_pivots(self):
         candles = [
@@ -122,10 +127,11 @@ class Apex612MathTests(unittest.TestCase):
         ]
         ha = compute_heikin_ashi_ohlc(candles)
         self.assertEqual(len(ha), len(candles))
-        for row in ha:
+        for index, row in enumerate(ha):
             self.assertGreaterEqual(float(row[2]), float(row[3]))
-            self.assertAlmostEqual(float(row[4]), (float(candles[ha.index(row)][1]) + float(candles[ha.index(row)][2]) + float(candles[ha.index(row)][3]) + float(candles[ha.index(row)][4])) / 4.0)
-        self.assertNotEqual(float(ha[0][2]), float(candles[0][2]))
+            expected_close = sum(float(candles[index][i]) for i in (1, 2, 3, 4)) / 4.0
+            self.assertAlmostEqual(float(row[4]), expected_close)
+        self.assertNotEqual(float(ha[1][1]), float(candles[1][1]))
 
     def test_default_cooldown_is_120_seconds(self):
         settings = Apex612Settings()
