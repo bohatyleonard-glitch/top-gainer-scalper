@@ -45,9 +45,11 @@ class OrderOutcomeUnknown(OKXError):
 
 
 class OrderService:
-    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100")):
+    def __init__(self, okx_client, accounting_service, *, position_manager=None,
+                 max_quote_per_order: Decimal = Decimal("100")):
         self.okx = okx_client
         self.accounting = accounting_service
+        self.positions = position_manager
         self.store = getattr(accounting_service, "store", None)
         if self.store is None:
             raise ValueError("OrderService requires durable accounting storage for order intents")
@@ -159,6 +161,15 @@ class OrderService:
         # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
         base, _quote = instrument.split("-", 1)
         currency = "USDC" if side == "buy" else base
+        if side == "sell":
+            if self.positions is None:
+                raise RuntimeError("SELL is blocked: fill-ledger PositionManager is required")
+            position = self.positions.get_position(instrument)
+            if not position.is_open or normalized_size > position.quantity:
+                raise ValueError(
+                    f"SELL exceeds Botko's reconciled position: requested {normalized_size}, "
+                    f"ledger quantity {position.quantity}"
+                )
         balance = self.okx.get_balance(currency)
         rows = balance.get("data") or []
         details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
