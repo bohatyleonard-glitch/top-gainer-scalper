@@ -97,6 +97,10 @@ class OrderService:
 
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
+            if self.store.has_unresolved_order_intents():
+                pending = self.store.list_unresolved_order_intents()
+                pending_id = pending[0]["client_order_id"] if pending else "unknown"
+                raise OrderOutcomeUnknown(pending_id)
             now = time.monotonic()
             if now - self._last_submit_monotonic < 2.0:
                 raise ValueError("Bezpečnostná pauza: medzi manuálnymi DEMO objednávkami počkaj aspoň 2 sekundy.")
