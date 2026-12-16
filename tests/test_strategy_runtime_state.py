@@ -54,6 +54,64 @@ class StrategyRuntimePersistenceTests(unittest.TestCase):
         self.assertEqual(restored.last_buy_candle["BTC"], "1700000000000")
         self.assertGreaterEqual(restored.last_trade_time["BTC"], time.time() - 5)
 
+    def test_rsi_zone_history_flag_survives_evaluation_restart(self):
+        def candle_reader(symbol, timeframe, limit):
+            chronological = [
+                [str(1_700_000_000_000 + i * 900_000), "100", "101", "99",
+                 "100", "10", "1000", "0", "1"]
+                for i in range(40)
+            ]
+            return {"code": "0", "data": list(reversed(chronological))}
+
+        first = Apex612Strategy(
+            candle_reader,
+            Apex612Settings(rsi_15m_filter_enabled=False),
+            runtime_store=self.store,
+        )
+        first._rsi = lambda closes: [40.0] * len(closes)
+        first.evaluate("SOL-USDC", "15m")
+
+        restored = Apex612Strategy(
+            candle_reader,
+            Apex612Settings(rsi_15m_filter_enabled=False),
+            runtime_store=self.store,
+        )
+        self.assertTrue(restored.rsi_was_below_buy["SOL"])
+
+    def test_last_buy_candle_blocks_duplicate_signal_after_restart(self):
+        def candle_reader(symbol, timeframe, limit):
+            chronological = [
+                [str(1_700_000_000_000 + i * 900_000), "100", "101", "99",
+                 "100", "10", "1000", "0", "1"]
+                for i in range(40)
+            ]
+            return {"code": "0", "data": list(reversed(chronological))}
+
+        signal_candle = str(1_700_000_000_000 + 39 * 900_000)
+        first = Apex612Strategy(
+            candle_reader,
+            Apex612Settings(rsi_15m_filter_enabled=False),
+            runtime_store=self.store,
+        )
+        first.mark_buy("SOL-USDC", signal_candle)
+
+        restored = Apex612Strategy(
+            candle_reader,
+            Apex612Settings(rsi_15m_filter_enabled=False),
+            runtime_store=self.store,
+        )
+        restored.active_positions.clear()
+        restored.last_trade_time["SOL"] = 0.0
+        restored._persist_runtime_state("SOL")
+        restored._rsi = lambda closes: [34.0 if i == len(closes) - 2 else
+                                        36.0 if i == len(closes) - 1 else 50.0
+                                        for i in range(len(closes))]
+
+        result = restored.evaluate("SOL-USDC", "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertIn("Čakám na nový RSI BUY", result["block_reason"])
+
     def test_runtime_state_is_scoped_to_usdc_spot_instruments(self):
         with self.assertRaises(ValueError):
             self.store.save_strategy_runtime_state(
