@@ -100,6 +100,104 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(fills[0]["net_base_qty"], "0.00999")
             self.assertEqual(fills[0]["trade_id"], "t1")
 
+    def test_strategy_sell_partial_then_flat_after_restart_sets_fresh_buy_gate(self):
+        from botko_engine.positions import PositionManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "botko.sqlite3")
+            archive_dir = os.path.join(tmp, "archives")
+            old_archive_dir = os.environ.get("BOTKO_TAX_ARCHIVE_DIR")
+            os.environ["BOTKO_TAX_ARCHIVE_DIR"] = archive_dir
+            try:
+                store = SQLiteStore(path)
+                opening = normalize_okx_fill({
+                    "instId": "BTC-USDC", "ordId": "opening", "clOrdId": "BKOOPEN",
+                    "tradeId": "opening-fill", "side": "buy", "fillSz": "0.02",
+                    "fillPx": "100", "fee": "0", "feeCcy": "USDC",
+                    "fillTime": "1760000000000",
+                }, instrument="BTC-USDC", order_id="opening", side="buy")
+                store.insert_fill(opening)
+                store.save_strategy_runtime_state(
+                    "apex_612_rsi", "BTC-USDC",
+                    {"last_trade_time": 1760000000.0, "last_buy_candle": "buy-candle",
+                     "awaiting_fresh_buy": False, "rsi_was_below_buy": True},
+                    1760000000000,
+                )
+                store.create_order_intent({
+                    "client_order_id": "BKO-STRAT-SELL", "instrument": "BTC-USDC",
+                    "side": "sell", "requested_size": "0.02", "limit_price": "100",
+                    "created_at_ms": 1760000000100, "source": "STRATEGY",
+                    "strategy_id": "apex_612_rsi", "signal_candle_ts": "1760000000100",
+                    "signal_id": "apex_612_rsi:BTC-USDC:1760000000100:SELL",
+                })
+                store.update_order_intent(
+                    "BKO-STRAT-SELL", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+                    order_id="sell-order", updated_at_ms=1760000000200,
+                )
+
+                class PartialThenCompleteOKX:
+                    complete = False
+
+                    def require_account_allowed_usdc_spot_pair(self, instrument):
+                        return instrument
+
+                    def get_order(self, instrument, order_id):
+                        rows = [self._fill("sell-fill-1", "0.01", "1760000001000")]
+                        if self.complete:
+                            rows.append(self._fill("sell-fill-2", "0.01", "1760000002000"))
+                        return {"data": [{
+                            "instId": instrument, "ordId": order_id,
+                            "clOrdId": "BKO-STRAT-SELL", "side": "sell",
+                            "state": "filled" if self.complete else "partially_filled",
+                            "accFillSz": "0.02" if self.complete else "0.01",
+                            "avgPx": "100", "cTime": "1760000000100", "uTime": "1760000002000",
+                        }]}
+
+                    def _fill(self, trade_id, quantity, timestamp):
+                        return {
+                            "instId": "BTC-USDC", "ordId": "sell-order",
+                            "clOrdId": "BKO-STRAT-SELL", "tradeId": trade_id,
+                            "side": "sell", "fillSz": quantity, "fillPx": "100",
+                            "fee": "0", "feeCcy": "USDC", "fillTime": timestamp,
+                        }
+
+                    def get_fills_for_order(self, instrument, order_id):
+                        rows = [self._fill("sell-fill-1", "0.01", "1760000001000")]
+                        if self.complete:
+                            rows.append(self._fill("sell-fill-2", "0.01", "1760000002000"))
+                        return rows
+
+                okx = PartialThenCompleteOKX()
+                first = AccountingService(okx, store).sync_order("BTC-USDC", "sell-order")
+                self.assertEqual(first["fills_inserted"], 1)
+                self.assertEqual(PositionManager(store).get_position("BTC-USDC").quantity, Decimal("0.01"))
+                state = store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+                self.assertFalse(state["awaiting_fresh_buy"])
+                self.assertEqual(state["last_sell_candle"], "")
+
+                # Recreate storage/accounting services around the same durable DB.
+                restarted = SQLiteStore(path)
+                okx.complete = True
+                final = AccountingService(okx, restarted).sync_order("BTC-USDC", "sell-order")
+                self.assertEqual(final["fills_inserted"], 1)
+                self.assertEqual(PositionManager(restarted).get_position("BTC-USDC").quantity, Decimal("0"))
+                state = restarted.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+                self.assertTrue(state["awaiting_fresh_buy"])
+                self.assertFalse(state["rsi_was_below_buy"])
+                self.assertEqual(state["last_sell_candle"], "1760000000100")
+                self.assertEqual(state["last_trade_time"], 1760000002.0)
+                with restarted.connect() as conn:
+                    events = conn.execute(
+                        "SELECT COUNT(*) FROM strategy_order_events WHERE client_order_id=? AND event_type='SELL'",
+                        ("BKO-STRAT-SELL",),
+                    ).fetchone()[0]
+                self.assertEqual(events, 1)
+            finally:
+                if old_archive_dir is None:
+                    os.environ.pop("BOTKO_TAX_ARCHIVE_DIR", None)
+                else:
+                    os.environ["BOTKO_TAX_ARCHIVE_DIR"] = old_archive_dir
+
     def test_order_sync_rejects_client_order_id_mismatch(self):
         client = Mock()
         client.require_account_allowed_usdc_spot_pair.return_value = "BTC-USDC"
