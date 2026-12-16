@@ -7,13 +7,17 @@ from botko_engine.exit_order_coordinator import ExitOrderCoordinator
 
 
 class ExitOrderCoordinatorTests(unittest.TestCase):
+    NOW = 100_000
+
     def make_coordinator(self, *, quantity="0.02", protection_status="EXIT_SIGNAL_PENDING",
-                         unresolved=None, intent_status="RECONCILED", remaining=None):
+                         unresolved=None, intent_status="RECONCILED", remaining=None,
+                         ticker=None, ticker_age_ms=0):
         position = SimpleNamespace(
             is_open=Decimal(quantity) > 0,
             quantity=Decimal(quantity),
         )
         after = Decimal(remaining) if remaining is not None else Decimal(quantity)
+
         class FakeProtection:
             def __init__(self):
                 self.reconcile_calls = 0
@@ -34,37 +38,48 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         orders.okx.get_instrument_rules.return_value = {
             "lotSz": "0.001", "minSz": "0.001", "minNotional": "1",
         }
+        orders.okx.get_ticker.return_value = ticker or {
+            "code": "0",
+            "data": [{"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW - ticker_age_ms)}],
+        }
         orders.submit_limit_ioc.return_value = {
             "intent_status": intent_status, "clOrdId": "BKO123", "ordId": "ord-1",
         }
-        return ExitOrderCoordinator(protection_service=protection, order_service=orders), protection, orders
+        coordinator = ExitOrderCoordinator(
+            protection_service=protection, order_service=orders,
+            now_ms=lambda: self.NOW, max_ticker_age_ms=10_000,
+        )
+        return coordinator, protection, orders
 
     def test_requires_persisted_exit_signal_before_sell(self):
         coordinator, _, orders = self.make_coordinator(protection_status="RESTORED")
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="50000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "NOT_READY")
+        orders.okx.get_ticker.assert_not_called()
         orders.submit_limit_ioc.assert_not_called()
 
     def test_waits_for_existing_unresolved_order_intent(self):
         coordinator, _, orders = self.make_coordinator(unresolved=[{"client_order_id": "BKO-old"}])
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "WAIT_RECONCILIATION")
+        orders.okx.get_ticker.assert_not_called()
         orders.submit_limit_ioc.assert_not_called()
 
-    def test_submits_at_most_one_sell_and_reports_remaining_position(self):
+    def test_submits_at_most_one_sell_using_fresh_okx_ticker(self):
         coordinator, _, orders = self.make_coordinator(quantity="0.02", remaining="0.01")
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "EXIT_PARTIAL")
         self.assertEqual(result.remaining_position, Decimal("0.01"))
         orders.submit_limit_ioc.assert_called_once()
         kwargs = orders.submit_limit_ioc.call_args.kwargs
         self.assertEqual(kwargs["side"], "sell")
         self.assertEqual(Decimal(kwargs["size"]), Decimal("0.019"))
+        self.assertEqual(kwargs["price"], "1000")
         self.assertEqual(kwargs["instrument"], "BTC-USDC")
 
     def test_caps_each_step_to_configured_order_quote_limit(self):
         coordinator, _, orders = self.make_coordinator(quantity="1", remaining="1")
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "EXIT_REMAINS")
         submitted_size = Decimal(orders.submit_limit_ioc.call_args.kwargs["size"])
         self.assertLessEqual(submitted_size * Decimal("1000"), Decimal("100"))
@@ -73,23 +88,56 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         coordinator, _, orders = self.make_coordinator(
             quantity="0.02", intent_status="ACKNOWLEDGED_PENDING_ACCOUNTING",
         )
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "WAIT_RECONCILIATION")
         self.assertEqual(result.remaining_position, Decimal("0.02"))
 
     def test_flattened_fill_ledger_completes_and_retires_protection(self):
         coordinator, protection, orders = self.make_coordinator(quantity="0.02", remaining="0")
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC")
         self.assertEqual(result.status, "EXIT_COMPLETE")
         self.assertEqual(protection.reconcile_calls, 2)
         orders.submit_limit_ioc.assert_called_once()
 
-    def test_rejects_non_usdc_pair_and_invalid_price(self):
+    def test_rejects_stale_ticker(self):
+        coordinator, _, orders = self.make_coordinator(ticker_age_ms=10_001)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            coordinator.execute_pending_exit(instrument="BTC-USDC")
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_rejects_missing_or_ambiguous_ticker(self):
+        for payload in ({"code": "0", "data": []},
+                        {"code": "0", "data": [{"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW)} ,
+                                                {"instId": "BTC-USDC", "last": "1001", "ts": str(self.NOW)}]}):
+            coordinator, _, orders = self.make_coordinator(ticker=payload)
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "exactly one"):
+                coordinator.execute_pending_exit(instrument="BTC-USDC")
+            orders.submit_limit_ioc.assert_not_called()
+
+    def test_rejects_ticker_for_another_instrument(self):
+        coordinator, _, orders = self.make_coordinator(ticker={
+            "code": "0", "data": [{"instId": "ETH-USDC", "last": "1000", "ts": str(self.NOW)}],
+        })
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            coordinator.execute_pending_exit(instrument="BTC-USDC")
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_rejects_bad_price_and_future_timestamp(self):
+        for row in (
+            {"instId": "BTC-USDC", "last": "NaN", "ts": str(self.NOW)},
+            {"instId": "BTC-USDC", "last": "1000", "ts": str(self.NOW + 5_001)},
+        ):
+            coordinator, _, orders = self.make_coordinator(ticker={"code": "0", "data": [row]})
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                coordinator.execute_pending_exit(instrument="BTC-USDC")
+            orders.submit_limit_ioc.assert_not_called()
+
+    def test_rejects_non_usdc_pair_and_does_not_accept_external_price(self):
         coordinator, _, orders = self.make_coordinator()
         with self.assertRaisesRegex(ValueError, "USDC"):
-            coordinator.execute_pending_exit(instrument="BTC-USDT", price="100")
-        with self.assertRaisesRegex(ValueError, "execution price"):
-            coordinator.execute_pending_exit(instrument="BTC-USDC", price="NaN")
+            coordinator.execute_pending_exit(instrument="BTC-USDT")
+        with self.assertRaises(TypeError):
+            coordinator.execute_pending_exit(instrument="BTC-USDC", price="123")
         orders.submit_limit_ioc.assert_not_called()
 
 
