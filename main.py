@@ -72,7 +72,10 @@ async def lifespan(app: FastAPI):
     global _order_service, _strategy, _position_protection
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
-        _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order)
+        _order_service = OrderService(
+            _client, _accounting_service, position_manager=PositionManager(_store),
+            max_quote_per_order=max_order,
+        )
     if _store is not None:
         _position_protection = PositionProtectionService(PositionManager(_store), ExitManager(), _store)
     if _client is not None:
