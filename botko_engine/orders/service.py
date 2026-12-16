@@ -165,17 +165,21 @@ class OrderService:
             if self.positions is None:
                 raise RuntimeError("SELL is blocked: fill-ledger PositionManager is required")
             position = self.positions.get_position(instrument)
-            if not position.is_open or normalized_size > position.quantity:
+            # Reserve up to 1% of base inventory for a possible base-currency
+            # execution fee. This deliberately leaves a small residual rather
+            # than risking a negative ledger position on a full-size SELL.
+            max_sell_size = _floor_step(position.quantity / Decimal("1.01"), lot)
+            if not position.is_open or normalized_size > max_sell_size:
                 raise ValueError(
-                    f"SELL exceeds Botko's reconciled position: requested {normalized_size}, "
-                    f"ledger quantity {position.quantity}"
+                    f"SELL exceeds fee-reserved Botko inventory: requested {normalized_size}, "
+                    f"maximum {max_sell_size}, ledger quantity {position.quantity}"
                 )
         balance = self.okx.get_balance(currency)
         rows = balance.get("data") or []
         details = rows[0].get("details", []) if rows and isinstance(rows[0], dict) else []
         detail = next((x for x in details if str(x.get("ccy") or "").upper() == currency), None)
         available = Decimal(str((detail or {}).get("availBal") or "0"))
-        required = quote_value * Decimal("1.01") if side == "buy" else normalized_size
+        required = quote_value * Decimal("1.01") if side == "buy" else normalized_size * Decimal("1.01")
         if available < required:
             raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
 
