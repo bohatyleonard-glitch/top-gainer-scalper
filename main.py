@@ -360,6 +360,14 @@ def update_apex_settings(payload: ApexRSIConfigRequest, _: str = Depends(require
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str, Any]:
+    """Run strategy evaluation while holding the same thread lock used by settings updates."""
+    with _strategy_lock:
+        if _strategy is None:
+            raise RuntimeError("APEX stratégia nie je inicializovaná.")
+        return _strategy.evaluate(instrument, timeframe)
+
+
 @app.post("/api/strategy/evaluate")
 async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(require_dashboard_auth)):
     """Read-only strategy preview. This endpoint never submits an order."""
@@ -367,8 +375,9 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=503, detail="APEX stratégia alebo OKX klient nie je pripravený.")
     try:
         instrument = _client.require_account_allowed_usdc_spot_pair(payload.instrument)
-        with _strategy_lock:
-            result = await asyncio.to_thread(_strategy.evaluate, instrument, payload.timeframe.lower())
+        result = await asyncio.to_thread(
+            _evaluate_apex_strategy_locked, instrument, payload.timeframe.lower()
+        )
         return JSONResponse({**result, "mode": "DEMO", "order_submitted": False,
                              "execution_enabled": False}, headers={"Cache-Control": "no-store"})
     except (ValueError, RuntimeError) as exc:
