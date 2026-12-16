@@ -63,6 +63,23 @@ class ExitManagerTests(unittest.TestCase):
         self.assertFalse(result.should_exit)
         self.assertGreater(result.stop_price, Decimal("100.5"))
 
+
+    def test_triggered_exit_remains_pending_on_later_candles(self):
+        manager = ExitManager()
+        first = manager.evaluate(
+            instrument="BTC-USDC", entry_price="100", quantity="1",
+            candle=self.candle(1, "100.2", "97.4"),
+        )
+        self.assertTrue(first.should_exit)
+        self.assertTrue(first.state.exit_pending)
+        second = manager.evaluate(
+            instrument="BTC-USDC", entry_price="100", quantity="1",
+            candle=self.candle(2, "101", "100.5"), state=first.state,
+        )
+        self.assertTrue(second.should_exit)
+        self.assertEqual(second.action, "EXIT")
+        self.assertEqual(second.state.exit_reason, first.state.exit_reason)
+
     def test_only_confirmed_candles_are_accepted(self):
         with self.assertRaisesRegex(ValueError, "confirmed"):
             ExitManager().evaluate(
