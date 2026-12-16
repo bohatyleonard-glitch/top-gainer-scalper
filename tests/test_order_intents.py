@@ -146,6 +146,43 @@ class OrderIntentStorageTests(unittest.TestCase):
         self.assertEqual(saved["signal_candle_ts"], "1700000000000")
         self.assertEqual(saved["signal_id"], "apex_612_rsi:BTC-USDC:1700000000000")
 
+    def test_legacy_order_intents_schema_migrates_with_manual_defaults(self):
+        import os
+        import sqlite3
+
+        path = os.path.join(self.temp.name, "legacy.sqlite3")
+        conn = sqlite3.connect(path)
+        conn.execute("""CREATE TABLE order_intents (
+            client_order_id TEXT PRIMARY KEY,
+            account_mode TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            instrument TEXT NOT NULL,
+            side TEXT NOT NULL,
+            requested_size TEXT NOT NULL,
+            limit_price TEXT NOT NULL,
+            status TEXT NOT NULL,
+            order_id TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        )""")
+        conn.execute(
+            """INSERT INTO order_intents
+               (client_order_id,account_mode,exchange,instrument,side,requested_size,
+                limit_price,status,created_at_ms,updated_at_ms)
+               VALUES ('BKO-legacy','DEMO','OKX','BTC-USDC','buy','0.001','50000',
+                       'RECONCILED',1000,1000)"""
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = SQLiteStore(path)
+        intent = migrated.get_order_intent("BKO-legacy")
+        self.assertEqual(intent["source"], "MANUAL")
+        self.assertEqual(intent["strategy_id"], "")
+        self.assertEqual(intent["signal_candle_ts"], "")
+        self.assertEqual(intent["signal_id"], "")
+
     def test_strategy_signal_id_is_unique_even_after_terminal_intent(self):
         first = self.intent("BKO-signal-first")
         first.update({
