@@ -13,24 +13,30 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
             is_open=Decimal(quantity) > 0,
             quantity=Decimal(quantity),
         )
-        positions = Mock()
-        positions.get_position.return_value = position
-        protection = Mock()
-        protection.positions = positions
-        protection.reconcile.return_value = SimpleNamespace(
-            status=protection_status, position=position,
-        )
+        after = Decimal(remaining) if remaining is not None else Decimal(quantity)
+        class FakeProtection:
+            def __init__(self):
+                self.reconcile_calls = 0
+                self.positions = SimpleNamespace(
+                    get_position=lambda pair: SimpleNamespace(
+                        is_open=after > 0, quantity=after,
+                    )
+                )
+
+            def reconcile(self, pair):
+                self.reconcile_calls += 1
+                return SimpleNamespace(status=protection_status, position=position)
+
+        protection = FakeProtection()
         orders = Mock()
         orders.store.list_unresolved_order_intents.return_value = unresolved or []
         orders.max_quote_per_order = Decimal("100")
         orders.okx.get_instrument_rules.return_value = {
             "lotSz": "0.001", "minSz": "0.001", "minNotional": "1",
         }
-        after = Decimal(remaining) if remaining is not None else Decimal(quantity)
         orders.submit_limit_ioc.return_value = {
             "intent_status": intent_status, "clOrdId": "BKO123", "ordId": "ord-1",
         }
-        positions.get_position.return_value = SimpleNamespace(is_open=after > 0, quantity=after)
         return ExitOrderCoordinator(protection_service=protection, order_service=orders), protection, orders
 
     def test_requires_persisted_exit_signal_before_sell(self):
@@ -75,7 +81,7 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         coordinator, protection, orders = self.make_coordinator(quantity="0.02", remaining="0")
         result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
         self.assertEqual(result.status, "EXIT_COMPLETE")
-        protection.reconcile.assert_called_with("BTC-USDC")
+        self.assertEqual(protection.reconcile_calls, 2)
         orders.submit_limit_ioc.assert_called_once()
 
     def test_rejects_non_usdc_pair_and_invalid_price(self):
