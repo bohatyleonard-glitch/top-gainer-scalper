@@ -105,16 +105,20 @@ class ExitManager:
                 raise ValueError("Exit state does not match the current position")
             if ts <= state.last_candle_ts:
                 raise ValueError("Duplicate or out-of-order candle")
-            if state.peak_price < entry or state.active_stop_price <= 0:
+            persisted_peak = _decimal(state.peak_price, "persisted peak price")
+            persisted_stop = _decimal(state.active_stop_price, "persisted stop price", allow_zero=True)
+            if persisted_peak < entry:
                 raise ValueError("Invalid persisted exit state")
+            if isinstance(state.last_candle_ts, bool) or not isinstance(state.last_candle_ts, int) or state.last_candle_ts <= 0:
+                raise ValueError("Invalid persisted exit timestamp")
 
         s = self.settings
         initial_stop = (
             entry * (Decimal("1") - s.stop_loss_pct / Decimal("100"))
             if s.stop_loss_enabled else Decimal("0")
         )
-        prior_stop = state.active_stop_price if state else initial_stop
-        prior_peak = state.peak_price if state else entry
+        prior_stop = _decimal(state.active_stop_price, "persisted stop price", allow_zero=True) if state else initial_stop
+        prior_peak = _decimal(state.peak_price, "persisted peak price") if state else entry
         be_active = state.break_even_activated if state else False
         ttp_active = state.trailing_activated if state else False
 
