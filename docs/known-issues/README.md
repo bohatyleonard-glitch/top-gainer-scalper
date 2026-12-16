@@ -11,7 +11,7 @@ Tento priečinok je centrálny zoznam technických otázok Botko Engine. Každá
 - Nové zistenie z OKX API dokumentácie: `GET /api/v5/account/config` vracia `feeType`; `0` znamená poplatok v mene prijatej z obchodu, `1` v quote mene (pre SPOT). Pri SELL SPOT teda oba režimy štandardne smerujú poplatok do quote meny USDC; pri BUY môže byť pri `feeType=0` poplatok v prijatej base mene. Každý fill však musí byť účtovaný podľa skutočného `feeCcy`, nie podľa predpokladu.
 - Implementované read-only metódy `get_account_config()`, `get_spot_trade_fee_rates()` a `get_spot_fee_profile()`; snapshot výslovne nemá oprávnenie meniť sizing (`sizing_authorized=False`). Ešte nie je overené na reálnom OKX DEMO účte.
 - Pridaný autentifikovaný GET endpoint `/api/account/fee-profile?instrument=BTC-USDC` na prečítanie profilu z dashboardu. Endpoint nemení nastavenie účtu ani neposiela objednávky. Jeho funkčnosť voči reálnemu EEA DEMO účtu čaká na test v prostredí s platnými DEMO API údajmi.
-- Testy pokrývajú SELL fill s base aj USDC fee, ale 1 % rezerva môže ponechať zvyškovú pozíciu pri quote-fee. Ďalší krok: overiť profil na skutočnom OKX EEA DEMO účte a až potom navrhnúť bezpečný postup na úplné uzatvorenie bez prekročenia inventára.
+- Test navyše reprodukuje konkrétny dust scenár: pri inventári 0.020 BTC, lotSz 0.001 a quote-currency SELL fee prvý IOC predá najviac 0.019 BTC a ponechá 0.001 BTC; ďalší krok už po 1 % rezerve nedosiahne minSz. Ide o známy limit súčasnej konzervatívnej politiky, nie o chybu účtovania. Ďalší krok: overiť profil na skutočnom OKX EEA DEMO účte a až potom navrhnúť bezpečný postup na úplné uzatvorenie bez prekročenia inventára.
 - Stav: OPEN.
 
 ## OPEN – automatický ochranný SELL nie je zapojený do hlavného cyklu
