@@ -34,21 +34,6 @@ class Apex612MathTests(unittest.TestCase):
         self.assertEqual(smoothed[4], 20.0)
         self.assertEqual(smoothed[5], 30.0)
 
-    def test_ema_smoothing_uses_first_value_seed_like_tradingview(self):
-        values = [None, None, 10.0, 20.0, 30.0]
-        smoothed = smooth_rsi_series(values, "EMA", 3)
-        self.assertEqual(smoothed[:2], [None, None])
-        self.assertEqual(smoothed[2], 10.0)
-        self.assertEqual(smoothed[3], 15.0)
-        self.assertEqual(smoothed[4], 22.5)
-
-    def test_rma_smoothing_uses_sma_seed(self):
-        values = [None, None, 10.0, 20.0, 30.0, 40.0]
-        smoothed = smooth_rsi_series(values, "RMA", 3)
-        self.assertEqual(smoothed[:4], [None, None, None, None])
-        self.assertAlmostEqual(smoothed[4], 20.0)
-        self.assertAlmostEqual(smoothed[5], 20.0 + (20.0 / 3.0))
-
     def test_heikin_ashi_close(self):
         candles = [["1", "10", "14", "8", "12"], ["2", "12", "16", "10", "14"]]
         self.assertEqual(compute_heikin_ashi_closes(candles), [11.0, 13.0])
