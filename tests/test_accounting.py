@@ -261,7 +261,10 @@ class AccountingTests(unittest.TestCase):
                 orders = OrderService(okx, accounting, position_manager=positions,
                                       max_quote_per_order=Decimal("100"))
                 result = orders.submit_limit_ioc(
-                    instrument="BTC-USDC", side="buy", size="0.01", price="1000"
+                    instrument="BTC-USDC", side="buy", size="0.01", price="1000",
+                    strategy_id="apex_612_rsi",
+                    signal_candle_ts="1760000000000",
+                    signal_id="apex_612_rsi:BTC-USDC:1760000000000:BUY",
                 )
             finally:
                 if old_archive_dir is None:
@@ -273,6 +276,12 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(result["accounting"]["status"], "canceled")
             self.assertEqual(store.get_order_intent(result["clOrdId"])["status"], "RECONCILED")
             self.assertEqual(len(store.get_fills_for_order("BTC-USDC", "ord-partial")), 1)
+            intent = store.get_order_intent(result["clOrdId"])
+            self.assertEqual(intent["source"], "STRATEGY")
+            self.assertEqual(intent["signal_id"], "apex_612_rsi:BTC-USDC:1760000000000:BUY")
+            runtime = store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+            self.assertEqual(runtime["last_buy_candle"], "1760000000000")
+            self.assertEqual(runtime["last_trade_time"], 1760000001.0)
             position = positions.get_position("BTC-USDC")
             self.assertEqual(position.quantity, Decimal("0.004995"))
 
