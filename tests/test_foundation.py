@@ -318,6 +318,8 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(profile["mode"], "DEMO")
         self.assertEqual(profile["fee_type"], "1")
         self.assertEqual(profile["fee_currency_policy"], "quote_currency")
+        self.assertEqual(profile["sell_fee_currency_policy"], "quote_currency")
+        self.assertEqual(profile["sell_fee_currency"], "USDC")
         self.assertFalse(profile["sizing_authorized"])
         self.assertEqual(profile["trade_fee"]["feeGroup"][0]["taker"], "-0.001")
         self.assertEqual(session.request.call_args_list[2].args[1],
