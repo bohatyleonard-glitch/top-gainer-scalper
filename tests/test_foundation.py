@@ -11,6 +11,18 @@ from botko_engine.exchanges.okx_client import OKXClient
 from botko_engine.storage.sqlite_store import SQLiteStore
 
 class FoundationTests(unittest.TestCase):
+    def test_strategy_config_persists_and_updates_in_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            self.assertIsNone(store.get_strategy_config("apex_612_rsi"))
+            first = {"rsi_buy1_level": 35.0, "rsi_buy2_level": 40.0,
+                     "rsi_buy3_level": 52.0, "rsi_sell_level": 70.0}
+            store.save_strategy_config("apex_612_rsi", first, 1000)
+            self.assertEqual(store.get_strategy_config("apex_612_rsi"), first)
+            updated = {**first, "rsi_buy1_level": 34.5}
+            store.save_strategy_config("apex_612_rsi", updated, 2000)
+            self.assertEqual(store.get_strategy_config("apex_612_rsi"), updated)
+
     def test_live_mode_is_rejected(self):
         old = os.environ.get("BOTKO_MODE")
         os.environ["BOTKO_MODE"] = "LIVE"
