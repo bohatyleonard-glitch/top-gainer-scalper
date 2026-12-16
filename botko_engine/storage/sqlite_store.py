@@ -321,7 +321,7 @@ class SQLiteStore:
             raise ValueError("Exit state timestamps must be positive")
         with closing(self.connect()) as conn:
             with conn:
-                conn.execute(
+                cursor = conn.execute(
                     """INSERT INTO exit_states
                     (instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
                      break_even_activated,trailing_activated,last_candle_ts,updated_at_ms)
@@ -333,11 +333,14 @@ class SQLiteStore:
                       break_even_activated=excluded.break_even_activated,
                       trailing_activated=excluded.trailing_activated,
                       last_candle_ts=excluded.last_candle_ts,
-                      updated_at_ms=excluded.updated_at_ms""",
+                      updated_at_ms=excluded.updated_at_ms
+                    WHERE excluded.last_candle_ts > exit_states.last_candle_ts""",
                     (instrument, "DEMO", "OKX", str(state.entry_price), str(state.peak_price),
                      str(state.active_stop_price), int(bool(state.break_even_activated)),
                      int(bool(state.trailing_activated)), int(state.last_candle_ts), int(updated_at_ms)),
                 )
+                if cursor.rowcount != 1:
+                    raise ValueError("Exit state candle timestamp must advance monotonically")
 
     def get_exit_state(self, instrument: str) -> dict | None:
         """Load the last persisted DEMO exit state for an instrument."""
