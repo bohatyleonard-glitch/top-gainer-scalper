@@ -135,6 +135,36 @@ class OrderServiceTests(unittest.TestCase):
         self.assertFalse(result[0]["resolved"])
         okx.place_limit_ioc_order.assert_not_called()
 
+
+    def test_fill_complete_but_nonterminal_order_remains_locked(self):
+        service, okx, accounting = self.make_service()
+        accounting.sync_order.return_value = {
+            "complete": True, "status": "live", "fills_inserted": 1,
+        }
+        result = service.submit_limit_ioc(
+            instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+        )
+        self.assertEqual(result["intent_status"], "ACKNOWLEDGED_PENDING_ACCOUNTING")
+        self.assertTrue(accounting.store.has_unresolved_order_intents())
+        with self.assertRaises(OrderOutcomeUnknown):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+            )
+        self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
+
+    def test_persisted_intent_exists_before_post_is_called(self):
+        service, okx, accounting = self.make_service()
+        def verify_intent(*args, **kwargs):
+            client_id = args[-1]
+            self.assertEqual(
+                accounting.store.get_order_intent(client_id)["status"], "PREPARED"
+            )
+            return {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
+        okx.place_limit_ioc_order.side_effect = verify_intent
+        service.submit_limit_ioc(
+            instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+        )
+
     def test_manual_orders_have_short_global_submission_pause(self):
         service, okx, _ = self.make_service()
         service.submit_limit_ioc(instrument="BTC-USDC", side="buy", size="0.001", price="50000")
