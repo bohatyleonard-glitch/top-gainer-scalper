@@ -1,4 +1,9 @@
-"""Direct OKX REST connector. Only public and private read-only calls are exposed."""
+"""Direct OKX EEA REST connector with DEMO-only private execution safeguards.
+
+Public market-data reads and private account reads are supported. The only
+mutating operation currently exposed is the explicitly guarded DEMO SPOT
+limit-IOC order call; LIVE mode is rejected by configuration and client guards.
+"""
 import base64
 import hashlib
 import hmac
