@@ -27,6 +27,15 @@ def _fmt(value: Decimal) -> str:
     return format(value, "f")
 
 
+def _order_is_fully_reconciled(accounting_result: dict) -> bool:
+    """Require both fill reconciliation and a terminal OKX order state."""
+    return (
+        accounting_result.get("complete") is True
+        and str(accounting_result.get("status") or "").lower()
+        in {"filled", "canceled", "mmp_canceled"}
+    )
+
+
 class OrderOutcomeUnknown(OKXError):
     """POST outcome is uncertain; clOrdId must be reconciled before another order."""
 
@@ -66,7 +75,7 @@ class OrderService:
             order_id=order_id, updated_at_ms=int(time.time() * 1000),
         )
         accounting = self.accounting.sync_order(instrument, order_id)
-        final_status = "RECONCILED" if accounting.get("complete") else "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        final_status = "RECONCILED" if _order_is_fully_reconciled(accounting) else "ACKNOWLEDGED_PENDING_ACCOUNTING"
         self.store.update_order_intent(
             client_order_id, status=final_status, order_id=order_id,
             error="" if final_status == "RECONCILED" else "Accounting reconciliation is incomplete",
@@ -194,7 +203,7 @@ class OrderService:
             sync = self.accounting.sync_order(instrument, order_id)
         except Exception as exc:
             sync = {"complete": False, "error": type(exc).__name__}
-        intent_status = "RECONCILED" if sync and sync.get("complete") else "ACKNOWLEDGED_PENDING_ACCOUNTING"
+        intent_status = "RECONCILED" if sync and _order_is_fully_reconciled(sync) else "ACKNOWLEDGED_PENDING_ACCOUNTING"
         self.store.update_order_intent(
             client_id, status=intent_status, order_id=order_id,
             error="" if intent_status == "RECONCILED" else str((sync or {}).get("error") or "Accounting pending"),
