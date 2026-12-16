@@ -127,10 +127,22 @@ def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smoo
             if len(window) == length:
                 out[i] = sum(window) / length
         return out
-    alpha = (1.0 / length) if mode == "RMA" else (2.0 / (length + 1.0))
     valid = [(i, float(values[i])) for i in range(first, n) if values[i] is not None]
+    if mode == "EMA":
+        # TradingView ta.ema starts from the first non-na source value and
+        # recursively applies alpha * source + (1-alpha) * previous EMA.
+        alpha = 2.0 / (length + 1.0)
+        init_idx, acc = valid[0]
+        out[init_idx] = acc
+        for idx, value in valid[1:]:
+            acc = alpha * value + (1.0 - alpha) * acc
+            out[idx] = acc
+        return out
+
+    # TradingView ta.rma (Wilder smoothing) is SMA-seeded.
     if len(valid) < length:
         return out
+    alpha = 1.0 / length
     init_idx, _ = valid[length - 1]
     acc = sum(v for _, v in valid[:length]) / length
     out[init_idx] = acc
