@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import time
 
+from botko_engine.fee_policy import max_sellable_base
+
 
 def _positive_decimal(value, name: str) -> Decimal:
     try:
@@ -121,7 +123,7 @@ class ExitOrderCoordinator:
             raise ValueError("Invalid minNotional")
 
         # Keep the same conservative 1% base-fee reserve enforced by OrderService.
-        fee_reserved_size = _floor_step(position.quantity / Decimal("1.01"), lot)
+        fee_reserved_size = max_sellable_base(position.quantity, lot)
         cap_size = _floor_step(self.orders.max_quote_per_order / execution_price, lot)
         requested_size = min(fee_reserved_size, cap_size)
         if requested_size < minimum:
