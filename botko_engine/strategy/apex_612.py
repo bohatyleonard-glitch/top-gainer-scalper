@@ -182,6 +182,23 @@ class Apex612Strategy:
             self.awaiting_fresh_buy[coin] = bool(state.get("awaiting_fresh_buy", 0))
             self.rsi_was_below_buy[coin] = bool(state.get("rsi_was_below_buy", 0))
 
+    def refresh_runtime_state(self, instrument: str) -> None:
+        """Refresh one instrument's persisted runtime after accounting reconciliation."""
+        pair = str(instrument or "").strip().upper()
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT strategy state can be refreshed")
+        if self.runtime_store is None:
+            return
+        saved = self.runtime_store.load_strategy_runtime_state("apex_612_rsi").get(pair)
+        if saved is None:
+            return
+        coin = pair.split("-", 1)[0]
+        self.last_trade_time[coin] = float(saved.get("last_trade_time", 0.0))
+        self.last_buy_candle[coin] = str(saved.get("last_buy_candle") or "")
+        self.last_sell_candle[coin] = str(saved.get("last_sell_candle") or "")
+        self.awaiting_fresh_buy[coin] = bool(saved.get("awaiting_fresh_buy", 0))
+        self.rsi_was_below_buy[coin] = bool(saved.get("rsi_was_below_buy", 0))
+
     def _persist_runtime_state(self, coin: str) -> None:
         if self.runtime_store is None:
             return
