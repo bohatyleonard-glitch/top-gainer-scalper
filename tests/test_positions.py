@@ -24,7 +24,7 @@ def fill(side, quantity, price, *, fee="0", fee_currency="USDC", net_base_qty=No
 
 class PositionManagerTests(unittest.TestCase):
     def test_builds_open_position_from_confirmed_buy_fill(self):
-        manager = PositionManager(FakeStore([fill("buy", "0.01", "50000", fee="5")]))
+        manager = PositionManager(FakeStore([fill("buy", "0.01", "50000", fee="-5")]))
         position = manager.get_position("BTC-USDC", mark_price="51000")
         self.assertEqual(position.quantity, Decimal("0.01"))
         self.assertEqual(position.cost_basis_usdc, Decimal("505"))
@@ -43,7 +43,7 @@ class PositionManagerTests(unittest.TestCase):
     def test_sell_calculates_realized_pnl_and_remaining_inventory(self):
         manager = PositionManager(FakeStore([
             fill("buy", "0.01", "50000"),
-            fill("sell", "0.004", "52000", fee="0.208", net_base_qty="0.004"),
+            fill("sell", "0.004", "52000", fee="-0.208", net_base_qty="0.004"),
         ]))
         position = manager.get_position("BTC-USDC")
         self.assertEqual(position.quantity, Decimal("0.006"))
