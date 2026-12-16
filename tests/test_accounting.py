@@ -34,6 +34,15 @@ class AccountingTests(unittest.TestCase):
         }, instrument="BTC-USDC", order_id="o1", side="buy")
         self.assertEqual(fill.net_base_qty, Decimal("0.01"))
 
+
+    def test_sell_quote_fee_does_not_increase_base_inventory_consumed(self):
+        fill = normalize_okx_fill({
+            "instId": "BTC-USDC", "ordId": "o1", "tradeId": "t2", "side": "sell",
+            "fillSz": "0.01", "fillPx": "60000", "fee": "-0.6",
+            "feeCcy": "USDC", "fillTime": "1760000000000",
+        }, instrument="BTC-USDC", order_id="o1", side="sell")
+        self.assertEqual(fill.net_base_qty, Decimal("0.01"))
+
     def test_sell_base_rebate_reduces_net_base_consumed(self):
         fill = normalize_okx_fill({
             "instId": "BTC-USDC", "ordId": "o1", "tradeId": "t1", "side": "sell",
@@ -202,6 +211,70 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(result["orders_seen"], 1)
             self.assertEqual(result["fills_inserted"], 2)
             service.sync_order.assert_called_once_with("BTC-USDC", "o1")
+
+
+    def test_real_order_service_reconciles_partial_ioc_fill_into_position_ledger(self):
+        from botko_engine.orders.service import OrderService
+        from botko_engine.positions import PositionManager
+
+        class FakeOKX:
+            def require_account_allowed_usdc_spot_pair(self, instrument):
+                if instrument.upper() != "BTC-USDC":
+                    raise ValueError("pair not allowed")
+                return "BTC-USDC"
+
+            def get_instrument_rules(self, instrument):
+                return {"lotSz": "0.001", "tickSz": "0.1", "minSz": "0.001", "minNotional": "1"}
+
+            def get_balance(self, currency):
+                return {"data": [{"details": [{"ccy": currency, "availBal": "100"}]}]}
+
+            def place_limit_ioc_order(self, instrument, side, size, price, client_id):
+                self.client_id = client_id
+                self.size = size
+                return {"code": "0", "data": [{"sCode": "0", "ordId": "ord-partial"}]}
+
+            def get_order(self, instrument, order_id):
+                return {"code": "0", "data": [{
+                    "instId": instrument, "ordId": order_id, "clOrdId": self.client_id,
+                    "side": "buy", "state": "canceled", "accFillSz": "0.005",
+                    "avgPx": "1000", "fee": "-0.000005", "feeCcy": "BTC",
+                    "cTime": "1760000000000", "uTime": "1760000001000",
+                }]}
+
+            def get_fills_for_order(self, instrument, order_id):
+                return [{
+                    "instId": instrument, "ordId": order_id, "clOrdId": self.client_id,
+                    "tradeId": "trade-partial", "side": "buy", "fillSz": "0.005",
+                    "fillPx": "1000", "fee": "-0.000005", "feeCcy": "BTC",
+                    "fillTime": "1760000001000",
+                }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            old_archive_dir = os.environ.get("BOTKO_TAX_ARCHIVE_DIR")
+            os.environ["BOTKO_TAX_ARCHIVE_DIR"] = os.path.join(tmp, "archives")
+            try:
+                okx = FakeOKX()
+                accounting = AccountingService(okx, store)
+                positions = PositionManager(store)
+                orders = OrderService(okx, accounting, position_manager=positions,
+                                      max_quote_per_order=Decimal("100"))
+                result = orders.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.01", price="1000"
+                )
+            finally:
+                if old_archive_dir is None:
+                    os.environ.pop("BOTKO_TAX_ARCHIVE_DIR", None)
+                else:
+                    os.environ["BOTKO_TAX_ARCHIVE_DIR"] = old_archive_dir
+
+            self.assertEqual(result["intent_status"], "RECONCILED")
+            self.assertEqual(result["accounting"]["status"], "canceled")
+            self.assertEqual(store.get_order_intent(result["clOrdId"])["status"], "RECONCILED")
+            self.assertEqual(len(store.get_fills_for_order("BTC-USDC", "ord-partial")), 1)
+            position = positions.get_position("BTC-USDC")
+            self.assertEqual(position.quantity, Decimal("0.004995"))
 
 
 if __name__ == "__main__":
