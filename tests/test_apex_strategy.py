@@ -48,6 +48,26 @@ class Apex612MathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.validate()
 
+    def test_settings_reject_non_finite_rsi_level(self):
+        settings = Apex612Settings(rsi_buy1_level=float("nan"))
+        with self.assertRaises(ValueError):
+            settings.validate()
+
+    def test_settings_reject_rsi_level_outside_range(self):
+        settings = Apex612Settings(rsi_sell_level=101.0)
+        with self.assertRaises(ValueError):
+            settings.validate()
+
+    def test_settings_reject_non_finite_cooldown(self):
+        settings = Apex612Settings(reentry_cooldown_sec=float("inf"))
+        with self.assertRaises(ValueError):
+            settings.validate()
+
+    def test_settings_reject_negative_cooldown(self):
+        settings = Apex612Settings(reentry_cooldown_sec=-1.0)
+        with self.assertRaises(ValueError):
+            settings.validate()
+
     def test_fibonacci_pivot_levels_are_computed_from_confirmed_swings(self):
         candles = [
             ["0", "5", "6", "4", "5", "0", "0", "0", "1"],
