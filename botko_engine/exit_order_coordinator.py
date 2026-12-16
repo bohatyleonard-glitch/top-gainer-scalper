@@ -73,7 +73,12 @@ class ExitOrderCoordinator:
         rules = self.orders.okx.get_instrument_rules(pair)
         lot = _positive_decimal(rules.get("lotSz"), "lotSz")
         minimum = _positive_decimal(rules.get("minSz"), "minSz")
-        min_notional = _positive_decimal(rules.get("minNotional") or "0", "minNotional") if rules.get("minNotional") else Decimal("0")
+        try:
+            min_notional = Decimal(str(rules.get("minNotional") or "0"))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("Invalid minNotional") from exc
+        if not min_notional.is_finite() or min_notional < 0:
+            raise ValueError("Invalid minNotional")
 
         # Keep the same conservative 1% base-fee reserve enforced by OrderService.
         fee_reserved_size = _floor_step(position.quantity / Decimal("1.01"), lot)
