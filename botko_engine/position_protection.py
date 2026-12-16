@@ -1,0 +1,98 @@
+"""Reconcile fill-ledger positions with persistent protective exit state.
+
+This service is deliberately read-only with respect to the exchange. It can
+restore, advance, or retire local protection state, but it never places orders.
+"""
+from dataclasses import dataclass
+from decimal import Decimal
+
+from botko_engine.exit_manager import ExitDecision, ExitManager, ExitState
+from botko_engine.positions import PositionManager, PositionSnapshot
+
+
+@dataclass(frozen=True)
+class ProtectionResult:
+    instrument: str
+    status: str
+    reason: str
+    position: PositionSnapshot | None
+    exit_decision: ExitDecision | None
+
+
+class PositionProtectionService:
+    """Keep local exit state aligned with confirmed fill-ledger inventory."""
+
+    def __init__(self, position_manager: PositionManager, exit_manager: ExitManager, store):
+        self.positions = position_manager
+        self.exits = exit_manager
+        self.store = store
+
+    def reconcile(self, instrument: str) -> ProtectionResult:
+        pair = str(instrument or "").strip().upper()
+        position = self.positions.get_position(pair)
+        record = self.store.get_exit_state(pair)
+        if not position.is_open:
+            if record is not None:
+                self.store.delete_exit_state(pair)
+            return ProtectionResult(
+                pair, "FLAT", "No open inventory in confirmed fill ledger; stale exit state retired",
+                position, None,
+            )
+        if record is None:
+            return ProtectionResult(
+                pair, "INITIALIZATION_REQUIRED",
+                "Open inventory exists but no persisted protective state is available",
+                position, None,
+            )
+        state = ExitState.from_record(record)
+        if state.instrument != pair:
+            raise ValueError("Persisted exit state instrument mismatch")
+        if state.entry_price != position.average_entry_price:
+            return ProtectionResult(
+                pair, "BLOCKED",
+                "Persisted protection entry price differs from fill-ledger average entry; manual reconciliation required",
+                position, None,
+            )
+        return ProtectionResult(
+            pair, "RESTORED", "Position and protective state successfully reconciled",
+            position, None,
+        )
+
+    def process_confirmed_candle(
+        self, *, instrument: str, candle: dict, updated_at_ms: int
+    ) -> ProtectionResult:
+        pair = str(instrument or "").strip().upper()
+        position = self.positions.get_position(pair)
+        record = self.store.get_exit_state(pair)
+        if not position.is_open:
+            if record is not None:
+                self.store.delete_exit_state(pair)
+            return ProtectionResult(
+                pair, "FLAT", "No open inventory in confirmed fill ledger; stale exit state retired",
+                position, None,
+            )
+        if position.average_entry_price <= 0 or position.quantity <= 0:
+            return ProtectionResult(
+                pair, "BLOCKED", "Fill-ledger position has invalid quantity or average entry",
+                position, None,
+            )
+        state = ExitState.from_record(record) if record is not None else None
+        if state is not None:
+            if state.instrument != pair or state.entry_price != position.average_entry_price:
+                return ProtectionResult(
+                    pair, "BLOCKED",
+                    "Persisted protection does not match the fill-ledger position; manual reconciliation required",
+                    position, None,
+                )
+        decision = self.exits.evaluate(
+            instrument=pair,
+            entry_price=position.average_entry_price,
+            quantity=position.quantity,
+            candle=candle,
+            state=state,
+        )
+        self.store.save_exit_state(decision.state, updated_at_ms=updated_at_ms)
+        status = "EXIT_SIGNAL" if decision.should_exit else (
+            "PROTECTED" if decision.stop_price > 0 else "UNPROTECTED"
+        )
+        return ProtectionResult(pair, status, decision.reason, position, decision)
