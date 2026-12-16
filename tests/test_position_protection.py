@@ -31,6 +31,8 @@ class MemoryStore:
             "trailing_activated": int(state.trailing_activated),
             "last_candle_ts": state.last_candle_ts,
             "updated_at_ms": updated_at_ms,
+            "exit_pending": int(state.exit_pending),
+            "exit_reason": state.exit_reason,
         }
 
     def delete_exit_state(self, instrument):
