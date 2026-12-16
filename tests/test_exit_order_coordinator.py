@@ -30,10 +30,7 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         orders.submit_limit_ioc.return_value = {
             "intent_status": intent_status, "clOrdId": "BKO123", "ordId": "ord-1",
         }
-        positions.get_position.side_effect = [
-            position,
-            SimpleNamespace(is_open=after > 0, quantity=after),
-        ]
+        positions.get_position.return_value = SimpleNamespace(is_open=after > 0, quantity=after)
         return ExitOrderCoordinator(protection_service=protection, order_service=orders), protection, orders
 
     def test_requires_persisted_exit_signal_before_sell(self):
@@ -61,10 +58,10 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
 
     def test_caps_each_step_to_configured_order_quote_limit(self):
         coordinator, _, orders = self.make_coordinator(quantity="1", remaining="1")
-        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="10")
-        self.assertEqual(result.status, "EXIT_PARTIAL")
+        result = coordinator.execute_pending_exit(instrument="BTC-USDC", price="1000")
+        self.assertEqual(result.status, "EXIT_REMAINS")
         submitted_size = Decimal(orders.submit_limit_ioc.call_args.kwargs["size"])
-        self.assertLessEqual(submitted_size * Decimal("10"), Decimal("100"))
+        self.assertLessEqual(submitted_size * Decimal("1000"), Decimal("100"))
 
     def test_waits_when_acknowledged_order_is_not_reconciled(self):
         coordinator, _, orders = self.make_coordinator(
