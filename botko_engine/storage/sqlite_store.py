@@ -115,6 +115,19 @@ CREATE TABLE IF NOT EXISTS exit_states (
     exit_reason TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS strategy_runtime_state (
+    strategy_id TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    last_trade_time REAL NOT NULL DEFAULT 0,
+    last_buy_candle TEXT NOT NULL DEFAULT '',
+    last_sell_candle TEXT NOT NULL DEFAULT '',
+    awaiting_fresh_buy INTEGER NOT NULL DEFAULT 0,
+    rsi_was_below_buy INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(strategy_id, instrument),
+    CHECK(instrument LIKE '%-USDC')
+);
+
 """
 
 class SQLiteStore:
@@ -519,3 +532,55 @@ class SQLiteStore:
                     (pair,),
                 )
                 return cursor.rowcount == 1
+
+
+    def load_strategy_runtime_state(self, strategy_id: str) -> dict[str, dict]:
+        """Load persisted per-instrument strategy cooldown and re-entry state."""
+        key = str(strategy_id or "").strip()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument,last_trade_time,last_buy_candle,last_sell_candle,
+                          awaiting_fresh_buy,rsi_was_below_buy,updated_at_ms
+                   FROM strategy_runtime_state WHERE strategy_id=?""",
+                (key,),
+            ).fetchall()
+            return {row["instrument"]: dict(row) for row in rows}
+
+    def save_strategy_runtime_state(
+        self, strategy_id: str, instrument: str, state: dict, updated_at_ms: int
+    ) -> None:
+        """Atomically persist strategy runtime state for one USDC SPOT instrument."""
+        import math
+        key = str(strategy_id or "").strip()
+        pair = str(instrument or "").strip().upper()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT strategy state can be persisted")
+        last_trade_time = float(state.get("last_trade_time", 0.0))
+        timestamp = int(updated_at_ms)
+        if not math.isfinite(last_trade_time) or last_trade_time < 0 or timestamp <= 0:
+            raise ValueError("Strategy runtime timestamps must be finite and non-negative")
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO strategy_runtime_state
+                       (strategy_id,instrument,last_trade_time,last_buy_candle,last_sell_candle,
+                        awaiting_fresh_buy,rsi_was_below_buy,updated_at_ms)
+                       VALUES (?,?,?,?,?,?,?,?)
+                       ON CONFLICT(strategy_id,instrument) DO UPDATE SET
+                         last_trade_time=excluded.last_trade_time,
+                         last_buy_candle=excluded.last_buy_candle,
+                         last_sell_candle=excluded.last_sell_candle,
+                         awaiting_fresh_buy=excluded.awaiting_fresh_buy,
+                         rsi_was_below_buy=excluded.rsi_was_below_buy,
+                         updated_at_ms=excluded.updated_at_ms
+                       WHERE excluded.updated_at_ms >= strategy_runtime_state.updated_at_ms""",
+                    (key, pair, last_trade_time,
+                     str(state.get("last_buy_candle") or ""),
+                     str(state.get("last_sell_candle") or ""),
+                     int(bool(state.get("awaiting_fresh_buy", False))),
+                     int(bool(state.get("rsi_was_below_buy", False))), timestamp),
+                )
