@@ -54,6 +54,28 @@ class ExitState:
     trailing_activated: bool = False
     last_candle_ts: int = 0
 
+    @classmethod
+    def from_record(cls, record: dict) -> "ExitState":
+        """Restore validated state returned by SQLiteStore.get_exit_state()."""
+        if not isinstance(record, dict):
+            raise ValueError("Invalid persisted exit state record")
+        ts = record.get("last_candle_ts")
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts <= 0:
+            raise ValueError("Invalid persisted exit timestamp")
+        be = record.get("break_even_activated")
+        ttp = record.get("trailing_activated")
+        if be not in (0, 1, False, True) or ttp not in (0, 1, False, True):
+            raise ValueError("Invalid persisted exit flags")
+        return cls(
+            instrument=str(record.get("instrument") or "").strip().upper(),
+            entry_price=_decimal(record.get("entry_price"), "persisted entry price"),
+            peak_price=_decimal(record.get("peak_price"), "persisted peak price"),
+            active_stop_price=_decimal(record.get("active_stop_price"), "persisted stop price", allow_zero=True),
+            break_even_activated=bool(be),
+            trailing_activated=bool(ttp),
+            last_candle_ts=ts,
+        )
+
 
 @dataclass(frozen=True)
 class ExitDecision:
