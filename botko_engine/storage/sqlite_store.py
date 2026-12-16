@@ -245,7 +245,7 @@ class SQLiteStore:
             raise ValueError("Order intent size must be positive and finite")
         if not limit_price.is_finite() or limit_price <= 0:
             raise ValueError("Order intent limit price must be positive and finite")
-        source = str(intent.get("source") or ("STRATEGY" if intent.get("strategy_id") else "MANUAL")).upper()
+        source = str(intent.get("source") or "MANUAL").upper()
         strategy_id = str(intent.get("strategy_id") or "").strip()
         signal_candle_ts = str(intent.get("signal_candle_ts") or "").strip()
         signal_id = str(intent.get("signal_id") or "").strip()
