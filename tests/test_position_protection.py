@@ -149,6 +149,25 @@ class PositionProtectionServiceTests(unittest.TestCase):
         self.assertEqual(repeated.status, "NO_NEW_CANDLE")
         self.assertEqual(store.exit_state["updated_at_ms"], 1100)
 
+
+    def test_exit_signal_remains_pending_after_restart_until_ledger_flattens(self):
+        service, store = self.service([buy_fill()])
+        triggered = service.process_confirmed_candle(
+            instrument="BTC-USDC", candle=self.candle(1000, "100.2", "97.4"),
+            updated_at_ms=1100,
+        )
+        self.assertEqual(triggered.status, "EXIT_SIGNAL")
+        restored_service = PositionProtectionService(
+            PositionManager(store), ExitManager(), store
+        )
+        repeated = restored_service.process_confirmed_candle(
+            instrument="BTC-USDC", candle=self.candle(2000, "101", "100"),
+            updated_at_ms=2100,
+        )
+        self.assertEqual(repeated.status, "EXIT_SIGNAL")
+        self.assertTrue(repeated.exit_decision.should_exit)
+        self.assertTrue(store.exit_state["exit_pending"])
+
     def test_unknown_inventory_fails_closed(self):
         service, _ = self.service([sell_fill()])
         with self.assertRaisesRegex(RuntimeError, "opening inventory"):
