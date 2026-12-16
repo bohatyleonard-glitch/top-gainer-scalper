@@ -63,8 +63,19 @@ async def lifespan(app: FastAPI):
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
         _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order)
     if _client is not None:
-        # APEX 6.12 signal logic is connected, but signal execution remains deliberately disabled.
-        _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), Apex612Settings())
+        # Each strategy owns its configuration; load APEX settings from persistent storage.
+        apex_settings = Apex612Settings()
+        if _store is not None:
+            saved = _store.get_strategy_config("apex_612_rsi")
+            if saved:
+                try:
+                    candidate = Apex612Settings(**saved)
+                    candidate.validate()
+                    _validate_apex_levels(candidate)
+                    apex_settings = candidate
+                except (TypeError, ValueError):
+                    _runtime_status["last_error"] = "Uložené APEX nastavenia sú neplatné; používam bezpečné predvolené hodnoty."
+        _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), apex_settings)
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     try:
@@ -131,6 +142,26 @@ class OrderReconcileRequest(BaseModel):
 class StrategyEvalRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     timeframe: str = Field(default="15m", pattern="^(3m|5m|8m|10m|15m|30m|1H|2H|4H|1h|2h|4h)$")
+
+
+class ApexRSIConfigRequest(BaseModel):
+    rsi_enabled: bool = True
+    rsi_len: int = Field(default=14, ge=2, le=100)
+    rsi_buy1_enabled: bool = True
+    rsi_buy1_level: float = Field(default=35.0, ge=0, le=100)
+    rsi_buy2_enabled: bool = True
+    rsi_buy2_level: float = Field(default=40.0, ge=0, le=100)
+    rsi_buy3_enabled: bool = True
+    rsi_buy3_level: float = Field(default=52.0, ge=0, le=100)
+    rsi_sell_level: float = Field(default=70.0, ge=0, le=100)
+    rsi_only_confirmed: bool = True
+    candle_type: str = Field(default="normal", pattern="^(normal|heikin_ashi)$")
+    rsi_smooth_enabled: bool = True
+    rsi_smooth_type: str = Field(default="SMA", pattern="^(SMA|EMA|RMA)$")
+    rsi_smooth_len: int = Field(default=3, ge=1, le=30)
+    require_fresh_buy_after_exit: bool = True
+    reentry_cooldown_sec: float = Field(default=120.0, ge=0, le=86400)
+    rsi_15m_filter_enabled: bool = True
 
 
 class OrderRequest(BaseModel):
@@ -254,6 +285,72 @@ def snapshot() -> dict[str, Any]:
 @app.get("/", response_class=HTMLResponse)
 def dashboard(_: str = Depends(require_dashboard_auth)) -> str:
     return PAGE
+
+
+def _validate_apex_levels(settings: Apex612Settings) -> None:
+    levels = [settings.rsi_buy1_level, settings.rsi_buy2_level, settings.rsi_buy3_level, settings.rsi_sell_level]
+    if not (levels[0] < levels[1] < levels[2] < levels[3]):
+        raise ValueError("RSI hladiny musia byť v poradí BUY1 < BUY2 < BUY3 < SELL.")
+
+
+def _apex_settings_payload(settings: Apex612Settings) -> dict[str, Any]:
+    return {
+        "rsi_enabled": settings.rsi_enabled,
+        "rsi_len": settings.rsi_len,
+        "rsi_buy1_enabled": settings.rsi_buy1_enabled,
+        "rsi_buy1_level": settings.rsi_buy1_level,
+        "rsi_buy2_enabled": settings.rsi_buy2_enabled,
+        "rsi_buy2_level": settings.rsi_buy2_level,
+        "rsi_buy3_enabled": settings.rsi_buy3_enabled,
+        "rsi_buy3_level": settings.rsi_buy3_level,
+        "rsi_sell_level": settings.rsi_sell_level,
+        "rsi_only_confirmed": settings.rsi_only_confirmed,
+        "candle_type": settings.candle_type,
+        "rsi_smooth_enabled": settings.rsi_smooth_enabled,
+        "rsi_smooth_type": settings.rsi_smooth_type,
+        "rsi_smooth_len": settings.rsi_smooth_len,
+        "require_fresh_buy_after_exit": settings.require_fresh_buy_after_exit,
+        "reentry_cooldown_sec": settings.reentry_cooldown_sec,
+        "rsi_15m_filter_enabled": settings.rsi_15m_filter_enabled,
+    }
+
+
+@app.get("/api/strategies")
+def list_strategies(_: str = Depends(require_dashboard_auth)):
+    return {
+        "active_strategy": "apex_612_rsi",
+        "strategies": [
+            {"id": "apex_612_rsi", "name": "APEX 6.12 RSI – 3 zóny", "available": True, "enabled": True},
+        ],
+    }
+
+
+@app.get("/api/strategies/apex_612_rsi/settings")
+def get_apex_settings(_: str = Depends(require_dashboard_auth)):
+    if _strategy is None:
+        raise HTTPException(status_code=503, detail="APEX stratégia nie je inicializovaná.")
+    saved = _store.get_strategy_config("apex_612_rsi") if _store is not None else None
+    return {"strategy_id": "apex_612_rsi", "saved": saved is not None,
+            "settings": _apex_settings_payload(_strategy.settings)}
+
+
+@app.put("/api/strategies/apex_612_rsi/settings")
+def update_apex_settings(payload: ApexRSIConfigRequest, _: str = Depends(require_dashboard_auth)):
+    global _strategy
+    if _strategy is None:
+        raise HTTPException(status_code=503, detail="APEX stratégia nie je inicializovaná.")
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Trvalé úložisko nastavení nie je dostupné.")
+    try:
+        candidate = Apex612Settings(**payload.model_dump())
+        candidate.validate()
+        _validate_apex_levels(candidate)
+        _store.save_strategy_config("apex_612_rsi", _apex_settings_payload(candidate), int(time.time() * 1000))
+        _strategy.settings = candidate
+        return {"status": "saved", "strategy_id": "apex_612_rsi",
+                "settings": _apex_settings_payload(candidate)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/strategy/evaluate")
