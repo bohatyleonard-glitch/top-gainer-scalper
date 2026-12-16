@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Any
 import time
 
-from .filters.fibonacci import FibonacciBuyFilter
+from .filters.fibonacci import FibonacciBuyFilter, compute_heikin_ashi_ohlc
 
 
 @dataclass
@@ -261,9 +261,15 @@ class Apex612Strategy:
 
         fib_result = None
         if buy and s.fib_filter_enabled:
+            fib_candles = (
+                compute_heikin_ashi_ohlc(eval_candles)
+                if str(s.candle_type).lower() == "heikin_ashi"
+                else eval_candles
+            )
+            fib_signal_price = closes[-1] if str(s.candle_type).lower() == "heikin_ashi" else signal_price
             fib_result = self.fibonacci_filter.evaluate(
-                eval_candles,
-                signal_price,
+                fib_candles,
+                fib_signal_price,
                 pivot_len=s.fib_pivot_len,
                 selected_level=s.fib_selected_level,
             )
