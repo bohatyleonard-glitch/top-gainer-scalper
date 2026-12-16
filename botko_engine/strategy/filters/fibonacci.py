@@ -35,6 +35,31 @@ class FibonacciFilterResult:
     reason: str
 
 
+
+def compute_heikin_ashi_ohlc(candles: list) -> list:
+    """Return OHLC rows transformed to TradingView-style Heikin-Ashi candles.
+
+    Pivot detection on a Heikin-Ashi chart uses HA highs/lows, not the raw
+    exchange highs/lows. Keep all other OKX candle fields unchanged.
+    """
+    out: list[list] = []
+    prev_ha_open = prev_ha_close = None
+    for candle in candles:
+        row = list(candle)
+        o, h, low, close = (_num(candle[i]) for i in (1, 2, 3, 4))
+        if any(value is None for value in (o, h, low, close)):
+            return []
+        ha_close = (o + h + low + close) / 4.0
+        ha_open = (o + close) / 2.0 if prev_ha_open is None else (prev_ha_open + prev_ha_close) / 2.0
+        row[1] = ha_open
+        row[2] = max(h, ha_open, ha_close)
+        row[3] = min(low, ha_open, ha_close)
+        row[4] = ha_close
+        out.append(row)
+        prev_ha_open, prev_ha_close = ha_open, ha_close
+    return out
+
+
 def compute_fibonacci_levels(candles: list, pivot_len: int = 2) -> dict[str, float] | None:
     """Mirror the supplied Pine logic: latest confirmed pivot high/low, then Fib levels."""
     length = int(pivot_len)
@@ -67,9 +92,10 @@ def compute_fibonacci_levels(candles: list, pivot_len: int = 2) -> dict[str, flo
 
     if last_high is None or last_low is None:
         return None
+    # Match the Pine formulas literally. Do not reject a negative or zero
+    # range: Pine evaluates the same arithmetic when the latest pivot order
+    # is reversed or both pivot prices are equal.
     span = last_high - last_low
-    if span <= 0:
-        return None
     return {
         "0.50": last_high - span * 0.50,
         "0.618": last_high - span * 0.618,
