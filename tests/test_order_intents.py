@@ -131,6 +131,71 @@ class OrderIntentStorageTests(unittest.TestCase):
             self.store.create_order_intent(invalid)
 
 
+    def test_strategy_intent_persists_signal_provenance(self):
+        intent = self.intent("BKO-strategy-buy")
+        intent.update({
+            "source": "STRATEGY",
+            "strategy_id": "apex_612_rsi",
+            "signal_candle_ts": "1700000000000",
+            "signal_id": "apex_612_rsi:BTC-USDC:1700000000000",
+        })
+        self.store.create_order_intent(intent)
+        saved = self.store.get_order_intent("BKO-strategy-buy")
+        self.assertEqual(saved["source"], "STRATEGY")
+        self.assertEqual(saved["strategy_id"], "apex_612_rsi")
+        self.assertEqual(saved["signal_candle_ts"], "1700000000000")
+        self.assertEqual(saved["signal_id"], "apex_612_rsi:BTC-USDC:1700000000000")
+
+    def test_confirmed_buy_fill_updates_runtime_idempotently(self):
+        intent = self.intent("BKO-strategy-buy")
+        intent.update({
+            "source": "STRATEGY", "strategy_id": "apex_612_rsi",
+            "signal_candle_ts": "1700000000000",
+        })
+        self.store.create_order_intent(intent)
+        self.assertTrue(self.store.apply_strategy_order_fill(
+            "BKO-strategy-buy", event_type="BUY", fill_timestamp_ms=1700000001000,
+        ))
+        first = self.store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+        self.assertEqual(first["last_buy_candle"], "1700000000000")
+        self.assertEqual(first["last_trade_time"], 1700000001.0)
+        self.assertFalse(first["awaiting_fresh_buy"])
+        # A repeated reconciliation with the same fill timestamp is idempotent.
+        self.assertTrue(self.store.apply_strategy_order_fill(
+            "BKO-strategy-buy", event_type="BUY", fill_timestamp_ms=1700000001000,
+        ))
+        second = self.store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+        self.assertEqual(second["last_trade_time"], first["last_trade_time"])
+        self.assertEqual(second["updated_at_ms"], first["updated_at_ms"])
+
+    def test_confirmed_sell_fill_sets_fresh_buy_gate(self):
+        self.store.save_strategy_runtime_state(
+            "apex_612_rsi", "BTC-USDC",
+            {"last_trade_time": 10, "last_buy_candle": "buy-candle",
+             "awaiting_fresh_buy": False, "rsi_was_below_buy": True},
+            1000,
+        )
+        intent = self.intent("BKO-strategy-sell")
+        intent.update({
+            "side": "sell", "source": "STRATEGY", "strategy_id": "apex_612_rsi",
+            "signal_candle_ts": "1700000900000",
+        })
+        self.store.create_order_intent(intent)
+        self.assertTrue(self.store.apply_strategy_order_fill(
+            "BKO-strategy-sell", event_type="SELL", fill_timestamp_ms=1700000901000,
+        ))
+        state = self.store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+        self.assertEqual(state["last_sell_candle"], "1700000900000")
+        self.assertTrue(state["awaiting_fresh_buy"])
+        self.assertFalse(state["rsi_was_below_buy"])
+        self.assertEqual(state["last_trade_time"], 1700000901.0)
+
+    def test_manual_intent_cannot_claim_strategy_metadata(self):
+        intent = self.intent("BKO-manual-metadata")
+        intent["strategy_id"] = "apex_612_rsi"
+        with self.assertRaisesRegex(ValueError, "Manual order intents"):
+            self.store.create_order_intent(intent)
+
     def test_two_store_instances_cannot_create_concurrent_unresolved_intents(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
