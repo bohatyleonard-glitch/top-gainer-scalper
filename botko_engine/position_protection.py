@@ -53,6 +53,14 @@ class PositionProtectionService:
                 "Persisted protection entry price differs from fill-ledger average entry; manual reconciliation required",
                 position, None,
             )
+        if state.exit_pending:
+            pending = ExitDecision(
+                pair, "EXIT", True, state.exit_reason or "Protective exit remains pending",
+                state.active_stop_price, state,
+            )
+            return ProtectionResult(
+                pair, "EXIT_SIGNAL_PENDING", pending.reason, position, pending,
+            )
         return ProtectionResult(
             pair, "RESTORED", "Position and protective state successfully reconciled",
             position, None,
@@ -76,7 +84,20 @@ class PositionProtectionService:
                 pair, "BLOCKED", "Fill-ledger position has invalid quantity or average entry",
                 position, None,
             )
-        if record is not None:
+        state = ExitState.from_record(record) if record is not None else None
+        if state is not None:
+            if state.instrument != pair or state.entry_price != position.average_entry_price:
+                return ProtectionResult(
+                    pair, "BLOCKED",
+                    "Persisted protection does not match the fill-ledger position; manual reconciliation required",
+                    position, None,
+                )
+            if state.exit_pending:
+                pending = ExitDecision(
+                    pair, "EXIT", True, state.exit_reason or "Protective exit remains pending",
+                    state.active_stop_price, state,
+                )
+                return ProtectionResult(pair, "EXIT_SIGNAL", pending.reason, position, pending)
             candle_ts = candle.get("timestamp_ms") if isinstance(candle, dict) else None
             if isinstance(candle_ts, bool) or not isinstance(candle_ts, int) or candle_ts <= 0:
                 raise ValueError("Invalid confirmed candle timestamp")
@@ -94,14 +115,6 @@ class PositionProtectionService:
             if candle_ts < stored_ts:
                 return ProtectionResult(
                     pair, "BLOCKED", "Received candle is older than persisted protective state",
-                    position, None,
-                )
-        state = ExitState.from_record(record) if record is not None else None
-        if state is not None:
-            if state.instrument != pair or state.entry_price != position.average_entry_price:
-                return ProtectionResult(
-                    pair, "BLOCKED",
-                    "Persisted protection does not match the fill-ledger position; manual reconciliation required",
                     position, None,
                 )
         decision = self.exits.evaluate(
