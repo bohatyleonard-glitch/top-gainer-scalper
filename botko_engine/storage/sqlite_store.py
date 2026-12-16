@@ -193,14 +193,29 @@ class SQLiteStore:
 
     def create_order_intent(self, intent: dict) -> None:
         """Durably record an order request before any exchange POST is attempted."""
+        from decimal import Decimal, InvalidOperation
         instrument = str(intent.get("instrument") or "").upper()
         client_id = str(intent.get("client_order_id") or "")
         side = str(intent.get("side") or "").lower()
-        if not instrument.endswith("-USDC") or instrument.count("-") != 1:
+        parts = instrument.split("-")
+        if len(parts) != 2 or not parts[0] or parts[1] != "USDC":
             raise ValueError("Only USDC-quoted SPOT order intents are allowed")
+        if not all(part.replace("_", "").isalnum() for part in parts):
+            raise ValueError("Invalid SPOT instrument identifier")
         if not client_id or len(client_id) > 32 or side not in {"buy", "sell"}:
             raise ValueError("Invalid order intent identity or side")
+        try:
+            requested_size = Decimal(str(intent["requested_size"]))
+            limit_price = Decimal(str(intent["limit_price"]))
+        except (InvalidOperation, KeyError, TypeError, ValueError):
+            raise ValueError("Order intent size and price must be valid decimals")
+        if not requested_size.is_finite() or requested_size <= 0:
+            raise ValueError("Order intent size must be positive and finite")
+        if not limit_price.is_finite() or limit_price <= 0:
+            raise ValueError("Order intent limit price must be positive and finite")
         created = int(intent["created_at_ms"])
+        if created <= 0:
+            raise ValueError("Order intent timestamp must be positive")
         with closing(self.connect()) as conn:
             with conn:
                 conn.execute(
