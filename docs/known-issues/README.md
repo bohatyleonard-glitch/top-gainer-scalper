@@ -8,6 +8,8 @@ Tento priečinok je centrálny zoznam technických otázok Botko Engine. Každá
 - Pozorovanie: SELL sizing a kontrola voľného base zostatku používajú pevnú 1 % rezervu. Pri base-currency fee môže byť ochranná; pri quote-currency fee môže zbytočne obmedziť predaj.
 - Riziko: reziduálna pozícia alebo dust po ochrannom SELL; odstránenie rezervy bez presnej znalosti poplatku môže viesť k odmietnutiu objednávky alebo nekonzistentnému inventáru.
 - Aktuálne opatrenie: nemeníme produkčnú logiku, kým neoveríme OKX EEA DEMO fee režim a skutočné fee / feeCcy na fill-och.
+- Nové zistenie z OKX API dokumentácie: `GET /api/v5/account/config` vracia `feeType`; `0` znamená poplatok v mene prijatej z obchodu, `1` v quote mene (pre SPOT). Pri SELL SPOT teda oba režimy štandardne smerujú poplatok do quote meny USDC; pri BUY môže byť pri `feeType=0` poplatok v prijatej base mene. Každý fill však musí byť účtovaný podľa skutočného `feeCcy`, nie podľa predpokladu.
+- Implementované read-only metódy `get_account_config()`, `get_spot_trade_fee_rates()` a `get_spot_fee_profile()`; snapshot výslovne nemá oprávnenie meniť sizing (`sizing_authorized=False`). Ešte nie je overené na reálnom OKX DEMO účte.
 - Ďalší krok: testovať OrderService SELL s base aj USDC fee; potom navrhnúť fee-aware sizing a pravidlá pre zvyškovú pozíciu.
 - Stav: OPEN.
 
