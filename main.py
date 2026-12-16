@@ -497,7 +497,9 @@ def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str,
         if _strategy is None:
             raise RuntimeError("APEX stratégia nie je inicializovaná.")
         if _store is not None:
-            # Refresh open positions from the fill ledger before every preview.
+            # Pull fill-confirmed strategy cooldown/re-entry state after any
+            # background accounting reconciliation, then rebuild inventory.
+            _strategy.refresh_runtime_state(instrument)
             positions = PositionManager(_store).get_positions()
             _strategy.active_positions = {
                 position.base_currency for position in positions if position.is_open
