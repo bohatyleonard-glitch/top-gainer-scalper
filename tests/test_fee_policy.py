@@ -29,6 +29,18 @@ class SellFeePolicyTests(unittest.TestCase):
         self.assertLessEqual(sellable * SELL_BASE_FEE_RESERVE_FACTOR, inventory)
         self.assertLessEqual(sellable, inventory)
 
+    def test_quote_currency_sell_fee_can_leave_uncloseable_base_dust(self):
+        # A quote-currency SELL fee does not consume extra BTC, but the
+        # conservative 1% reserve still withholds BTC from each IOC step.
+        inventory = Decimal("0.02")
+        lot = Decimal("0.001")
+        first_sell = max_sellable_base(inventory, lot)
+        self.assertEqual(first_sell, Decimal("0.019"))
+        inventory -= first_sell  # quote fee leaves base inventory unchanged
+        self.assertEqual(inventory, Decimal("0.001"))
+        next_sell = max_sellable_base(inventory, lot)
+        self.assertEqual(next_sell, Decimal("0.000"))
+
     def test_invalid_inventory_and_lot_are_rejected(self):
         with self.assertRaises(ValueError):
             max_sellable_base(Decimal("-0.1"), Decimal("0.001"))
