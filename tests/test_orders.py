@@ -1,6 +1,7 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 
@@ -32,6 +33,16 @@ class MemoryIntentStore:
         return self.intents.get(client_order_id)
 
 
+class MemoryPositionManager:
+    def __init__(self, quantity=Decimal("0.02")):
+        self.quantity = quantity
+
+    def get_position(self, instrument):
+        return SimpleNamespace(
+            instrument=instrument, quantity=self.quantity, is_open=self.quantity > 0
+        )
+
+
 class OrderServiceTests(unittest.TestCase):
     def make_service(self):
         okx = Mock()
@@ -45,7 +56,10 @@ class OrderServiceTests(unittest.TestCase):
         accounting = Mock()
         accounting.sync_order.return_value = {"complete": True, "status": "filled", "fills_inserted": 1}
         accounting.store = MemoryIntentStore()
-        return OrderService(okx, accounting, max_quote_per_order=Decimal("100")), okx, accounting
+        return OrderService(
+            okx, accounting, position_manager=MemoryPositionManager(),
+            max_quote_per_order=Decimal("100")
+        ), okx, accounting
 
     def test_buy_order_is_normalized_and_reconciled(self):
         service, okx, accounting = self.make_service()
@@ -76,6 +90,30 @@ class OrderServiceTests(unittest.TestCase):
         result = service.submit_limit_ioc(instrument="BTC-USDC", side="sell", size="0.001", price="50000")
         self.assertEqual(result["side"], "SELL")
         okx.get_balance.assert_called_once_with("BTC")
+
+
+    def test_sell_cannot_exceed_reconciled_botko_inventory(self):
+        service, okx, _ = self.make_service()
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
+        }
+        with self.assertRaisesRegex(ValueError, "exceeds Botko's reconciled position"):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="sell", size="0.03", price="50000"
+            )
+        okx.place_limit_ioc_order.assert_not_called()
+
+    def test_sell_fails_closed_without_position_manager(self):
+        service, okx, accounting = self.make_service()
+        service.positions = None
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
+        }
+        with self.assertRaisesRegex(RuntimeError, "PositionManager is required"):
+            service.submit_limit_ioc(
+                instrument="BTC-USDC", side="sell", size="0.001", price="50000"
+            )
+        okx.place_limit_ioc_order.assert_not_called()
 
     def test_uncertain_post_is_never_retried_and_returns_client_id_for_reconcile(self):
         service, okx, _ = self.make_service()
