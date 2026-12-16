@@ -571,6 +571,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <label><input type="checkbox" id="rsi_buy3_enabled"> BUY3 aktívny</label>
 <label><input type="checkbox" id="fib_filter_enabled"> Fibonacci filter BUY aktívny</label>
 </div>
+<p class="notice">Fibonacci je iba dodatočná podmienka k novému RSI BUY signálu. Nákup povolí iba potvrdená sviečka, ktorej close je NAD zvolenou Fib úrovňou. Ak filter BUY zablokuje, Botko čaká na nový RSI BUY signál. Fib 1.272 sa používa iba ako filter BUY, nikdy nie ako automatický Take Profit.</p>
 <div class="settings-grid">
 <label class="field">RSI dĺžka<input id="rsi_len" type="number" min="2" max="100" step="1"></label>
 <label class="field">BUY1 hladina<input id="rsi_buy1_level" type="number" min="0" max="100" step="0.1"></label>
@@ -582,7 +583,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <label class="field">Smoothing dĺžka<input id="rsi_smooth_len" type="number" min="1" max="30" step="1"></label>
 <label class="field">Pauza po obchode (sekundy)<input id="reentry_cooldown_sec" type="number" min="0" max="86400" step="1"></label>
 <label class="field">Fibonacci pivot length<input id="fib_pivot_len" type="number" min="1" max="10" step="1"></label>
-<label class="field">Nákupná Fib čiara<select id="fib_selected_level"><option value="0.50">Fib 0.50</option><option value="0.618">Fib 0.618</option><option value="0.786">Fib 0.786</option><option value="1.272">Fib 1.272</option></select></label>
+<label class="field">Fib úroveň na potvrdenie BUY<select id="fib_selected_level"><option value="0.50">Fib 0.50</option><option value="0.618">Fib 0.618</option><option value="0.786">Fib 0.786</option><option value="1.272">Fib 1.272 (iba filter BUY, nie TP)</option></select></label>
 </div>
 <div class="actions"><button id="saveApexSettings" onclick="saveApexSettings()">ULOŽIŤ NASTAVENIA</button><span class="notice" id="settingsMessage" role="status">Zmeny sa použijú až po úspešnom uložení.</span></div>
 </section>
