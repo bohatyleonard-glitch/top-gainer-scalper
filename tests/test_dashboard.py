@@ -61,5 +61,40 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
 
+    def test_fee_profile_endpoint_requires_auth(self):
+        response = self.client.get("/api/account/fee-profile?instrument=BTC-USDC")
+        self.assertEqual(response.status_code, 401)
+
+    def test_fee_profile_endpoint_is_read_only_and_returns_demo_profile(self):
+        original_client = main._client
+
+        class FakeOKX:
+            def __init__(self):
+                self.calls = []
+
+            def get_spot_fee_profile(self, instrument):
+                self.calls.append(instrument)
+                return {
+                    "mode": "DEMO", "instrument": instrument, "fee_type": "0",
+                    "fee_currency_policy": "received_currency",
+                    "sizing_authorized": False,
+                }
+
+        fake = FakeOKX()
+        main._client = fake
+        try:
+            response = self.client.get(
+                "/api/account/fee-profile?instrument=btc-usdc", auth=self.auth,
+            )
+        finally:
+            main._client = original_client
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["mode"], "DEMO")
+        self.assertEqual(response.json()["instrument"], "BTC-USDC")
+        self.assertFalse(response.json()["sizing_authorized"])
+        self.assertEqual(fake.calls, ["BTC-USDC"])
+
+
 if __name__ == "__main__":
     unittest.main()
