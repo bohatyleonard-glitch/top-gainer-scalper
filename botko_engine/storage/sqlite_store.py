@@ -217,7 +217,20 @@ class SQLiteStore:
         if created <= 0:
             raise ValueError("Order intent timestamp must be positive")
         with closing(self.connect()) as conn:
-            with conn:
+            # Serialize the global unresolved-intent check with intent creation.
+            # BEGIN IMMEDIATE prevents two processes from both passing the check.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                unresolved = conn.execute(
+                    """SELECT client_order_id FROM order_intents
+                       WHERE status IN ('PREPARED','UNKNOWN','ACKNOWLEDGED_PENDING_ACCOUNTING')
+                       LIMIT 1"""
+                ).fetchone()
+                if unresolved is not None:
+                    raise RuntimeError(
+                        "Cannot create another order intent while "
+                        f"{unresolved['client_order_id']} is unresolved"
+                    )
                 conn.execute(
                     """INSERT INTO order_intents
                     (client_order_id,account_mode,exchange,instrument,side,requested_size,
@@ -226,6 +239,10 @@ class SQLiteStore:
                     (client_id, instrument, side, str(intent["requested_size"]),
                      str(intent["limit_price"]), created, created),
                 )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def update_order_intent(self, client_order_id: str, *, status: str,
                             order_id: str = "", error: str = "", updated_at_ms: int) -> None:
