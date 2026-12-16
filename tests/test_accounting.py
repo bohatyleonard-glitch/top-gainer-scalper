@@ -277,5 +277,87 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(position.quantity, Decimal("0.004995"))
 
 
+
+    def test_real_order_service_sell_reconciles_base_and_quote_fee_inventory(self):
+        """Exercise actual OrderService -> AccountingService -> SQLite -> PositionManager."""
+        from botko_engine.orders.service import OrderService
+        from botko_engine.positions import PositionManager
+
+        for fee_currency, fee_value, expected_remaining in (
+            ("BTC", "-0.00001", Decimal("0.00999")),
+            ("USDC", "-0.01", Decimal("0.01")),
+        ):
+            with self.subTest(fee_currency=fee_currency), tempfile.TemporaryDirectory() as tmp:
+                store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+                opening = normalize_okx_fill({
+                    "instId": "BTC-USDC", "ordId": "opening", "clOrdId": "BKOOPEN",
+                    "tradeId": "opening-fill", "side": "buy", "fillSz": "0.02",
+                    "fillPx": "900", "fee": "0", "feeCcy": "USDC",
+                    "fillTime": "1760000000000",
+                }, instrument="BTC-USDC", order_id="opening", side="buy")
+                store.insert_fill(opening)
+
+                class FakeOKX:
+                    client_id = None
+
+                    def require_account_allowed_usdc_spot_pair(self, instrument):
+                        if instrument.upper() != "BTC-USDC":
+                            raise ValueError("pair not allowed")
+                        return "BTC-USDC"
+
+                    def get_instrument_rules(self, instrument):
+                        return {"lotSz": "0.001", "tickSz": "0.1",
+                                "minSz": "0.001", "minNotional": "1"}
+
+                    def get_balance(self, currency):
+                        return {"data": [{"details": [{"ccy": currency, "availBal": "1"}]}]}
+
+                    def place_limit_ioc_order(self, instrument, side, size, price, client_id):
+                        self.client_id = client_id
+                        self.submitted_size = size
+                        return {"code": "0", "data": [{"sCode": "0", "ordId": "sell-order"}]}
+
+                    def get_order(self, instrument, order_id):
+                        return {"code": "0", "data": [{
+                            "instId": instrument, "ordId": order_id, "clOrdId": self.client_id,
+                            "side": "sell", "state": "canceled", "accFillSz": "0.01",
+                            "avgPx": "1000", "fee": fee_value, "feeCcy": fee_currency,
+                            "cTime": "1760000001000", "uTime": "1760000002000",
+                        }]}
+
+                    def get_fills_for_order(self, instrument, order_id):
+                        return [{
+                            "instId": instrument, "ordId": order_id, "clOrdId": self.client_id,
+                            "tradeId": "sell-fill-" + fee_currency, "side": "sell",
+                            "fillSz": "0.01", "fillPx": "1000", "fee": fee_value,
+                            "feeCcy": fee_currency, "fillTime": "1760000002000",
+                        }]
+
+                old_archive_dir = os.environ.get("BOTKO_TAX_ARCHIVE_DIR")
+                os.environ["BOTKO_TAX_ARCHIVE_DIR"] = os.path.join(tmp, "archives")
+                try:
+                    okx = FakeOKX()
+                    accounting = AccountingService(okx, store)
+                    positions = PositionManager(store)
+                    orders = OrderService(
+                        okx, accounting, position_manager=positions,
+                        max_quote_per_order=Decimal("100"),
+                    )
+                    result = orders.submit_limit_ioc(
+                        instrument="BTC-USDC", side="sell", size="0.01", price="1000",
+                    )
+                finally:
+                    if old_archive_dir is None:
+                        os.environ.pop("BOTKO_TAX_ARCHIVE_DIR", None)
+                    else:
+                        os.environ["BOTKO_TAX_ARCHIVE_DIR"] = old_archive_dir
+
+                self.assertEqual(result["intent_status"], "RECONCILED")
+                self.assertEqual(result["accounting"]["fills_seen"], 1)
+                self.assertEqual(store.get_order_intent(result["clOrdId"])["status"], "RECONCILED")
+                self.assertEqual(Decimal(okx.submitted_size), Decimal("0.01"))
+                self.assertEqual(positions.get_position("BTC-USDC").quantity, expected_remaining)
+
+
 if __name__ == "__main__":
     unittest.main()
