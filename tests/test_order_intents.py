@@ -37,6 +37,10 @@ class OrderIntentStorageTests(unittest.TestCase):
         self.assertEqual(restarted.list_unresolved_order_intents()[0]["status"], "UNKNOWN")
 
         restarted.update_order_intent(
+            "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+            order_id="ord-1", updated_at_ms=2500,
+        )
+        restarted.update_order_intent(
             "BKO123456789", status="RECONCILED", order_id="ord-1", updated_at_ms=3000,
         )
         self.assertFalse(restarted.has_unresolved_order_intents())
@@ -46,6 +50,42 @@ class OrderIntentStorageTests(unittest.TestCase):
         self.store.create_order_intent(self.intent())
         with self.assertRaises(Exception):
             self.store.create_order_intent(self.intent())
+
+
+    def test_rejects_skipped_or_regressive_state_transitions(self):
+        self.store.create_order_intent(self.intent())
+        with self.assertRaisesRegex(ValueError, "transition"):
+            self.store.update_order_intent(
+                "BKO123456789", status="RECONCILED", order_id="ord-1", updated_at_ms=1500,
+            )
+        self.store.update_order_intent(
+            "BKO123456789", status="UNKNOWN", error="timeout", updated_at_ms=2000,
+        )
+        self.store.update_order_intent(
+            "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+            order_id="ord-1", updated_at_ms=3000,
+        )
+        with self.assertRaisesRegex(ValueError, "transition"):
+            self.store.update_order_intent(
+                "BKO123456789", status="UNKNOWN", error="late timeout", updated_at_ms=4000,
+            )
+
+    def test_preserves_ord_id_and_rejects_ord_id_replacement(self):
+        self.store.create_order_intent(self.intent())
+        self.store.update_order_intent(
+            "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+            order_id="ord-1", updated_at_ms=2000,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be changed"):
+            self.store.update_order_intent(
+                "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+                order_id="ord-2", updated_at_ms=3000,
+            )
+        self.store.update_order_intent(
+            "BKO123456789", status="ACKNOWLEDGED_PENDING_ACCOUNTING",
+            error="temporary accounting error", updated_at_ms=3000,
+        )
+        self.assertEqual(self.store.get_order_intent("BKO123456789")["order_id"], "ord-1")
 
     def test_rejects_non_usdc_or_non_spot_intent(self):
         invalid = self.intent()
