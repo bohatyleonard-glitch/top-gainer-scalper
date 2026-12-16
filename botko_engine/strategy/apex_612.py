@@ -161,7 +161,11 @@ class Apex612Strategy:
         if len(candles) < min_needed:
             return self._result(symbol, "NO_DATA", "CHYBA DAT", reason="Nedostatok sviečok pre RSI")
         current_price = _f(candles[-1][4])
-        if s.rsi_only_confirmed:
+        # The Fibonacci condition is explicitly evaluated only after candle close.
+        # Therefore enabling it also forces the signal candle to be confirmed,
+        # even if the separate RSI-only-confirmed option is switched off.
+        confirmed_required = bool(s.rsi_only_confirmed or s.fib_filter_enabled)
+        if confirmed_required:
             # OKX confirm="1" is authoritative: include every closed candle,
             # even when the newest returned row is already marked confirmed.
             # An open candle (confirm="0") is excluded without positional slicing.
