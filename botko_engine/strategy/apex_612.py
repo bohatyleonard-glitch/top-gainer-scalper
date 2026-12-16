@@ -169,13 +169,17 @@ class Apex612Strategy:
                 )
         else:
             eval_candles = candles
+
+        # The reported strategy price must belong to the same candle as the
+        # RSI signal. With confirmed-only mode, candles[-1] may be an open bar.
+        signal_price = _f(eval_candles[-1][4])
         closes = compute_heikin_ashi_closes(eval_candles) if s.candle_type == "heikin_ashi" else [_f(c[4]) for c in eval_candles]
         rsi = self._rsi(closes)
         curr = rsi[-1] if rsi else None
         prev = rsi[-2] if len(rsi) > 1 else None
         candle_ts = str(eval_candles[-1][0]) if eval_candles else ""
         if curr is None or prev is None:
-            return self._result(symbol, "WAIT", "Nedostatok dát pre RSI", price=current_price, rsi=curr, candle_ts=candle_ts)
+            return self._result(symbol, "WAIT", "Nedostatok dát pre RSI", price=signal_price, rsi=curr, candle_ts=candle_ts)
         zones = []
         if s.rsi_buy1_enabled:
             zones.append(("BUY1", float(s.rsi_buy1_level)))
@@ -263,7 +267,7 @@ class Apex612Strategy:
             "block_reason": block,
             "signal_note": note,
             "signal_candle_ts": candle_ts,
-            "price": current_price,
+            "price": signal_price,
             "rsi": curr,
             "rsi_previous": prev,
             "timeframe": tf,
