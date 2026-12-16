@@ -1,12 +1,12 @@
 """Single-step coordinator for already-triggered protective exits.
 
-This module deliberately does not run in a background loop. A caller must
-explicitly invoke one step with a fresh DEMO execution price. Each invocation
-can submit at most one IOC SELL; the durable order-intent lock and fill ledger
-remain the source of truth for retries and partial-fill recovery.
+Execution prices are fetched from OKX immediately before submission. The
+coordinator rejects missing, mismatched, malformed, future-dated, or stale
+tickers and never accepts a caller-supplied execution price.
 """
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
+import time
 
 
 def _positive_decimal(value, name: str) -> Decimal:
@@ -38,15 +38,54 @@ class ExitOrderResult:
 class ExitOrderCoordinator:
     """Submit one fee-reserved IOC SELL for a persisted protective exit."""
 
-    def __init__(self, *, protection_service, order_service):
+    def __init__(
+        self, *, protection_service, order_service, now_ms=None,
+        max_ticker_age_ms: int = 10_000, max_future_skew_ms: int = 5_000,
+    ):
+        if isinstance(max_ticker_age_ms, bool) or max_ticker_age_ms <= 0:
+            raise ValueError("max_ticker_age_ms must be positive")
+        if isinstance(max_future_skew_ms, bool) or max_future_skew_ms < 0:
+            raise ValueError("max_future_skew_ms cannot be negative")
         self.protection = protection_service
         self.orders = order_service
+        self.now_ms = now_ms or (lambda: int(time.time() * 1000))
+        self.max_ticker_age_ms = int(max_ticker_age_ms)
+        self.max_future_skew_ms = int(max_future_skew_ms)
 
-    def execute_pending_exit(self, *, instrument: str, price) -> ExitOrderResult:
+    def _fresh_okx_price(self, instrument: str) -> Decimal:
+        payload = self.orders.okx.get_ticker(instrument)
+        if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+            raise ValueError("OKX ticker request failed; protective SELL blocked")
+        rows = payload.get("data")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise ValueError("OKX did not return exactly one ticker; protective SELL blocked")
+        row = rows[0]
+        if str(row.get("instId") or "").upper() != instrument:
+            raise ValueError("OKX ticker instrument mismatch; protective SELL blocked")
+        price = _positive_decimal(row.get("last"), "OKX ticker last price")
+        raw_ts = row.get("ts")
+        if isinstance(raw_ts, bool):
+            raise ValueError("Invalid OKX ticker timestamp")
+        try:
+            timestamp_ms = int(str(raw_ts))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid OKX ticker timestamp") from exc
+        if timestamp_ms <= 0 or str(timestamp_ms) != str(raw_ts):
+            raise ValueError("Invalid OKX ticker timestamp")
+        now = self.now_ms()
+        if isinstance(now, bool) or not isinstance(now, int) or now <= 0:
+            raise ValueError("Invalid local clock for OKX ticker validation")
+        age_ms = now - timestamp_ms
+        if age_ms < -self.max_future_skew_ms:
+            raise ValueError("OKX ticker timestamp is in the future; protective SELL blocked")
+        if age_ms > self.max_ticker_age_ms:
+            raise ValueError("OKX ticker is stale; protective SELL blocked")
+        return price
+
+    def execute_pending_exit(self, *, instrument: str) -> ExitOrderResult:
         pair = str(instrument or "").strip().upper()
         if pair.count("-") != 1 or not pair.endswith("-USDC"):
             raise ValueError("Exit coordinator accepts only USDC-quoted SPOT instruments")
-        execution_price = _positive_decimal(price, "execution price")
 
         protection = self.protection.reconcile(pair)
         position = protection.position
@@ -54,7 +93,6 @@ class ExitOrderCoordinator:
             return ExitOrderResult(pair, "BLOCKED", "Position reconciliation returned no inventory snapshot")
         if not position.is_open or position.quantity <= 0:
             return ExitOrderResult(pair, "FLAT", "No confirmed Botko inventory remains")
-
         if protection.status != "EXIT_SIGNAL_PENDING":
             return ExitOrderResult(
                 pair, "NOT_READY",
@@ -70,6 +108,8 @@ class ExitOrderCoordinator:
                 remaining_position=position.quantity,
             )
 
+        # Price source is the OKX ticker only; no external/caller-provided price is trusted.
+        execution_price = self._fresh_okx_price(pair)
         rules = self.orders.okx.get_instrument_rules(pair)
         lot = _positive_decimal(rules.get("lotSz"), "lotSz")
         minimum = _positive_decimal(rules.get("minSz"), "minSz")
@@ -82,7 +122,6 @@ class ExitOrderCoordinator:
 
         # Keep the same conservative 1% base-fee reserve enforced by OrderService.
         fee_reserved_size = _floor_step(position.quantity / Decimal("1.01"), lot)
-        # One invocation submits at most one IOC and respects the per-order cap.
         cap_size = _floor_step(self.orders.max_quote_per_order / execution_price, lot)
         requested_size = min(fee_reserved_size, cap_size)
         if requested_size < minimum:
@@ -95,12 +134,10 @@ class ExitOrderCoordinator:
         if min_notional > 0 and quote_value < min_notional:
             return ExitOrderResult(
                 pair, "DUST_REMAINS",
-                "Remaining inventory is below OKX minNotional at the supplied execution price",
+                "Remaining inventory is below OKX minNotional at the fresh OKX ticker price",
                 remaining_position=position.quantity,
             )
 
-        # OrderService independently revalidates the fill-ledger inventory,
-        # exchange free balance, lot size, quote cap, and durable intent.
         submitted = self.orders.submit_limit_ioc(
             instrument=pair, side="sell",
             size=format(requested_size, "f"), price=format(execution_price, "f"),
@@ -115,16 +152,19 @@ class ExitOrderCoordinator:
                 requested_size, remaining, submitted,
             )
         if remaining <= 0:
-            # Reconcile retires the stale protective state only after the fill ledger is flat.
             self.protection.reconcile(pair)
             return ExitOrderResult(
                 pair, "EXIT_COMPLETE", "Confirmed fills flattened the Botko position",
                 requested_size, Decimal("0"), submitted,
             )
         if remaining < position.quantity:
-            status = "EXIT_PARTIAL"
-            reason = "One IOC SELL was reconciled; remaining inventory stays protected and requires a later step"
-        else:
-            status = "EXIT_REMAINS"
-            reason = "IOC SELL did not reduce confirmed inventory; no automatic retry was attempted"
-        return ExitOrderResult(pair, status, reason, requested_size, remaining, submitted)
+            return ExitOrderResult(
+                pair, "EXIT_PARTIAL",
+                "One IOC SELL was reconciled; remaining inventory stays protected and requires a later step",
+                requested_size, remaining, submitted,
+            )
+        return ExitOrderResult(
+            pair, "EXIT_REMAINS",
+            "IOC SELL did not reduce confirmed inventory; no automatic retry was attempted",
+            requested_size, remaining, submitted,
+        )
