@@ -50,6 +50,16 @@ class PositionManagerTests(unittest.TestCase):
         self.assertEqual(position.cost_basis_usdc, Decimal("300.000"))
         self.assertEqual(position.realized_pnl_usdc, Decimal("7.792"))
 
+    def test_sell_quote_fee_leaves_base_inventory_equal_to_gross_sold_quantity(self):
+        manager = PositionManager(FakeStore([
+            fill("buy", "0.01", "50000"),
+            fill("sell", "0.004", "52000", fee="-0.208", fee_currency="USDC",
+                 net_base_qty="0.004"),
+        ]))
+        position = manager.get_position("BTC-USDC")
+        self.assertEqual(position.quantity, Decimal("0.006"))
+        self.assertEqual(position.realized_pnl_usdc, Decimal("7.792"))
+
     def test_sell_base_fee_counts_as_extra_base_consumed(self):
         manager = PositionManager(FakeStore([
             fill("buy", "0.01", "50000"),
