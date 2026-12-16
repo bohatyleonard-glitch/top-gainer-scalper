@@ -107,6 +107,20 @@ class ExitManagerTests(unittest.TestCase):
                 candle=self.candle(1, "101", "100"),
             )
 
+
+    def test_disabled_stop_can_persist_state_before_profit_protection_activates(self):
+        manager = ExitManager(ExitSettings(stop_loss_enabled=False))
+        first = manager.evaluate(
+            instrument="BTC-USDC", entry_price="100", quantity="1",
+            candle=self.candle(1, "100.1", "99"),
+        )
+        self.assertEqual(first.stop_price, Decimal("0"))
+        second = manager.evaluate(
+            instrument="BTC-USDC", entry_price="100", quantity="1",
+            candle=self.candle(2, "100.2", "99"), state=first.state,
+        )
+        self.assertFalse(second.should_exit)
+
     def test_exit_settings_validate_relationships(self):
         with self.assertRaisesRegex(ValueError, "below its activation"):
             ExitSettings(
