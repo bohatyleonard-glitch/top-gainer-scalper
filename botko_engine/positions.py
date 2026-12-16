@@ -93,7 +93,7 @@ class PositionManager:
                 if net_base <= 0:
                     raise PositionReconciliationError("BUY fill has no positive net base quantity")
                 quantity += net_base
-                cost_basis += gross_quote + quote_fee - quote_rebate
+                cost_basis += gross_quote - quote_fee - quote_rebate
             elif side == "sell":
                 if net_base <= 0:
                     raise PositionReconciliationError("SELL fill has no positive consumed base quantity")
@@ -104,7 +104,7 @@ class PositionManager:
                     )
                 average_cost = cost_basis / quantity if quantity else Decimal("0")
                 removed_cost = average_cost * net_base
-                proceeds = gross_quote - quote_fee + quote_rebate
+                proceeds = gross_quote + quote_fee + quote_rebate
                 realized += proceeds - removed_cost
                 quantity -= net_base
                 cost_basis -= removed_cost
