@@ -91,7 +91,23 @@ async def lifespan(app: FastAPI):
                     apex_settings = candidate
                 except (TypeError, ValueError):
                     _runtime_status["last_error"] = "Uložené APEX nastavenia sú neplatné; používam bezpečné predvolené hodnoty."
-        _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), apex_settings)
+        _strategy = Apex612Strategy(
+            lambda inst, bar, limit: _client.get_candles(inst, bar, limit),
+            apex_settings,
+            runtime_store=_store,
+        )
+        # Inventory is always reconstructed from confirmed fills, never from
+        # persisted strategy flags or a previous in-memory position set.
+        if _store is not None:
+            try:
+                restored_positions = PositionManager(_store).get_positions()
+                _strategy.active_positions = {
+                    position.base_currency for position in restored_positions if position.is_open
+                }
+            except Exception as position_exc:
+                _runtime_status["last_error"] = (
+                    f"Obnova APEX pozícií z účtovnej knihy zlyhala ({type(position_exc).__name__})."
+                )
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     protection_task = asyncio.create_task(position_protection_loop())
@@ -480,6 +496,12 @@ def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str,
     with _strategy_lock:
         if _strategy is None:
             raise RuntimeError("APEX stratégia nie je inicializovaná.")
+        if _store is not None:
+            # Refresh open positions from the fill ledger before every preview.
+            positions = PositionManager(_store).get_positions()
+            _strategy.active_positions = {
+                position.base_currency for position in positions if position.is_open
+            }
         return _strategy.evaluate(instrument, timeframe)
 
 
