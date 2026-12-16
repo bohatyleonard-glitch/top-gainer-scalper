@@ -1,0 +1,158 @@
+"""Deterministic, candle-confirmed exit management for long SPOT positions.
+
+The manager calculates protective exits only. It has no exchange or order
+service dependency and never submits, cancels, or amends an order.
+"""
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+
+
+def _decimal(value, name: str, *, allow_zero: bool = False) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {name}") from exc
+    if not number.is_finite() or (number < 0 if allow_zero else number <= 0):
+        raise ValueError(f"Invalid {name}")
+    return number
+
+
+@dataclass(frozen=True)
+class ExitSettings:
+    stop_loss_pct: Decimal = Decimal("2.55")
+    break_even_activation_pct: Decimal = Decimal("0.50")
+    break_even_reserve_pct: Decimal = Decimal("0.45")
+    trailing_activation_pct: Decimal = Decimal("0.75")
+    trailing_gap_pct: Decimal = Decimal("0.35")
+    stop_loss_enabled: bool = True
+    break_even_enabled: bool = True
+    trailing_enabled: bool = True
+
+    def __post_init__(self):
+        for name in (
+            "stop_loss_pct", "break_even_activation_pct",
+            "break_even_reserve_pct", "trailing_activation_pct",
+            "trailing_gap_pct",
+        ):
+            value = _decimal(getattr(self, name), name, allow_zero=(name == "break_even_reserve_pct"))
+            object.__setattr__(self, name, value)
+        if self.stop_loss_pct >= 100:
+            raise ValueError("stop_loss_pct must be below 100")
+        if self.break_even_reserve_pct >= self.break_even_activation_pct:
+            raise ValueError("Break-even reserve must be below its activation threshold")
+        if self.trailing_gap_pct >= self.trailing_activation_pct:
+            raise ValueError("Trailing gap must be below its activation threshold")
+
+
+@dataclass(frozen=True)
+class ExitState:
+    instrument: str
+    entry_price: Decimal
+    peak_price: Decimal
+    active_stop_price: Decimal
+    break_even_activated: bool = False
+    trailing_activated: bool = False
+    last_candle_ts: int = 0
+
+
+@dataclass(frozen=True)
+class ExitDecision:
+    instrument: str
+    action: str
+    should_exit: bool
+    reason: str
+    stop_price: Decimal
+    state: ExitState
+
+
+class ExitManager:
+    """Manage long-SPOT protective stops using confirmed OHLC candles.
+
+    A candle's low is tested against the stop that was already active before
+    that candle. Only after that test is the candle high allowed to raise the
+    stop for the next candle. This avoids assuming an intrabar high-before-low
+    sequence that OHLC data cannot prove.
+    """
+
+    def __init__(self, settings: ExitSettings | None = None):
+        self.settings = settings or ExitSettings()
+
+    def evaluate(
+        self,
+        *,
+        instrument: str,
+        entry_price,
+        quantity,
+        candle: dict,
+        state: ExitState | None = None,
+    ) -> ExitDecision:
+        pair = str(instrument or "").strip().upper()
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Exit manager accepts only USDC-quoted SPOT instruments")
+        entry = _decimal(entry_price, "entry_price")
+        qty = _decimal(quantity, "quantity")
+        if not isinstance(candle, dict) or candle.get("confirmed") is not True:
+            raise ValueError("Only confirmed candles may drive exit decisions")
+        high = _decimal(candle.get("high"), "candle high")
+        low = _decimal(candle.get("low"), "candle low")
+        ts = candle.get("timestamp_ms")
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts <= 0:
+            raise ValueError("Invalid candle timestamp")
+        if high < low:
+            raise ValueError("Candle high cannot be below candle low")
+        if state is not None:
+            if state.instrument != pair or state.entry_price != entry:
+                raise ValueError("Exit state does not match the current position")
+            if ts <= state.last_candle_ts:
+                raise ValueError("Duplicate or out-of-order candle")
+            if state.peak_price < entry or state.active_stop_price <= 0:
+                raise ValueError("Invalid persisted exit state")
+
+        s = self.settings
+        initial_stop = (
+            entry * (Decimal("1") - s.stop_loss_pct / Decimal("100"))
+            if s.stop_loss_enabled else Decimal("0")
+        )
+        prior_stop = state.active_stop_price if state else initial_stop
+        prior_peak = state.peak_price if state else entry
+        be_active = state.break_even_activated if state else False
+        ttp_active = state.trailing_activated if state else False
+
+        # A stop active before this candle is checked before updating its high.
+        if prior_stop > 0 and low <= prior_stop:
+            next_state = ExitState(
+                pair, entry, prior_peak, prior_stop, be_active, ttp_active, ts
+            )
+            return ExitDecision(
+                pair, "EXIT", True, "Confirmed candle low touched the previously active protective stop",
+                prior_stop, next_state,
+            )
+
+        peak = max(prior_peak, high)
+        candidates = [prior_stop] if prior_stop > 0 else []
+        if s.break_even_enabled and peak >= entry * (
+            Decimal("1") + s.break_even_activation_pct / Decimal("100")
+        ):
+            be_active = True
+            candidates.append(entry * (
+                Decimal("1") + s.break_even_reserve_pct / Decimal("100")
+            ))
+        if s.trailing_enabled and peak >= entry * (
+            Decimal("1") + s.trailing_activation_pct / Decimal("100")
+        ):
+            ttp_active = True
+            candidates.append(peak * (
+                Decimal("1") - s.trailing_gap_pct / Decimal("100")
+            ))
+
+        next_stop = max(candidates) if candidates else Decimal("0")
+        next_state = ExitState(pair, entry, peak, next_stop, be_active, ttp_active, ts)
+        if ttp_active:
+            reason = "Trailing take-profit stop updated for the next confirmed candle"
+        elif be_active:
+            reason = "Break-even protection updated for the next confirmed candle"
+        elif s.stop_loss_enabled:
+            reason = "Initial stop-loss remains active"
+        else:
+            reason = "No protective stop is active"
+        return ExitDecision(pair, "HOLD", False, reason, next_stop, next_state)
