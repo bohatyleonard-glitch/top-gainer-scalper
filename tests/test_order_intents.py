@@ -160,13 +160,20 @@ class OrderIntentStorageTests(unittest.TestCase):
         self.assertEqual(first["last_buy_candle"], "1700000000000")
         self.assertEqual(first["last_trade_time"], 1700000001.0)
         self.assertFalse(first["awaiting_fresh_buy"])
-        # A repeated reconciliation with the same fill timestamp is idempotent.
+        # A later partial fill advances the execution timestamp, but not the signal candle.
         self.assertTrue(self.store.apply_strategy_order_fill(
-            "BKO-strategy-buy", event_type="BUY", fill_timestamp_ms=1700000001000,
+            "BKO-strategy-buy", event_type="BUY", fill_timestamp_ms=1700000001500,
+        ))
+        partial = self.store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
+        self.assertEqual(partial["last_trade_time"], 1700000001.5)
+        self.assertEqual(partial["last_buy_candle"], "1700000000000")
+        # Replaying that same partial fill is a true no-op.
+        self.assertTrue(self.store.apply_strategy_order_fill(
+            "BKO-strategy-buy", event_type="BUY", fill_timestamp_ms=1700000001500,
         ))
         second = self.store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
-        self.assertEqual(second["last_trade_time"], first["last_trade_time"])
-        self.assertEqual(second["updated_at_ms"], first["updated_at_ms"])
+        self.assertEqual(second["last_trade_time"], partial["last_trade_time"])
+        self.assertEqual(second["updated_at_ms"], partial["updated_at_ms"])
 
     def test_confirmed_sell_fill_sets_fresh_buy_gate(self):
         self.store.save_strategy_runtime_state(
