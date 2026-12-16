@@ -24,6 +24,8 @@ class ExitStateStorageTests(unittest.TestCase):
             break_even_activated=True,
             trailing_activated=True,
             last_candle_ts=ts,
+            exit_pending=True,
+            exit_reason="Test protective exit",
         )
 
     def test_saves_and_reloads_exit_state(self):
@@ -36,6 +38,8 @@ class ExitStateStorageTests(unittest.TestCase):
         self.assertEqual(loaded["break_even_activated"], 1)
         self.assertEqual(loaded["trailing_activated"], 1)
         self.assertEqual(loaded["last_candle_ts"], 123456)
+        self.assertEqual(loaded["exit_pending"], 1)
+        self.assertEqual(loaded["exit_reason"], "Test protective exit")
 
     def test_upsert_replaces_older_state(self):
         self.store.save_exit_state(self.state(ts=123456), updated_at_ms=123500)
