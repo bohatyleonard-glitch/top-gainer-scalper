@@ -44,9 +44,7 @@ class FillWritingOrderService:
         gross_fill = min(requested, self.fills_per_call.pop(0))
         # Simulate a base-currency fee: the fill consumes slightly more base
         # inventory than the gross quantity credited as sold.
-        consumed_base = gross_fill + (Decimal("0.005") if self.sequence == 1 else Decimal("0.005"))
-        if self.sequence == 2:
-            consumed_base = Decimal("0.5")
+        consumed_base = Decimal("0.5")
         fill = ExecutionFill(
             exchange="OKX", account_mode="DEMO", instrument=instrument,
             order_id=f"demo-sell-{self.sequence}",
