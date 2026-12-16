@@ -122,7 +122,9 @@ class OrderService:
             results.append(result)
         return results
 
-    def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+    def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str,
+                         strategy_id: str | None = None, signal_candle_ts: str = "",
+                         signal_id: str = "") -> dict:
         with self._submission_lock:
             if self.store.has_unresolved_order_intents():
                 pending = self.store.list_unresolved_order_intents()
@@ -132,9 +134,14 @@ class OrderService:
             if now - self._last_submit_monotonic < 2.0:
                 raise ValueError("Bezpečnostná pauza: medzi manuálnymi DEMO objednávkami počkaj aspoň 2 sekundy.")
             self._last_submit_monotonic = now
-            return self._submit_limit_ioc(instrument=instrument, side=side, size=size, price=price)
+            return self._submit_limit_ioc(
+                instrument=instrument, side=side, size=size, price=price,
+                strategy_id=strategy_id, signal_candle_ts=signal_candle_ts, signal_id=signal_id,
+            )
 
-    def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+    def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str,
+                          strategy_id: str | None = None, signal_candle_ts: str = "",
+                          signal_id: str = "") -> dict:
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         if self.store.has_unresolved_order_intents():
             pending = self.store.list_unresolved_order_intents()
@@ -192,6 +199,10 @@ class OrderService:
             "client_order_id": client_id, "instrument": instrument, "side": side,
             "requested_size": _fmt(normalized_size), "limit_price": _fmt(normalized_price),
             "created_at_ms": now_ms,
+            "source": "STRATEGY" if strategy_id else "MANUAL",
+            "strategy_id": strategy_id or "",
+            "signal_candle_ts": signal_candle_ts,
+            "signal_id": signal_id,
         })
         try:
             ack = self.okx.place_limit_ioc_order(instrument, side, _fmt(normalized_size), _fmt(normalized_price), client_id)
