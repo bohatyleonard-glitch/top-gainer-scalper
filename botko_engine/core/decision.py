@@ -54,11 +54,12 @@ class DecisionEngine:
             raise ValueError("Account mode must be explicitly DEMO")
         if not isinstance(market, dict) or market.get("valid") is not True:
             raise ValueError("Market snapshot is missing or not validated")
+        price = _positive(market.get("price"), "market price")
         if not isinstance(exchange_rules, dict):
             raise ValueError("Exchange instrument rules are missing")
 
         # Rebuild from confirmed fills first. Any unexplained inventory is a hard stop.
-        position = self.positions.get_position(pair, mark_price=market.get("price"))
+        position = self.positions.get_position(pair, mark_price=price)
         position_view = {
             "quantity": str(position.quantity),
             "average_entry_price": str(position.average_entry_price),
@@ -92,7 +93,6 @@ class DecisionEngine:
         open_positions = account.get("open_positions")
         if isinstance(open_positions, bool) or not isinstance(open_positions, int) or open_positions < 0:
             raise ValueError("Invalid open positions count")
-        price = _positive(market.get("price"), "market price")
         stop = _positive(market.get("stop_price"), "stop price")
         available = _positive(account.get("available_usdc"), "available USDC", allow_zero=True)
         equity = _positive(account.get("equity_usdc"), "equity USDC")
