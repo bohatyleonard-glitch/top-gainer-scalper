@@ -53,6 +53,8 @@ class ExitState:
     break_even_activated: bool = False
     trailing_activated: bool = False
     last_candle_ts: int = 0
+    exit_pending: bool = False
+    exit_reason: str = ""
 
     @classmethod
     def from_record(cls, record: dict) -> "ExitState":
@@ -64,7 +66,9 @@ class ExitState:
             raise ValueError("Invalid persisted exit timestamp")
         be = record.get("break_even_activated")
         ttp = record.get("trailing_activated")
-        if be not in (0, 1, False, True) or ttp not in (0, 1, False, True):
+        pending = record.get("exit_pending", 0)
+        if (be not in (0, 1, False, True) or ttp not in (0, 1, False, True)
+                or pending not in (0, 1, False, True)):
             raise ValueError("Invalid persisted exit flags")
         return cls(
             instrument=str(record.get("instrument") or "").strip().upper(),
@@ -74,6 +78,8 @@ class ExitState:
             break_even_activated=bool(be),
             trailing_activated=bool(ttp),
             last_candle_ts=ts,
+            exit_pending=bool(pending),
+            exit_reason=str(record.get("exit_reason") or ""),
         )
 
 
@@ -144,10 +150,19 @@ class ExitManager:
         be_active = state.break_even_activated if state else False
         ttp_active = state.trailing_activated if state else False
 
+        # A previously triggered exit remains pending until confirmed fills flatten the position.
+        if state is not None and state.exit_pending:
+            pending_reason = state.exit_reason or "Protective exit remains pending"
+            return ExitDecision(
+                pair, "EXIT", True, pending_reason, prior_stop, state
+            )
+
         # A stop active before this candle is checked before updating its high.
         if prior_stop > 0 and low <= prior_stop:
+            pending_reason = "Confirmed candle low touched the previously active protective stop"
             next_state = ExitState(
-                pair, entry, prior_peak, prior_stop, be_active, ttp_active, ts
+                pair, entry, prior_peak, prior_stop, be_active, ttp_active, ts,
+                True, pending_reason,
             )
             return ExitDecision(
                 pair, "EXIT", True, "Confirmed candle low touched the previously active protective stop",
