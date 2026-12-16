@@ -26,6 +26,24 @@ CREATE TABLE IF NOT EXISTS orders (
     UNIQUE(exchange, account_mode, order_id),
     UNIQUE(exchange, account_mode, client_order_id)
 );
+
+CREATE TABLE IF NOT EXISTS order_intents (
+    client_order_id TEXT PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
+    instrument TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')),
+    requested_size TEXT NOT NULL,
+    limit_price TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'PREPARED','UNKNOWN','ACKNOWLEDGED_PENDING_ACCOUNTING','RECONCILED','REJECTED'
+    )),
+    order_id TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status, created_at_ms);
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY,
     account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
@@ -172,6 +190,70 @@ class SQLiteStore:
                       updated_at_ms=excluded.updated_at_ms""",
                     (strategy_id, payload, int(updated_at_ms)),
                 )
+
+    def create_order_intent(self, intent: dict) -> None:
+        """Durably record an order request before any exchange POST is attempted."""
+        instrument = str(intent.get("instrument") or "").upper()
+        client_id = str(intent.get("client_order_id") or "")
+        side = str(intent.get("side") or "").lower()
+        if not instrument.endswith("-USDC") or instrument.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT order intents are allowed")
+        if not client_id or len(client_id) > 32 or side not in {"buy", "sell"}:
+            raise ValueError("Invalid order intent identity or side")
+        created = int(intent["created_at_ms"])
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO order_intents
+                    (client_order_id,account_mode,exchange,instrument,side,requested_size,
+                     limit_price,status,created_at_ms,updated_at_ms)
+                    VALUES (?, 'DEMO','OKX',?,?,?,?, 'PREPARED',?,?)""",
+                    (client_id, instrument, side, str(intent["requested_size"]),
+                     str(intent["limit_price"]), created, created),
+                )
+
+    def update_order_intent(self, client_order_id: str, *, status: str,
+                            order_id: str = "", error: str = "", updated_at_ms: int) -> None:
+        allowed = {"PREPARED", "UNKNOWN", "ACKNOWLEDGED_PENDING_ACCOUNTING",
+                   "RECONCILED", "REJECTED"}
+        if status not in allowed:
+            raise ValueError("Invalid order intent status")
+        with closing(self.connect()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    """UPDATE order_intents SET status=?,order_id=?,error=?,updated_at_ms=?
+                       WHERE client_order_id=?""",
+                    (status, str(order_id or ""), str(error or "")[:500],
+                     int(updated_at_ms), client_order_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Order intent does not exist")
+
+    def get_order_intent(self, client_order_id: str) -> dict | None:
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM order_intents WHERE client_order_id=?",
+                (client_order_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_unresolved_order_intents(self) -> list[dict]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT * FROM order_intents
+                   WHERE status IN ('PREPARED','UNKNOWN','ACKNOWLEDGED_PENDING_ACCOUNTING')
+                   ORDER BY created_at_ms ASC"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def has_unresolved_order_intents(self) -> bool:
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                """SELECT 1 FROM order_intents
+                   WHERE status IN ('PREPARED','UNKNOWN','ACKNOWLEDGED_PENDING_ACCOUNTING')
+                   LIMIT 1"""
+            ).fetchone()
+            return row is not None
 
     def upsert_order(self, order: dict) -> None:
         with closing(self.connect()) as conn:
