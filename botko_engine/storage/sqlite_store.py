@@ -562,6 +562,26 @@ class SQLiteStore:
             return [dict(row) for row in conn.execute(query, params).fetchall()]
 
 
+    def list_strategy_fills(self, strategy_id: str, instrument: str | None = None) -> list[dict]:
+        """Return confirmed fills attributed to one strategy-owned order-intent stream."""
+        key = str(strategy_id or "").strip()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        query = """SELECT f.* FROM fills f
+                   JOIN order_intents i ON i.client_order_id=f.client_order_id
+                   WHERE i.source='STRATEGY' AND i.strategy_id=?"""
+        params: list = [key]
+        if instrument is not None:
+            pair = str(instrument or "").strip().upper()
+            if not pair.endswith("-USDC") or pair.count("-") != 1:
+                raise ValueError("Only USDC-quoted SPOT instruments are supported")
+            query += " AND f.instrument=?"
+            params.append(pair)
+        query += " ORDER BY f.timestamp_ms ASC, f.trade_id ASC"
+        with closing(self.connect()) as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+
     def persist_movements(self, rows: list[dict]) -> int:
         inserted = 0
         with closing(self.connect()) as conn:

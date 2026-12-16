@@ -32,6 +32,7 @@ class PositionSnapshot:
     realized_pnl_usdc: Decimal
     mark_price: Decimal | None = None
     unrealized_pnl_usdc: Decimal | None = None
+    strategy_id: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -65,6 +66,61 @@ class PositionManager:
             raise ValueError("Only SPOT instruments quoted in USDC are supported")
         rows = [row for row in self.store.list_fills() if str(row.get("instrument") or "").upper() == pair]
         return self._rebuild(pair, rows, mark_price)
+
+    def get_strategy_position(
+        self, strategy_id: str, instrument: str, mark_price=None
+    ) -> PositionSnapshot:
+        """Rebuild inventory attributable only to confirmed fills from one strategy."""
+        key = str(strategy_id or "").strip()
+        pair = str(instrument or "").strip().upper()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only SPOT instruments quoted in USDC are supported")
+        fills = self.store.list_strategy_fills(key, pair)
+        snapshot = self._rebuild(pair, fills, mark_price)
+        return PositionSnapshot(
+            instrument=snapshot.instrument,
+            base_currency=snapshot.base_currency,
+            quote_currency=snapshot.quote_currency,
+            quantity=snapshot.quantity,
+            average_entry_price=snapshot.average_entry_price,
+            cost_basis_usdc=snapshot.cost_basis_usdc,
+            realized_pnl_usdc=snapshot.realized_pnl_usdc,
+            mark_price=snapshot.mark_price,
+            unrealized_pnl_usdc=snapshot.unrealized_pnl_usdc,
+            strategy_id=key,
+        )
+
+    def get_strategy_positions(self, strategy_id: str) -> list[PositionSnapshot]:
+        """Return per-instrument inventory attributed to one strategy."""
+        key = str(strategy_id or "").strip()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        grouped: dict[str, list[dict]] = {}
+        for fill in self.store.list_strategy_fills(key):
+            instrument = str(fill.get("instrument") or "").upper()
+            if not instrument.endswith("-USDC"):
+                raise PositionReconciliationError(
+                    f"Unexpected strategy instrument {instrument!r}; USDC SPOT only"
+                )
+            grouped.setdefault(instrument, []).append(fill)
+        return [
+            PositionSnapshot(
+                instrument=position.instrument,
+                base_currency=position.base_currency,
+                quote_currency=position.quote_currency,
+                quantity=position.quantity,
+                average_entry_price=position.average_entry_price,
+                cost_basis_usdc=position.cost_basis_usdc,
+                realized_pnl_usdc=position.realized_pnl_usdc,
+                mark_price=position.mark_price,
+                unrealized_pnl_usdc=position.unrealized_pnl_usdc,
+                strategy_id=key,
+            )
+            for instrument, rows in sorted(grouped.items())
+            for position in [self._rebuild(instrument, rows)]
+        ]
 
     @staticmethod
     def _rebuild(instrument: str, fills: list[dict], mark_price=None) -> PositionSnapshot:

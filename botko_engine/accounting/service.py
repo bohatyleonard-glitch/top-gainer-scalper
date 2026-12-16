@@ -166,7 +166,9 @@ class AccountingService:
                     )
                 else:
                     from botko_engine.positions import PositionManager
-                    remaining = PositionManager(self.store).get_position(instrument)
+                    remaining = PositionManager(self.store).get_strategy_position(
+                        intent["strategy_id"], instrument,
+                    )
                     if not remaining.is_open:
                         self.store.apply_strategy_order_fill(
                             client_id, event_type="SELL", fill_timestamp_ms=latest_fill_ms,

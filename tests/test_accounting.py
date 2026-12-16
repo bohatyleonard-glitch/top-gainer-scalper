@@ -117,6 +117,20 @@ class AccountingTests(unittest.TestCase):
                     "fillTime": "1760000000000",
                 }, instrument="BTC-USDC", order_id="opening", side="buy")
                 store.insert_fill(opening)
+                store.create_order_intent({
+                    "client_order_id": "BKOFIBBUY", "instrument": "BTC-USDC",
+                    "side": "buy", "requested_size": "0.005", "limit_price": "100",
+                    "created_at_ms": 1760000000001, "source": "STRATEGY",
+                    "strategy_id": "fibonacci", "signal_candle_ts": "1760000000001",
+                    "signal_id": "fibonacci:BTC-USDC:1760000000001:BUY",
+                })
+                fibonacci_opening = normalize_okx_fill({
+                    "instId": "BTC-USDC", "ordId": "fibonacci-opening", "clOrdId": "BKOFIBBUY",
+                    "tradeId": "fibonacci-opening-fill", "side": "buy", "fillSz": "0.005",
+                    "fillPx": "100", "fee": "0", "feeCcy": "USDC",
+                    "fillTime": "1760000000001",
+                }, instrument="BTC-USDC", order_id="fibonacci-opening", side="buy")
+                store.insert_fill(fibonacci_opening)
                 store.save_strategy_runtime_state(
                     "apex_612_rsi", "BTC-USDC",
                     {"last_trade_time": 1760000000.0, "last_buy_candle": "buy-candle",
@@ -170,7 +184,7 @@ class AccountingTests(unittest.TestCase):
                 okx = PartialThenCompleteOKX()
                 first = AccountingService(okx, store).sync_order("BTC-USDC", "sell-order")
                 self.assertEqual(first["fills_inserted"], 1)
-                self.assertEqual(PositionManager(store).get_position("BTC-USDC").quantity, Decimal("0.01"))
+                self.assertEqual(PositionManager(store).get_position("BTC-USDC").quantity, Decimal("0.015"))
                 state = store.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
                 self.assertFalse(state["awaiting_fresh_buy"])
                 self.assertEqual(state["last_sell_candle"], "")
@@ -183,7 +197,7 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual(final["fills_inserted"], 1)
                 replay = service.sync_order("BTC-USDC", "sell-order")
                 self.assertEqual(replay["fills_inserted"], 0)
-                self.assertEqual(PositionManager(restarted).get_position("BTC-USDC").quantity, Decimal("0"))
+                self.assertEqual(PositionManager(restarted).get_position("BTC-USDC").quantity, Decimal("0.005"))
                 state = restarted.load_strategy_runtime_state("apex_612_rsi")["BTC-USDC"]
                 self.assertTrue(state["awaiting_fresh_buy"])
                 self.assertFalse(state["rsi_was_below_buy"])

@@ -1,5 +1,9 @@
 import unittest
+import tempfile
 from decimal import Decimal
+
+from botko_engine.core.models import ExecutionFill
+from botko_engine.storage.sqlite_store import SQLiteStore
 
 from botko_engine.positions import PositionManager, PositionReconciliationError
 
@@ -73,6 +77,57 @@ class PositionManagerTests(unittest.TestCase):
         manager = PositionManager(FakeStore([fill("sell", "0.001", "50000")]))
         with self.assertRaisesRegex(PositionReconciliationError, "opening inventory"):
             manager.get_position("BTC-USDC")
+
+    def test_strategy_positions_are_separated_by_order_intent_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteStore(directory + "/botko.sqlite3")
+
+            def add_intent(client_id, side, source, strategy_id=""):
+                intent = {
+                    "client_order_id": client_id,
+                    "instrument": "BTC-USDC",
+                    "side": side,
+                    "requested_size": "0.02",
+                    "limit_price": "100",
+                    "created_at_ms": 1000,
+                }
+                if source == "STRATEGY":
+                    intent.update({
+                        "source": source,
+                        "strategy_id": strategy_id,
+                        "signal_candle_ts": str(1000 + len(client_id)),
+                        "signal_id": f"{strategy_id}:BTC-USDC:{client_id}",
+                    })
+                store.create_order_intent(intent)
+
+            def add_fill(client_id, trade_id, side, quantity, timestamp):
+                item = ExecutionFill(
+                    exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+                    order_id="ord-" + client_id, client_order_id=client_id,
+                    trade_id=trade_id, side=side, quantity=Decimal(quantity),
+                    price=Decimal("100"), fee=Decimal("0"), fee_currency="USDC",
+                    timestamp_ms=timestamp, base_currency="BTC", quote_currency="USDC",
+                    net_base_qty=Decimal(quantity),
+                )
+                self.assertTrue(store.insert_fill(item))
+
+            add_intent("APEX-BUY-1", "buy", "STRATEGY", "apex_612_rsi")
+            add_fill("APEX-BUY-1", "trade-apex-buy", "buy", "0.01", 1001)
+            add_intent("FIB-BUY-1", "buy", "STRATEGY", "fibonacci")
+            add_fill("FIB-BUY-1", "trade-fib-buy", "buy", "0.02", 1002)
+            add_intent("MANUAL-BUY", "buy", "MANUAL")
+            add_fill("MANUAL-BUY", "trade-manual-buy", "buy", "0.003", 1003)
+            add_intent("APEX-SELL-1", "sell", "STRATEGY", "apex_612_rsi")
+            add_fill("APEX-SELL-1", "trade-apex-sell", "sell", "0.01", 1004)
+
+            manager = PositionManager(store)
+            self.assertEqual(manager.get_position("BTC-USDC").quantity, Decimal("0.023"))
+            apex = manager.get_strategy_position("apex_612_rsi", "BTC-USDC")
+            fibonacci = manager.get_strategy_position("fibonacci", "BTC-USDC")
+            self.assertEqual(apex.quantity, Decimal("0"))
+            self.assertFalse(apex.is_open)
+            self.assertEqual(fibonacci.quantity, Decimal("0.02"))
+            self.assertEqual(fibonacci.strategy_id, "fibonacci")
 
     def test_rejects_non_usdc_pair(self):
         manager = PositionManager(FakeStore([]))

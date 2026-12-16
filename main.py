@@ -100,7 +100,7 @@ async def lifespan(app: FastAPI):
         # persisted strategy flags or a previous in-memory position set.
         if _store is not None:
             try:
-                restored_positions = PositionManager(_store).get_positions()
+                restored_positions = PositionManager(_store).get_strategy_positions("apex_612_rsi")
                 _strategy.active_positions = {
                     position.base_currency for position in restored_positions if position.is_open
                 }
@@ -500,7 +500,7 @@ def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str,
             # Pull fill-confirmed strategy cooldown/re-entry state after any
             # background accounting reconciliation, then rebuild inventory.
             _strategy.refresh_runtime_state(instrument)
-            positions = PositionManager(_store).get_positions()
+            positions = PositionManager(_store).get_strategy_positions("apex_612_rsi")
             _strategy.active_positions = {
                 position.base_currency for position in positions if position.is_open
             }
