@@ -62,12 +62,27 @@ class OrderService:
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         if not client_order_id or len(client_order_id) > 32:
             raise ValueError("Neplatný clOrdId.")
+        intent = self.store.get_order_intent(client_order_id)
+        if intent is None:
+            raise ValueError("Neznámy clOrdId; reconciliation je povolená iba pre uložený DEMO order intent.")
+        if intent["instrument"] != instrument or intent["account_mode"] != "DEMO" or intent["exchange"] != "OKX":
+            raise ValueError("Order intent identity/account mismatch; reconciliation blocked.")
+        if intent["status"] in {"RECONCILED", "REJECTED"}:
+            return {"resolved": intent["status"] == "RECONCILED", "mode": "DEMO",
+                    "instrument": instrument, "clOrdId": client_order_id,
+                    "ordId": intent.get("order_id") or None, "intent_status": intent["status"],
+                    "message": "Order intent is already terminal; no exchange POST is performed."}
         payload = self.okx.get_order_by_client_id(instrument, client_order_id)
         rows = payload.get("data") or []
         if len(rows) != 1:
             return {"resolved": False, "mode": "DEMO", "instrument": instrument,
                     "clOrdId": client_order_id, "message": "OKX zatiaľ nevrátilo jednoznačný order. Neodosielaj nový príkaz."}
-        order_id = str(rows[0].get("ordId") or "")
+        row = rows[0]
+        if str(row.get("clOrdId") or "") != client_order_id:
+            raise OKXError("OKX clOrdId does not match the persisted order intent")
+        if str(row.get("instId") or "").upper() != instrument:
+            raise OKXError("OKX instrument does not match the persisted order intent")
+        order_id = str(row.get("ordId") or "")
         if not order_id:
             raise OKXError("OKX order detail nemá ordId; účtovníctvo ostáva neuzavreté.")
         self.store.update_order_intent(
