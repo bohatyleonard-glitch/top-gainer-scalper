@@ -150,6 +150,13 @@ class SQLiteStore:
         with closing(self.connect()) as conn:
             conn.executescript(SCHEMA)
             self._migrate(conn)
+            # A strategy signal may create at most one durable order intent,
+            # even after its previous intent reaches a terminal state.
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_signal_intent
+                   ON order_intents(strategy_id, instrument, signal_id)
+                   WHERE source='STRATEGY' AND signal_id <> ''"""
+            )
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
@@ -252,8 +259,10 @@ class SQLiteStore:
         if source not in {"MANUAL", "STRATEGY"}:
             raise ValueError("Invalid order intent source")
         if source == "STRATEGY":
-            if not strategy_id or not signal_candle_ts:
-                raise ValueError("Strategy order intents require strategy_id and signal_candle_ts")
+            if not strategy_id or not signal_candle_ts or not signal_id:
+                raise ValueError(
+                    "Strategy order intents require strategy_id, signal_candle_ts and signal_id"
+                )
             if len(strategy_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in strategy_id):
                 raise ValueError("Invalid strategy_id")
             if len(signal_candle_ts) > 64 or len(signal_id) > 128:
