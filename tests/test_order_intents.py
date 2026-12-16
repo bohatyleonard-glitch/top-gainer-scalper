@@ -161,7 +161,7 @@ class OrderIntentStorageTests(unittest.TestCase):
 
         duplicate = dict(first)
         duplicate["client_order_id"] = "BKO-signal-second"
-        with self.assertRaisesRegex(Exception, "uq_strategy_signal_intent"):
+        with self.assertRaisesRegex(Exception, "UNIQUE constraint failed"):
             self.store.create_order_intent(duplicate)
 
     def test_strategy_intent_requires_signal_id(self):
