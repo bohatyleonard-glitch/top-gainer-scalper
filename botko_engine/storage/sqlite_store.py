@@ -479,6 +479,40 @@ class SQLiteStore:
             return [dict(row) for row in rows]
 
 
+    def list_accounting_discovery_fills(self) -> list[dict]:
+        """Return original OKX fill-history rows retained in the resumable queue.
+
+        Completed queue entries are intentionally included: this is the audit
+        copy of discovery data, not the set of normalized tax-ledger fills.
+        """
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument, order_id, fills_json, status, attempts, last_error
+                FROM accounting_sync_queue
+                ORDER BY instrument ASC, order_id ASC"""
+            ).fetchall()
+        result: list[dict] = []
+        for queue_row in rows:
+            try:
+                raw_fills = json.loads(queue_row["fills_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raw_fills = []
+            if not isinstance(raw_fills, list):
+                raw_fills = []
+            for raw in raw_fills:
+                if not isinstance(raw, dict):
+                    continue
+                item = dict(raw)
+                item["_botko_instrument"] = str(queue_row["instrument"])
+                item["_botko_order_id"] = str(queue_row["order_id"])
+                item["_botko_queue_status"] = str(queue_row["status"])
+                item["_botko_queue_attempts"] = int(queue_row["attempts"])
+                if queue_row["last_error"]:
+                    item["_botko_queue_last_error"] = str(queue_row["last_error"])
+                result.append(item)
+        return result
+
+
     def list_fills(self, start_ms: int | None = None, end_ms: int | None = None) -> list[dict]:
         """Return persisted execution fills in chronological order."""
         query = "SELECT * FROM fills WHERE 1=1"
