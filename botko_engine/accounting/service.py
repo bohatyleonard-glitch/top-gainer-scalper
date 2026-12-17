@@ -616,12 +616,14 @@ class AccountingService:
         unique: dict[str, dict] = {}
         in_window = 0
         for row in collected:
-            state = str(row.get("state", "missing"))
-            state_counts[state] = state_counts.get(state, 0) + 1
             ts = int(row.get("ts") or 0)
             if not ts or ts < start_ms:
                 continue
             in_window += 1
+            # Status distribution is limited to the requested time window;
+            # raw_rows still reports every row received from the paginated API.
+            state = str(row.get("state", "missing"))
+            state_counts[state] = state_counts.get(state, 0) + 1
             ident = str(row.get("depId") or row.get("wdId") or row.get("id") or row.get("txId") or "")
             if ident:
                 unique[ident] = row
