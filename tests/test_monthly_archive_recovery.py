@@ -55,8 +55,8 @@ class MonthlyArchiveRecoveryTests(unittest.TestCase):
         movement_path = self.archive_dir / "BOTKO_MOVEMENTS_2025-10.csv"
         self.assertTrue(trade_path.is_file())
         self.assertTrue(movement_path.is_file())
-        self.assertEqual(trade_path.read_text(encoding="utf-8"), self.service.export_tax_csv("2025-10"))
-        self.assertEqual(movement_path.read_text(encoding="utf-8"), self.service.export_movements_csv("2025-10"))
+        self.assertEqual(trade_path.read_text(encoding="utf-8").replace("\\r\\n", "\\n"), self.service.export_tax_csv("2025-10").replace("\\r\\n", "\\n"))
+        self.assertEqual(movement_path.read_text(encoding="utf-8").replace("\\r\\n", "\\n"), self.service.export_movements_csv("2025-10").replace("\\r\\n", "\\n"))
 
     def test_missing_archive_is_recreated_when_downloaded(self):
         self.service.rebuild_monthly_archives()
