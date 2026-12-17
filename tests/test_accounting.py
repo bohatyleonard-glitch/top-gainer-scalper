@@ -420,6 +420,23 @@ class AccountingTests(unittest.TestCase):
         csv_text = service._tax_csv(rows, fifo)
         self.assertIn("FIFO_Cost_Basis_USDC,Realized_PnL_USDC,PnL_Status", csv_text)
         self.assertIn("100,19.9,CONFIRMED", csv_text)
+        self.assertIn("BTC-USDC:sell-1", csv_text)
+
+    def test_tax_csv_transaction_ids_are_unique_across_instruments(self):
+        rows = []
+        for instrument in ("BTC-USDC", "ETH-USDC"):
+            rows.append({
+                "instrument": instrument, "trade_id": "same-okx-trade-id",
+                "order_id": f"order-{instrument}", "client_order_id": "",
+                "side": "buy", "quantity": "1", "net_base_qty": "1",
+                "price": "10", "fee": "0", "fee_currency": "USDC",
+                "rebate": "0", "rebate_currency": "", "timestamp_ms": 1760000000000,
+            })
+        service = AccountingService.__new__(AccountingService)
+        csv_text = service._tax_csv(rows, {})
+        self.assertIn("BTC-USDC:same-okx-trade-id", csv_text)
+        self.assertIn("ETH-USDC:same-okx-trade-id", csv_text)
+        self.assertEqual(csv_text.count("same-okx-trade-id"), 4)
 
 
     def test_orders_allow_reused_okx_client_order_id_across_distinct_ordids(self):
