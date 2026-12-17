@@ -82,6 +82,50 @@ class PortfolioBacktestTests(unittest.TestCase):
         self.assertEqual(len(result.open_positions), 1)
         self.assertEqual(result.open_positions[0]["entry_timestamp_ms"], int(rows[100][0]))
 
+    def test_strategy_clock_uses_fill_open_then_confirmed_close(self):
+        rows = candles()
+        signal_ts = int(rows[99][0])
+        observed = {}
+
+        def factory(reader, clock):
+            class ClockStrategy:
+                def evaluate(self, instrument, timeframe):
+                    candle_ts = int(reader(instrument, timeframe, 300)["data"][0][0])
+                    observed["evaluation_clock"] = clock()
+                    return {
+                        "signal_candle_ts": str(candle_ts),
+                        "signal_candle_confirmed": True,
+                        "buy": candle_ts == signal_ts,
+                        "sell": False,
+                    }
+
+                def mark_buy(self, instrument, candle_ts=""):
+                    observed["fill_clock"] = clock()
+
+                def mark_sell(self, instrument, candle_ts=""):
+                    pass
+
+            return ClockStrategy()
+
+        runner = ApexPortfolioBacktest(
+            config=PortfolioBacktestConfig(
+                initial_balance_usdc=Decimal("1000"),
+                max_order_usdc=Decimal("100"),
+                max_position_usdc=Decimal("100"),
+                max_total_exposure_usdc=Decimal("100"),
+                max_open_positions=1,
+            ),
+            strategy_factory=factory,
+        )
+        runner.run({"AAA-USDC": rows})
+
+        fill_open_ms = int(rows[100][0])
+        self.assertEqual(observed["fill_clock"], fill_open_ms / 1000.0)
+        self.assertEqual(
+            observed["evaluation_clock"],
+            (fill_open_ms + 900_000) / 1000.0,
+        )
+
     def test_rejects_timestamp_misaligned_instrument_histories(self):
         a, b = candles(), candles()
         b = candles(start=1_700_000_900_000)
