@@ -1117,10 +1117,55 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 </div>
 <div class="actions"><button id="saveApexSettings" onclick="saveApexSettings()">ULOŽIŤ NASTAVENIA</button><span class="notice" id="settingsMessage" role="status">Zmeny sa použijú až po úspešnom uložení.</span></div>
 </section>
+<section class="section">
+<div class="section-head"><h3>SL · CANDLE WICK · BE · TTP · OCHRANA POZÍCIE</h3><span class="tag" id="exitSettingsSaved">NAČÍTAVAM…</span></div>
+<p class="notice">Ochranné nastavenia sa ukladajú samostatne od RSI stratégie. Nový počiatočný SL sa použije pri ďalšom BUY; už otvorené pozície si ponechajú svoj uložený aktívny stop. BE a TTP sa vyhodnocujú na ďalších potvrdených sviečkach.</p>
+<div class="checks">
+<label><input type="checkbox" id="stop_loss_enabled"> Stop-Loss aktívny</label>
+<label><input type="checkbox" id="candle_sl_enabled"> Candle-wick SL aktívny</label>
+<label><input type="checkbox" id="break_even_enabled"> Break-Even aktívny</label>
+<label><input type="checkbox" id="trailing_enabled"> TTP / Lock aktívny</label>
+</div>
+<p class="notice">Candle-wick SL je predvolene vypnutý ako v zdrojovom APEX. Ak ho zapneš, použije najnižší wick z posledných potvrdených sviečok; pri chýbajúcej histórii sa použije percentuálny SL, ak je zapnutý.</p>
+<div class="settings-grid">
+<label class="field">Stop-Loss (%)<input id="stop_loss_pct" type="number" min="0.01" max="50" step="0.01"></label>
+<label class="field">Candle-wick lookback<input id="candle_sl_lookback" type="number" min="1" max="3" step="1"></label>
+<label class="field">BE aktivácia (%)<input id="break_even_activation_pct" type="number" min="0.01" max="50" step="0.01"></label>
+<label class="field">BE rezerva (%)<input id="break_even_reserve_pct" type="number" min="0" max="50" step="0.01"></label>
+<label class="field">TTP / Lock aktivácia (%)<input id="trailing_activation_pct" type="number" min="0.01" max="50" step="0.01"></label>
+<label class="field">TTP odstup (%)<input id="trailing_gap_pct" type="number" min="0.01" max="50" step="0.01"></label>
+</div>
+<div class="actions"><button id="saveExitSettings" onclick="saveExitSettings()">ULOŽIŤ OCHRANNÉ NASTAVENIA</button><span class="notice" id="exitSettingsMessage" role="status">Uložené hodnoty sa obnovia po reštarte Botka.</span></div>
+</section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
+async function loadExitSettings(){
+ const status=document.getElementById('exitSettingsSaved');
+ try{
+  const r=await fetch('/api/exit/settings',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json(); const s=d.settings;
+  Object.keys(s).forEach(k=>{const el=document.getElementById(k);if(!el)return;if(el.type==='checkbox')el.checked=!!s[k];else el.value=s[k];});
+  status.textContent=d.saved?'ULOŽENÉ V SQLITE':'PREDVOLENÉ HODNOTY';
+ }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('exitSettingsMessage').textContent='Ochranné nastavenia sa nepodarilo načítať.';}
+}
+async function saveExitSettings(){
+ const ids=['stop_loss_enabled','stop_loss_pct','candle_sl_enabled','candle_sl_lookback','break_even_enabled','break_even_activation_pct','break_even_reserve_pct','trailing_enabled','trailing_activation_pct','trailing_gap_pct'];
+ const payload={};
+ ids.forEach(k=>{const el=document.getElementById(k);payload[k]=el.type==='checkbox'?el.checked:Number(el.value);});
+ const msg=document.getElementById('exitSettingsMessage'); const btn=document.getElementById('saveExitSettings');
+ btn.disabled=true;msg.textContent='Ukladám ochranné nastavenia…';
+ try{
+  const r=await fetch('/api/exit/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||'Uloženie zlyhalo.');
+  msg.textContent='Ochranné nastavenia boli uložené do SQLite.';
+  document.getElementById('exitSettingsSaved').textContent='ULOŽENÉ V SQLITE';
+ }catch(e){msg.textContent=e.message||'Ochranné nastavenia sa nepodarilo uložiť.';}
+ finally{btn.disabled=false;}
+}
 async function refreshStatus(){
  const msg=document.getElementById('message'); msg.textContent='Načítavam stav OKX DEMO…';
  try{
@@ -1181,6 +1226,7 @@ async function saveApexSettings(){
 }
 refreshStatus();
 loadApexSettings();
+loadExitSettings();
 setInterval(refreshStatus,30000);
 </script></body></html>"""
 
