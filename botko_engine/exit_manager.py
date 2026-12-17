@@ -56,6 +56,8 @@ class ExitState:
     exit_pending: bool = False
     exit_reason: str = ""
     strategy_id: str = "__legacy__"
+    exit_attempts: int = 0
+    last_exit_attempt_ms: int = 0
 
     @classmethod
     def from_record(cls, record: dict) -> "ExitState":
@@ -68,9 +70,15 @@ class ExitState:
         be = record.get("break_even_activated")
         ttp = record.get("trailing_activated")
         pending = record.get("exit_pending", 0)
+        attempts = record.get("exit_attempts", 0)
+        last_attempt = record.get("last_exit_attempt_ms", 0)
         if (be not in (0, 1, False, True) or ttp not in (0, 1, False, True)
                 or pending not in (0, 1, False, True)):
             raise ValueError("Invalid persisted exit flags")
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            raise ValueError("Invalid persisted exit attempt count")
+        if isinstance(last_attempt, bool) or not isinstance(last_attempt, int) or last_attempt < 0:
+            raise ValueError("Invalid persisted exit attempt timestamp")
         return cls(
             instrument=str(record.get("instrument") or "").strip().upper(),
             entry_price=_decimal(record.get("entry_price"), "persisted entry price"),
@@ -82,6 +90,8 @@ class ExitState:
             exit_pending=bool(pending),
             exit_reason=str(record.get("exit_reason") or ""),
             strategy_id=str(record.get("strategy_id") or "__legacy__").strip(),
+            exit_attempts=attempts,
+            last_exit_attempt_ms=last_attempt,
         )
 
 
