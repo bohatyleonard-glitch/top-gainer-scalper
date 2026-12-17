@@ -11,29 +11,36 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class AccountingTests(unittest.TestCase):
-    def test_account_bills_archive_paginates_and_exports_balance_changes(self):
+    def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()
-        page1 = [{"billId": "b3", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"}] * 100
-        page1 = [dict(row, billId=f"b{i}") for i, row in enumerate(page1)]
-        page2 = [{"billId": "b100", "ts": "1796000000000", "ccy": "ETH", "balChg": "1.25", "type": "1", "subType": "1"}]
-        client.get_account_bills_page.side_effect = [{"data": page1}, {"data": page2}]
+        btc_rows = [{"billId": f"btc-{i}", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"} for i in range(100)]
+        btc_last = [{"billId": "btc-last", "ts": "1796000000000", "ccy": "BTC", "balChg": "-0.1", "type": "2", "subType": "1"}]
+        eth_rows = [{"billId": "eth-1", "ts": "1796000000000", "ccy": "ETH", "balChg": "1.25", "type": "1", "subType": "1"}]
+        client.get_account_bills_page.side_effect = [
+            {"data": btc_rows}, {"data": btc_last}, {"data": eth_rows},
+        ]
         service = AccountingService(client, None)
-
         rows = service.fetch_account_bills_archive()
-        self.assertEqual(len(rows), 101)
-        self.assertEqual(client.get_account_bills_page.call_count, 2)
-        self.assertEqual(client.get_account_bills_page.call_args_list[1].kwargs["after"], "b99")
+        self.assertEqual(len(rows), 102)
+        self.assertEqual(client.get_account_bills_page.call_count, 3)
+        calls = client.get_account_bills_page.call_args_list
+        self.assertEqual(calls[0].kwargs["ccy"], "BTC")
+        self.assertEqual(calls[1].kwargs["after"], "btc-99")
+        self.assertEqual(calls[2].kwargs["ccy"], "ETH")
+        self.assertEqual(calls[2].kwargs["after"], None)
+
         summary_client = Mock()
-        summary_client.get_account_bills_page.return_value = {"data": page2}
-        summary_service = AccountingService(summary_client, None)
-        summary = summary_service.account_bills_diagnostics()
-        self.assertEqual(summary["rows"], 1)
+        summary_client.get_account_bills_page.side_effect = [{"data": btc_last}, {"data": eth_rows}]
+        summary = AccountingService(summary_client, None).account_bills_diagnostics()
+        self.assertEqual(summary["rows"], 2)
+        self.assertEqual(summary["btc_eth_rows"]["BTC"]["balance_change_sum"], "-0.1")
         self.assertEqual(summary["btc_eth_rows"]["ETH"]["balance_change_sum"], "1.25")
 
         export_client = Mock()
-        export_client.get_account_bills_page.return_value = {"data": page2}
-        export_service = AccountingService(export_client, None)
-        self.assertIn("billId", export_service.export_account_bills_archive_csv())
+        export_client.get_account_bills_page.side_effect = [{"data": btc_last}, {"data": eth_rows}]
+        exported = AccountingService(export_client, None).export_account_bills_archive_csv()
+        self.assertIn("billId", exported)
+        self.assertIn("_botko_currency_filter", exported)
 
     def test_raw_accounting_discovery_export_keeps_original_okx_rows_after_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
