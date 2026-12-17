@@ -223,9 +223,35 @@ class Apex612Strategy:
 
     def _candles(self, symbol: str, tf: str) -> list:
         response = self.candle_reader(symbol, tf, 300)
-        if response.get("code") != "0" or not response.get("data"):
+        if not isinstance(response, dict) or response.get("code") != "0":
             return []
-        return list(reversed(response["data"]))
+        rows = response.get("data")
+        if not isinstance(rows, list) or not rows:
+            return []
+
+        # OKX returns newest-first candles. Validate the complete OHLC series
+        # before reversing it: silently coercing malformed prices to 0.0 can
+        # manufacture RSI crosses from corrupt market data.
+        chronological = list(reversed(rows))
+        previous_ts = None
+        for row in chronological:
+            if not isinstance(row, (list, tuple)) or len(row) <= 8:
+                return []
+            try:
+                timestamp = int(row[0])
+                open_price, high, low, close = (float(row[i]) for i in (1, 2, 3, 4))
+            except (TypeError, ValueError, OverflowError):
+                return []
+            prices = (open_price, high, low, close)
+            if (timestamp <= 0 or any(not math.isfinite(value) or value <= 0 for value in prices)
+                    or high < max(open_price, close, low)
+                    or low > min(open_price, close, high)
+                    or str(row[8]) not in {"0", "1"}):
+                return []
+            if previous_ts is not None and timestamp <= previous_ts:
+                return []
+            previous_ts = timestamp
+        return chronological
 
     def evaluate(self, symbol: str, bar_tf: str = "15m", *, exit_only_for_active: bool = False) -> dict:
         self.settings.validate()
