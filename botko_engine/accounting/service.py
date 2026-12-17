@@ -246,44 +246,60 @@ class AccountingService:
             })
         return "\ufeff" + output.getvalue()
 
-    def fetch_account_bills_archive(self, *, max_pages: int = 100) -> list[dict]:
-        """Read OKX account bills (balance changes) for the available 3-month window."""
+    def fetch_account_bills_archive(
+        self, *, currencies: tuple[str, ...] = ("BTC", "ETH"), max_pages: int = 100,
+    ) -> list[dict]:
+        """Read only BTC/ETH account bills, using independent currency-filtered cursors."""
         if not 1 <= int(max_pages) <= 500:
             raise ValueError("max_pages must be between 1 and 500")
+        normalized_currencies = tuple(dict.fromkeys(str(ccy).strip().upper() for ccy in currencies))
+        if not normalized_currencies or any(ccy not in {"BTC", "ETH"} for ccy in normalized_currencies):
+            raise ValueError("account bills currencies must be BTC and/or ETH")
         if self.okx is None or not hasattr(self.okx, "get_account_bills_page"):
             raise OKXError("OKX account bills history is not available on this client")
         collected: list[dict] = []
-        after = None
-        seen_ids: set[str] = set()
-        for _ in range(int(max_pages)):
-            response = self.okx.get_account_bills_page(after=after, limit=100)
-            rows = response.get("data") or []
-            if not isinstance(rows, list):
-                raise OKXError("OKX account bills history returned invalid data")
-            page = [dict(row) for row in rows if isinstance(row, dict)]
-            for row in page:
-                bill_id = str(row.get("billId") or "")
-                if not bill_id:
-                    raise OKXError("OKX account bill row is missing billId")
-                if bill_id not in seen_ids:
-                    seen_ids.add(bill_id)
-                    row["_botko_source_endpoint"] = "/api/v5/account/bills-archive"
-                    collected.append(row)
-            if len(rows) < 100:
-                return collected
-            next_after = str(rows[-1].get("billId") or "")
-            if not next_after or next_after == after:
-                raise OKXError("OKX account bills pagination did not advance")
-            after = next_after
-        raise OKXError("OKX account bills history exceeded the 3-month pagination safety limit")
+        for currency in normalized_currencies:
+            after = None
+            seen_ids: set[str] = set()
+            for _ in range(int(max_pages)):
+                response = self.okx.get_account_bills_page(
+                    after=after, limit=100, ccy=currency,
+                )
+                rows = response.get("data") or []
+                if not isinstance(rows, list):
+                    raise OKXError(f"OKX {currency} account bills history returned invalid data")
+                for raw_row in rows:
+                    if not isinstance(raw_row, dict):
+                        continue
+                    row = dict(raw_row)
+                    bill_id = str(row.get("billId") or "")
+                    if not bill_id:
+                        raise OKXError(f"OKX {currency} account bill row is missing billId")
+                    if bill_id not in seen_ids:
+                        seen_ids.add(bill_id)
+                        row["_botko_source_endpoint"] = "/api/v5/account/bills-archive"
+                        row["_botko_currency_filter"] = currency
+                        collected.append(row)
+                if len(rows) < 100:
+                    break
+                next_after = str(rows[-1].get("billId") or "")
+                if not next_after or next_after == after:
+                    raise OKXError(f"OKX {currency} account bills pagination did not advance")
+                after = next_after
+            else:
+                raise OKXError(
+                    f"OKX {currency} account bills history exceeded the "
+                    f"{int(max_pages)}-page safety limit"
+                )
+        return collected
 
     def export_account_bills_archive_csv(self) -> str:
-        """Export raw OKX account bills, retaining all original fields."""
+        """Export raw BTC/ETH OKX account bills, retaining all original fields."""
         rows = self.fetch_account_bills_archive()
         preferred = [
             "billId", "ts", "type", "subType", "ccy", "bal", "balChg",
             "sz", "px", "pnl", "fee", "mgnMode", "instId", "ordId",
-            "tradeId", "notes", "_botko_source_endpoint",
+            "tradeId", "notes", "_botko_source_endpoint", "_botko_currency_filter",
         ]
         all_fields = {key for row in rows for key in row}
         fields = [key for key in preferred if key in all_fields]
@@ -297,12 +313,12 @@ class AccountingService:
         return "\ufeff" + output.getvalue()
 
     def account_bills_diagnostics(self) -> dict:
-        """Summarize OKX account bills without treating fills as deposits or cost basis."""
+        """Summarize BTC/ETH balance changes without treating credits as tax cost basis."""
         rows = self.fetch_account_bills_archive()
         by_currency: dict[str, dict] = {}
         by_type: dict[str, int] = {}
         for row in rows:
-            ccy = str(row.get("ccy") or "").upper()
+            ccy = str(row.get("ccy") or row.get("_botko_currency_filter") or "").upper()
             typ = str(row.get("type") or "")
             subtype = str(row.get("subType") or "")
             if ccy:
@@ -322,7 +338,7 @@ class AccountingService:
         timestamps = [int(row.get("ts") or 0) for row in rows if str(row.get("ts") or "").isdigit()]
         return {
             "mode": "DEMO",
-            "source": "OKX /api/v5/account/bills-archive",
+            "source": "OKX /api/v5/account/bills-archive filtered separately by BTC and ETH",
             "rows": len(rows),
             "earliest_ts_ms": min(timestamps) if timestamps else None,
             "latest_ts_ms": max(timestamps) if timestamps else None,
@@ -332,9 +348,8 @@ class AccountingService:
                 ccy: by_currency.get(ccy, {"rows": 0, "balance_change_sum": "0"})
                 for ccy in ("BTC", "ETH")
             },
-            "note": "OKX bills show balance changes; they do not automatically establish tax cost basis for assets credited to the account.",
+            "note": "This diagnostic retrieves BTC and ETH balance changes only. A credited asset does not automatically establish tax cost basis.",
         }
-
 
     def accounting_diagnostics_summary(self) -> dict:
         """Summarize persisted raw discovery rows against the normalized tax ledger."""
