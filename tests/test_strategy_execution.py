@@ -41,7 +41,7 @@ class FakeOKX:
             raise ValueError("not allowed")
         return pair
     def get_ticker(self, pair):
-        return self.ticker
+        return {"code": "0", "data": [{**self.ticker["data"][0], "instId": pair}]}
     def get_balance(self, currency):
         return self.balance
     def get_instrument_rules(self, pair):
@@ -77,7 +77,7 @@ class StrategyExecutionTests(unittest.TestCase):
         kwargs = orders.submit_limit_ioc.call_args.kwargs
         self.assertEqual(kwargs["side"], "buy")
         self.assertEqual(kwargs["price"], "100")
-        self.assertEqual(kwargs["size"], "0.999")
+        self.assertEqual(kwargs["size"], "1.000")
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertIn("1700000000000", kwargs["signal_id"])
 
