@@ -6,6 +6,7 @@ from botko_engine.strategy.apex_612 import (
     Apex612Settings,
     Apex612Strategy,
     compute_heikin_ashi_closes,
+    compute_hma_series,
     compute_tradingview_rsi_series,
     smooth_rsi_series,
 )
@@ -53,6 +54,17 @@ class Apex612MathTests(unittest.TestCase):
         self.assertEqual(smoothed[:4], [None, None, None, None])
         self.assertEqual(smoothed[4], 20.0)
         self.assertEqual(smoothed[5], 30.0)
+
+    def test_hma_returns_no_value_until_full_warmup_and_tracks_slope(self):
+        rising = [float(i) for i in range(1, 100)]
+        rising_hma = compute_hma_series(rising, 65)
+        self.assertTrue(all(value is None for value in rising_hma[:71]))
+        self.assertIsNotNone(rising_hma[71])
+        self.assertGreater(rising_hma[-1], rising_hma[-2])
+
+        falling = list(reversed(rising))
+        falling_hma = compute_hma_series(falling, 65)
+        self.assertLess(falling_hma[-1], falling_hma[-2])
 
     def test_heikin_ashi_close(self):
         candles = [["1", "10", "14", "8", "12"], ["2", "12", "16", "10", "14"]]
@@ -300,6 +312,46 @@ class Apex612EvaluationTests(unittest.TestCase):
         result = strategy.evaluate(self.SYMBOL, "15m")
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["buy_zone"], "BUY3 (52)")
+
+    def test_hma_rising_allows_rsi_buy(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, hma_enabled=True, hma_period=5)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 34.0, 36.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertTrue(result["buy"])
+        self.assertTrue(result["hma_rising"])
+
+    def test_hma_falling_blocks_rsi_buy(self):
+        chronological = []
+        for i in range(40):
+            close = 140.0 - i * 0.1
+            chronological.append([str(1_700_000_000_000 + i * 900_000), str(close),
+                                  str(close + 1.0), str(close - 1.0), str(close),
+                                  "10", "1000", "0", "1"])
+        response = {"code": "0", "data": list(reversed(chronological))}
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, hma_enabled=True, hma_period=5)
+        strategy = self.make_strategy(settings, response=response)
+        self.set_rsi_values(strategy, 34.0, 36.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertEqual(result["signal"], "BLOCKED")
+        self.assertIn("HMA 5", result["block_reason"])
+        self.assertFalse(result["hma_rising"])
+
+    def test_hma_enabled_fails_closed_when_history_is_too_short(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, hma_enabled=True, hma_period=65)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 34.0, 36.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertEqual(result["signal"], "BLOCKED")
+        self.assertIn("nedostatok dát", result["block_reason"])
 
     def test_enabled_fibonacci_filter_blocks_rsi_buy_below_selected_line(self):
         settings = Apex612Settings(rsi_15m_filter_enabled=False, fib_filter_enabled=True)
