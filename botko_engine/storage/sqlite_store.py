@@ -23,8 +23,7 @@ CREATE TABLE IF NOT EXISTS orders (
     fee TEXT NOT NULL DEFAULT '0',
     fee_currency TEXT NOT NULL DEFAULT '',
     last_synced_at_ms INTEGER,
-    UNIQUE(exchange, account_mode, order_id),
-    UNIQUE(exchange, account_mode, client_order_id)
+    UNIQUE(exchange, account_mode, order_id)
 );
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY,
@@ -149,6 +148,56 @@ class SQLiteStore:
             for name, declaration in columns.items():
                 if name not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+        # OKX clOrdId values are not globally unique across historical orders:
+        # the exchange permits reuse after an order is terminal. order_id
+        # (ordId) is the authoritative unique identity; keep clOrdId as evidence.
+        unique_client_id = False
+        for index in conn.execute("PRAGMA index_list(orders)").fetchall():
+            if not int(index[2]):
+                continue
+            columns = [row[2] for row in conn.execute(
+                f"PRAGMA index_info('{index[1]}')"
+            ).fetchall()]
+            if columns == ["exchange", "account_mode", "client_order_id"]:
+                unique_client_id = True
+                break
+        if unique_client_id:
+            with conn:
+                conn.execute("""
+                    CREATE TABLE orders_rebuilt (
+                        id INTEGER PRIMARY KEY,
+                        account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+                        exchange TEXT NOT NULL,
+                        instrument TEXT NOT NULL,
+                        order_id TEXT NOT NULL,
+                        client_order_id TEXT NOT NULL DEFAULT '',
+                        side TEXT NOT NULL CHECK(side IN ('buy','sell')),
+                        status TEXT NOT NULL,
+                        created_at_ms INTEGER,
+                        updated_at_ms INTEGER,
+                        acc_fill_sz TEXT NOT NULL DEFAULT '0',
+                        avg_px TEXT NOT NULL DEFAULT '0',
+                        fee TEXT NOT NULL DEFAULT '0',
+                        fee_currency TEXT NOT NULL DEFAULT '',
+                        last_synced_at_ms INTEGER,
+                        UNIQUE(exchange, account_mode, order_id)
+                    )
+                """)
+                conn.execute("""
+                    INSERT INTO orders_rebuilt
+                    (id,account_mode,exchange,instrument,order_id,client_order_id,side,status,
+                     created_at_ms,updated_at_ms,acc_fill_sz,avg_px,fee,fee_currency,last_synced_at_ms)
+                    SELECT id,account_mode,exchange,instrument,order_id,client_order_id,side,status,
+                           created_at_ms,updated_at_ms,acc_fill_sz,avg_px,fee,fee_currency,last_synced_at_ms
+                    FROM orders
+                """)
+                conn.execute("DROP TABLE orders")
+                conn.execute("ALTER TABLE orders_rebuilt RENAME TO orders")
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_client_order_id
+            ON orders(exchange, account_mode, client_order_id)
+        """)
 
     def connect(self):
         conn = sqlite3.connect(self.database_path, timeout=10.0)
