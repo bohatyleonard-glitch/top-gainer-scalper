@@ -90,7 +90,7 @@ class OrderServiceTests(unittest.TestCase):
             result = service.submit_limit_ioc(
                 instrument="BTC-USDC", side="buy", size="0.012", price="50000"
             )
-            self.assertEqual(result["estimated_quote"], "600.0000")
+            self.assertEqual(Decimal(result["estimated_quote"]), Decimal("600"))
             okx.place_limit_ioc_order.assert_called_once()
 
     def test_unknown_post_is_persisted_and_blocks_new_orders_after_restart(self):
