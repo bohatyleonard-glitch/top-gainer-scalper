@@ -38,7 +38,7 @@ class TopLiquidityScannerTests(unittest.TestCase):
                 self.ticker("AAA-USDT", "1000"),
             ]},
         )
-        result = TopLiquidityScanner(client, now_ms=lambda: self.now).scan()
+        result = TopLiquidityScanner(client, min_quote_volume_usdc=Decimal("0"), now_ms=lambda: self.now).scan()
         self.assertEqual([row["instrument"] for row in result], ["BBB-USDC", "AAA-USDC"])
         self.assertEqual(result[0]["quote_volume_24h_usdc"], Decimal("500"))
 
@@ -80,10 +80,54 @@ class TopLiquidityScannerTests(unittest.TestCase):
             ]},
         )
         result = TopLiquidityScanner(
-            client, max_spread_pct=Decimal("1.0"), now_ms=lambda: self.now,
+            client, min_quote_volume_usdc=Decimal("0"), max_spread_pct=Decimal("1.0"), now_ms=lambda: self.now,
         ).scan()
         self.assertEqual([row["instrument"] for row in result], ["AAA-USDC"])
         self.assertLessEqual(result[0]["spread_pct"], Decimal("1.0"))
+
+    def test_apex_volume_threshold_exclusions_and_account_filtered_fallback(self):
+        symbols = ["AAA-USDC", "BBB-USDC", "CCC-USDC", "DDD-USDC", "EEE-USDC", "FFF-USDC"]
+        client = FakeOKX(
+            set(symbols) | {"BTC-USDC"},
+            {"code": "0", "data": [
+                self.ticker("AAA-USDC", "100000"),
+                self.ticker("BBB-USDC", "200000"),
+                self.ticker("CCC-USDC", "300000"),
+                self.ticker("DDD-USDC", "400000"),
+                self.ticker("EEE-USDC", "450000"),
+                self.ticker("BTC-USDC", "9000000"),
+            ]},
+        )
+        result = TopLiquidityScanner(
+            client, initial_symbols=symbols,
+            excluded_symbols={"CCC-USDC", "BTC-USDC"},
+            now_ms=lambda: self.now,
+        ).scan()
+        self.assertEqual(
+            [row["instrument"] for row in result],
+            ["AAA-USDC", "BBB-USDC", "DDD-USDC", "EEE-USDC"],
+        )
+
+    def test_apex_scanner_uses_volume_ranking_when_at_least_five_pairs_clear_threshold(self):
+        symbols = [f"T{i}-USDC" for i in range(6)]
+        client = FakeOKX(
+            set(symbols),
+            {"code": "0", "data": [
+                self.ticker(symbols[0], "500000"),
+                self.ticker(symbols[1], "900000"),
+                self.ticker(symbols[2], "700000"),
+                self.ticker(symbols[3], "800000"),
+                self.ticker(symbols[4], "600000"),
+                self.ticker(symbols[5], "100000"),
+            ]},
+        )
+        result = TopLiquidityScanner(
+            client, initial_symbols=symbols, now_ms=lambda: self.now,
+        ).scan()
+        self.assertEqual(
+            [row["instrument"] for row in result],
+            [symbols[1], symbols[3], symbols[2], symbols[0], symbols[4]],
+        )
 
     def test_empty_allowlist_does_not_fetch_tickers(self):
         client = FakeOKX(set(), {"code": "0", "data": []})
