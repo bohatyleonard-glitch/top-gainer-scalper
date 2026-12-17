@@ -890,6 +890,14 @@ def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_
     if _risk_manager is None or _store is None:
         raise HTTPException(status_code=503, detail="Trvalé úložisko risk nastavení nie je dostupné.")
     try:
+        allowed_order_caps = {
+            Decimal("100"), Decimal("500"), Decimal("1000"),
+            Decimal("2000"), Decimal("3000"), Decimal("5000"),
+        }
+        if payload.max_order_usdc not in allowed_order_caps:
+            raise ValueError(
+                "Maximálna BUY objednávka musí byť 500, 1 000, 2 000, 3 000 alebo 5 000 USDC."
+            )
         candidate = RiskLimits(**payload.model_dump())
         with _strategy_lock:
             _store.save_strategy_config(
