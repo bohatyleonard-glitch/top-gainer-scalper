@@ -143,11 +143,18 @@ class AccountingService:
         }
         from dataclasses import replace
         normalized = [replace(fill, client_order_id=fill.client_order_id or client_id) for fill in normalized]
-        complete = (fill_total == order_fill_total)
+        # A matching fill aggregate is not enough while OKX still reports the
+        # order as live/partially_filled. A zero-fill live order must remain
+        # unresolved so another order cannot race the still-open order.
+        terminal_states = {"filled", "canceled", "mmp_canceled"}
+        order_state = order_record["status"].lower()
+        fills_match = (fill_total == order_fill_total)
+        complete = fills_match and order_state in terminal_states
         event_payload = {"instrument": instrument, "fills_seen": len(normalized),
                          "acc_fill_sz": str(order_fill_total),
                          "weighted_avg_px": str((sum((x.quantity * x.price for x in normalized), Decimal("0")) / fill_total) if fill_total else Decimal("0")),
-                         "status": order_record["status"]}
+                         "status": order_record["status"], "fills_match": fills_match,
+                         "terminal_state": order_state in terminal_states}
         inserted = self.store.persist_reconciled_order(
             order_record, normalized,
             {"event_type": "ORDER_RECONCILED" if complete else "ORDER_ACCOUNTING_PENDING",
