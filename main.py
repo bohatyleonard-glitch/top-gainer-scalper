@@ -593,10 +593,14 @@ async def strategy_execution_loop() -> None:
                     )
                 )
                 accounting_ready = _accounting_ready()
-                enabled = gates_requested and accounting_ready
+                protection_ready = (
+                    _position_protection is not None and _exit_order_coordinator is not None
+                )
+                enabled = gates_requested and accounting_ready and protection_ready
                 _runtime_status["strategy_execution_mode"] = (
                     "AUTO_DEMO" if enabled else
                     "BLOCKED_ACCOUNTING_NOT_READY" if gates_requested and not accounting_ready else
+                    "BLOCKED_PROTECTION_NOT_READY" if gates_requested and not protection_ready else
                     "MONITOR_ONLY"
                 )
                 if instruments:
@@ -652,7 +656,10 @@ def snapshot() -> dict[str, Any]:
         "BOTKO_AUTO_TRADING_ENABLED", "BOTKO_ORDER_EXECUTION_ENABLED",
         "BOTKO_PROTECTIVE_EXIT_ENABLED",
     ))
-    auto_enabled = auto_requested and _accounting_ready()
+    auto_enabled = (
+        auto_requested and _accounting_ready()
+        and _position_protection is not None and _exit_order_coordinator is not None
+    )
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
         "trading_enabled": auto_enabled, "strategy": "APEX 6.12 RSI 3 ZONES",
@@ -662,8 +669,8 @@ def snapshot() -> dict[str, Any]:
         "strategy_execution_last_update_ms": _runtime_status.get("strategy_execution_last_update_ms"),
         "strategy_execution_error": _runtime_status.get("strategy_execution_error"),
         "strategy_signals": list(_runtime_status.get("strategy_signals") or []),
-        "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled and _accounting_ready() else "MONITOR_ONLY",
-        "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled and _accounting_ready() else "DISABLED",
+        "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled and _accounting_ready() and _position_protection is not None and _exit_order_coordinator is not None else "MONITOR_ONLY",
+        "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled and _accounting_ready() and _position_protection is not None and _exit_order_coordinator is not None else "DISABLED",
         "pending_order_intents": _runtime_status.get("pending_order_intents", 0),
         "last_order_intent_reconcile_ms": _runtime_status.get("last_order_intent_reconcile_ms"),
         "order_intent_reconcile_error": _runtime_status.get("order_intent_reconcile_error"),
