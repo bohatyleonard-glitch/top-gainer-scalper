@@ -42,6 +42,9 @@ def main() -> int:
     saved_exits = store.get_strategy_config("botko_exit_settings")
     strategy_settings = Apex612Settings(**saved_strategy) if saved_strategy else Apex612Settings()
     strategy_settings.validate()
+    levels = (strategy_settings.rsi_buy1_level, strategy_settings.rsi_buy2_level, strategy_settings.rsi_buy3_level, strategy_settings.rsi_sell_level)
+    if not (levels[0] < levels[1] < levels[2] < levels[3]):
+        raise ValueError("RSI levels must be ordered BUY1 < BUY2 < BUY3 < SELL")
     exit_settings = ExitSettings(**saved_exits) if saved_exits else ExitSettings()
     client = OKXClient(settings)
     until_ms = args.until or int(datetime.now(timezone.utc).timestamp() * 1000)
