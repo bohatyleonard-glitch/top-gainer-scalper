@@ -39,6 +39,17 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["trading_enabled"])
 
+    def test_default_max_order_matches_one_thousand_usdc_baseline(self):
+        old_store = main._store
+        old_env = os.environ.pop("BOTKO_MAX_ORDER_USDC", None)
+        main._store = None
+        try:
+            self.assertEqual(main.current_risk_settings()["max_order_usdc"], "1000")
+        finally:
+            main._store = old_store
+            if old_env is not None:
+                os.environ["BOTKO_MAX_ORDER_USDC"] = old_env
+
     def test_risk_settings_requires_auth(self):
         response = self.client.get("/api/settings/risk")
         self.assertEqual(response.status_code, 401)
