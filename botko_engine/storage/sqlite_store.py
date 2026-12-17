@@ -127,6 +127,8 @@ CREATE TABLE IF NOT EXISTS exit_states (
     updated_at_ms INTEGER NOT NULL,
     exit_pending INTEGER NOT NULL DEFAULT 0,
     exit_reason TEXT NOT NULL DEFAULT '',
+    exit_attempts INTEGER NOT NULL DEFAULT 0,
+    last_exit_attempt_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(strategy_id, instrument)
 );
 
@@ -179,6 +181,7 @@ class SQLiteStore:
                 trailing_activated INTEGER NOT NULL DEFAULT 0,
                 last_candle_ts INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
                 exit_pending INTEGER NOT NULL DEFAULT 0, exit_reason TEXT NOT NULL DEFAULT '',
+                exit_attempts INTEGER NOT NULL DEFAULT 0, last_exit_attempt_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(strategy_id, instrument)
             )""")
         additions = {
@@ -205,6 +208,8 @@ class SQLiteStore:
             "exit_states": {
                 "exit_pending": "INTEGER NOT NULL DEFAULT 0",
                 "exit_reason": "TEXT NOT NULL DEFAULT ''",
+                "exit_attempts": "INTEGER NOT NULL DEFAULT 0",
+                "last_exit_attempt_ms": "INTEGER NOT NULL DEFAULT 0",
             },
         }
         for table, columns in additions.items():
@@ -649,8 +654,9 @@ class SQLiteStore:
                 cursor = conn.execute(
                     """INSERT INTO exit_states
                     (strategy_id,instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
-                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason,
+                     exit_attempts,last_exit_attempt_ms)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(strategy_id,instrument) DO UPDATE SET
                       account_mode=excluded.account_mode, exchange=excluded.exchange,
                       entry_price=excluded.entry_price, peak_price=excluded.peak_price,
@@ -658,14 +664,20 @@ class SQLiteStore:
                       break_even_activated=excluded.break_even_activated,
                       trailing_activated=excluded.trailing_activated,
                       last_candle_ts=excluded.last_candle_ts, updated_at_ms=excluded.updated_at_ms,
-                      exit_pending=excluded.exit_pending, exit_reason=excluded.exit_reason
+                      exit_pending=excluded.exit_pending, exit_reason=excluded.exit_reason,
+                      exit_attempts=excluded.exit_attempts,
+                      last_exit_attempt_ms=excluded.last_exit_attempt_ms
                     WHERE excluded.last_candle_ts > exit_states.last_candle_ts
                        OR (excluded.last_candle_ts = exit_states.last_candle_ts
-                           AND excluded.exit_pending = 1 AND exit_states.exit_pending = 0)""",
+                           AND excluded.exit_pending = 1 AND exit_states.exit_pending = 0)
+                       OR (excluded.last_candle_ts = exit_states.last_candle_ts
+                           AND excluded.exit_pending = 1 AND exit_states.exit_pending = 1
+                           AND excluded.exit_attempts > exit_states.exit_attempts)""",
                     (strategy_id,instrument,"DEMO","OKX",str(state.entry_price),str(state.peak_price),
                      str(state.active_stop_price),int(bool(state.break_even_activated)),
                      int(bool(state.trailing_activated)),int(state.last_candle_ts),int(updated_at_ms),
-                     int(bool(state.exit_pending)),str(state.exit_reason)),
+                     int(bool(state.exit_pending)),str(state.exit_reason),
+                     int(getattr(state, "exit_attempts", 0)),int(getattr(state, "last_exit_attempt_ms", 0))),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Exit state candle timestamp must advance monotonically")
@@ -683,7 +695,8 @@ class SQLiteStore:
         with closing(self.connect()) as conn:
             row=conn.execute(
                 """SELECT strategy_id,instrument,entry_price,peak_price,active_stop_price,
-                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason
+                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason,
+                          exit_attempts,last_exit_attempt_ms
                    FROM exit_states WHERE strategy_id=? AND instrument=?
                      AND account_mode='DEMO' AND exchange='OKX'""",(key,pair)
             ).fetchone()
