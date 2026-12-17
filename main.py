@@ -51,6 +51,8 @@ from botko_engine.position_protection import PositionProtectionService
 from botko_engine.candle_replay import confirmed_candles_after_entry
 from botko_engine.exit_order_coordinator import ExitOrderCoordinator
 from botko_engine.scanner import TopLiquidityScanner
+from botko_engine.risk import RiskLimits, RiskManager
+from botko_engine.strategy_execution import StrategyExecutionCoordinator
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -64,26 +66,42 @@ _runtime_status: dict[str, Any] = {
     "pending_order_intents": 0, "last_order_intent_reconcile_ms": None,
     "order_intent_reconcile_error": None,
     "scanner_pairs": [], "scanner_last_update_ms": None, "scanner_error": None,
+    "strategy_signals": [], "strategy_execution_last_update_ms": None,
+    "strategy_execution_error": None, "strategy_execution_mode": "MONITOR_ONLY",
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
 _position_protection: PositionProtectionService | None = None
 _exit_order_coordinator: ExitOrderCoordinator | None = None
 _scanner: TopLiquidityScanner | None = None
+_position_manager: PositionManager | None = None
+_risk_manager: RiskManager | None = None
+_strategy_executor: StrategyExecutionCoordinator | None = None
 _strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _order_service, _strategy, _position_protection, _exit_order_coordinator, _scanner
+    global _position_manager, _risk_manager, _strategy_executor
+    if _store is not None:
+        _position_manager = PositionManager(_store)
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
+        _risk_manager = RiskManager(RiskLimits(
+            max_order_usdc=max_order,
+            max_position_usdc=Decimal(os.getenv("BOTKO_MAX_POSITION_USDC", "250")),
+            max_total_exposure_usdc=Decimal(os.getenv("BOTKO_MAX_TOTAL_EXPOSURE_USDC", "1000")),
+            max_open_positions=int(os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4")),
+            risk_per_trade_pct=Decimal(os.getenv("BOTKO_RISK_PER_TRADE_PCT", "1")),
+            usdc_reserve_pct=Decimal(os.getenv("BOTKO_USDC_RESERVE_PCT", "1")),
+        ))
         _order_service = OrderService(
-            _client, _accounting_service, position_manager=PositionManager(_store),
+            _client, _accounting_service, position_manager=_position_manager,
             max_quote_per_order=max_order,
         )
-    if _store is not None:
-        _position_protection = PositionProtectionService(PositionManager(_store), ExitManager(), _store)
+    if _store is not None and _position_manager is not None:
+        _position_protection = PositionProtectionService(_position_manager, ExitManager(), _store)
     if _order_service is not None and _position_protection is not None:
         _exit_order_coordinator = ExitOrderCoordinator(
             protection_service=_position_protection, order_service=_order_service,
@@ -111,7 +129,7 @@ async def lifespan(app: FastAPI):
         # persisted strategy flags or a previous in-memory position set.
         if _store is not None:
             try:
-                restored_positions = PositionManager(_store).get_strategy_positions("apex_612_rsi")
+                restored_positions = _position_manager.get_strategy_positions("apex_612_rsi")
                 _strategy.active_positions = {
                     position.base_currency for position in restored_positions if position.is_open
                 }
@@ -119,10 +137,18 @@ async def lifespan(app: FastAPI):
                 _runtime_status["last_error"] = (
                     f"Obnova APEX pozícií z účtovnej knihy zlyhala ({type(position_exc).__name__})."
                 )
+        if (_strategy is not None and _order_service is not None and _position_manager is not None
+                and _risk_manager is not None and _client is not None):
+            _strategy_executor = StrategyExecutionCoordinator(
+                strategy=_strategy, order_service=_order_service, okx_client=_client,
+                position_manager=_position_manager, risk_manager=_risk_manager,
+                stop_loss_pct=Decimal(os.getenv("BOTKO_STOP_LOSS_PCT", "2.55")),
+            )
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     protection_task = asyncio.create_task(position_protection_loop())
     scanner_task = asyncio.create_task(scanner_loop())
+    strategy_task = asyncio.create_task(strategy_execution_loop())
     try:
         yield
     finally:
@@ -130,7 +156,8 @@ async def lifespan(app: FastAPI):
         accounting_task.cancel()
         protection_task.cancel()
         scanner_task.cancel()
-        await asyncio.gather(task, accounting_task, protection_task, scanner_task, return_exceptions=True)
+        strategy_task.cancel()
+        await asyncio.gather(task, accounting_task, protection_task, scanner_task, strategy_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
 
@@ -337,9 +364,9 @@ async def scanner_loop() -> None:
 async def position_protection_loop() -> None:
     """Replay confirmed 15m candles for APEX-owned DEMO inventory only.
 
-    The candle containing the opening fill is skipped, and missing candle
-    history blocks protection rather than silently skipping a possible stop.
-    This loop remains monitoring-only; it does not submit SELL orders.
+    Initial stop state is persisted immediately from the confirmed opening fill.
+    Missing candle history blocks protection rather than silently skipping a stop.
+    Protective SELL remains separately gated and disabled by default.
     """
     strategy_id = "apex_612_rsi"
     interval_ms = 15 * 60 * 1000
@@ -370,6 +397,19 @@ async def position_protection_loop() -> None:
                 reconciliation = await asyncio.to_thread(
                     _position_protection.reconcile, pair, strategy_id=strategy_id
                 )
+                if reconciliation.status == "INITIALIZATION_REQUIRED":
+                    entry_ts = await asyncio.to_thread(
+                        _position_protection.positions.get_strategy_position_entry_timestamp_ms,
+                        strategy_id, pair,
+                    )
+                    if entry_ts is None:
+                        blocked_count += 1
+                        continue
+                    reconciliation = await asyncio.to_thread(
+                        _position_protection.initialize_for_position,
+                        pair, strategy_id=strategy_id, entry_timestamp_ms=entry_ts,
+                        interval_ms=interval_ms, updated_at_ms=int(time.time() * 1000),
+                    )
                 if reconciliation.status == "BLOCKED":
                     blocked_count += 1
                     continue
@@ -448,6 +488,78 @@ async def position_protection_loop() -> None:
         await asyncio.sleep(30)
 
 
+def _run_strategy_execution_locked(instruments: list[str], execution_enabled: bool) -> list[dict]:
+    """Serialize strategy state changes, settings updates and DEMO order decisions."""
+    with _strategy_lock:
+        if _strategy_executor is None:
+            return []
+        return _strategy_executor.run_once(
+            instruments, timeframe="15m", execution_enabled=execution_enabled,
+        )
+
+
+async def strategy_execution_loop() -> None:
+    """Evaluate TOP 20 and open positions; order submission requires three explicit DEMO gates."""
+    while True:
+        try:
+            if (_strategy_executor is not None and _position_manager is not None
+                    and _runtime_status.get("account_connected")):
+                now_ms = int(time.time() * 1000)
+                scanner_ts = _runtime_status.get("scanner_last_update_ms")
+                scanner_fresh = (
+                    isinstance(scanner_ts, int) and 0 <= now_ms - scanner_ts <= 120_000
+                )
+                instruments = set()
+                if scanner_fresh:
+                    instruments.update(
+                        str(row.get("instrument") or "")
+                        for row in (_runtime_status.get("scanner_pairs") or [])
+                        if isinstance(row, dict)
+                    )
+                open_positions = await asyncio.to_thread(
+                    _position_manager.get_strategy_positions, "apex_612_rsi"
+                )
+                instruments.update(p.instrument for p in open_positions if p.is_open)
+                enabled = all(
+                    os.getenv(name, "0").strip() == "1"
+                    for name in (
+                        "BOTKO_AUTO_TRADING_ENABLED",
+                        "BOTKO_ORDER_EXECUTION_ENABLED",
+                        "BOTKO_PROTECTIVE_EXIT_ENABLED",
+                    )
+                )
+                _runtime_status["strategy_execution_mode"] = "AUTO_DEMO" if enabled else "MONITOR_ONLY"
+                if instruments:
+                    results = await asyncio.to_thread(
+                        _run_strategy_execution_locked, sorted(instruments), enabled
+                    )
+                else:
+                    results = []
+                _runtime_status["strategy_signals"] = [
+                    {
+                        "instrument": row.get("instrument"),
+                        "signal": (row.get("signal") or {}).get("signal"),
+                        "buy_zone": (row.get("signal") or {}).get("buy_zone"),
+                        "sell_reason": (row.get("signal") or {}).get("sell_reason"),
+                        "price": (row.get("signal") or {}).get("price"),
+                        "rsi": (row.get("signal") or {}).get("rsi"),
+                        "action": row.get("action"),
+                        "error": row.get("error"),
+                    }
+                    for row in results
+                ]
+                _runtime_status["strategy_execution_last_update_ms"] = now_ms
+                _runtime_status["strategy_execution_error"] = None
+            else:
+                _runtime_status["strategy_execution_mode"] = "MONITOR_ONLY"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["strategy_execution_error"] = f"{type(exc).__name__}: {exc}"
+            _runtime_status["strategy_execution_last_update_ms"] = int(time.time() * 1000)
+        await asyncio.sleep(15)
+
+
 def snapshot() -> dict[str, Any]:
     """Return the latest background engine snapshot without triggering API calls."""
     has_credentials = bool(_client and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)))
@@ -462,10 +574,19 @@ def snapshot() -> dict[str, Any]:
     else:
         message = _runtime_status.get("last_error") or "Čakám na prvú kontrolu OKX."
     protective_exit_enabled = os.getenv("BOTKO_PROTECTIVE_EXIT_ENABLED", "0").strip() == "1"
+    auto_enabled = all(os.getenv(name, "0").strip() == "1" for name in (
+        "BOTKO_AUTO_TRADING_ENABLED", "BOTKO_ORDER_EXECUTION_ENABLED",
+        "BOTKO_PROTECTIVE_EXIT_ENABLED",
+    ))
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
-        "trading_enabled": False, "strategy": "APEX 6.12 RSI 3 ZONES – SIGNÁLY ONLY",
-        "strategy_connected": _strategy is not None, "strategy_execution": "DISABLED",
+        "trading_enabled": auto_enabled, "strategy": "APEX 6.12 RSI 3 ZONES",
+        "strategy_connected": _strategy is not None,
+        "strategy_execution": "AUTO_DEMO" if auto_enabled else "MONITOR_ONLY",
+        "strategy_execution_mode": _runtime_status.get("strategy_execution_mode", "MONITOR_ONLY"),
+        "strategy_execution_last_update_ms": _runtime_status.get("strategy_execution_last_update_ms"),
+        "strategy_execution_error": _runtime_status.get("strategy_execution_error"),
+        "strategy_signals": list(_runtime_status.get("strategy_signals") or []),
         "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled else "MONITOR_ONLY",
         "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled else "DISABLED",
         "pending_order_intents": _runtime_status.get("pending_order_intents", 0),
