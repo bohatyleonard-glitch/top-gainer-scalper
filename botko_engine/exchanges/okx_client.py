@@ -310,6 +310,22 @@ class OKXClient:
             "GET", "/api/v5/account/bills-archive", params=params, private=True,
         )
 
+    def get_account_bills_recent_page(
+        self, *, after: str | None = None, limit: int = 100,
+        ccy: str | None = None,
+    ) -> dict:
+        """Fetch one page of account bills from OKX's last-7-days endpoint."""
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("recent account bills limit must be between 1 and 100")
+        params = {"limit": str(int(limit))}
+        if after:
+            params["after"] = after
+        if ccy:
+            params["ccy"] = str(ccy).strip().upper()
+        return self._request(
+            "GET", "/api/v5/account/bills", params=params, private=True,
+        )
+
     def get_asset_history_page(self, kind: str, *, after: str | None = None, limit: int = 100) -> dict:
         if kind not in {"deposit", "withdrawal"}:
             raise ValueError("kind must be deposit or withdrawal")
