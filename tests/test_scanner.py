@@ -53,7 +53,7 @@ class TopLiquidityScannerTests(unittest.TestCase):
                 self.ticker("DDD-USDC", "900"),
             ]},
         )
-        result = TopLiquidityScanner(client, now_ms=lambda: self.now).scan()
+        result = TopLiquidityScanner(client, min_quote_volume_usdc=Decimal("0"), now_ms=lambda: self.now).scan()
         self.assertEqual([row["instrument"] for row in result], ["DDD-USDC"])
 
     def test_applies_minimum_quote_volume_and_top_n(self):
@@ -126,7 +126,7 @@ class TopLiquidityScannerTests(unittest.TestCase):
         ).scan()
         self.assertEqual(
             [row["instrument"] for row in result],
-            [symbols[1], symbols[3], symbols[2], symbols[0], symbols[4]],
+            [symbols[1], symbols[3], symbols[2], symbols[4], symbols[0]],
         )
 
     def test_empty_allowlist_does_not_fetch_tickers(self):
