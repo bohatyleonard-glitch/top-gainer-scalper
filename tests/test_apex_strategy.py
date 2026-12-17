@@ -27,6 +27,26 @@ class Apex612MathTests(unittest.TestCase):
         self.assertEqual(values[14], 0.0)
         self.assertEqual(values[-1], 0.0)
 
+    def test_mixed_price_rsi_and_default_sma_match_reference_vector(self):
+        # Independent golden vector using Wilder RMA RSI and SMA(3), matching
+        # the supplied APEX Python implementation and the Pine default mode.
+        closes = [
+            100, 102, 101, 103, 102, 104, 101, 105, 104, 106, 103,
+            107, 105, 108, 104, 109, 106, 110, 105, 111, 107, 112,
+        ]
+        raw = compute_tradingview_rsi_series(closes, 5)
+        self.assertIsNone(raw[4])
+        self.assertAlmostEqual(raw[5], 75.0, places=10)
+        self.assertAlmostEqual(raw[8], 61.3938919342, places=9)
+        self.assertAlmostEqual(raw[15], 63.2784128108, places=9)
+        self.assertAlmostEqual(raw[21], 61.3319537321, places=9)
+
+        smoothed = smooth_rsi_series(raw, "SMA", 3)
+        self.assertIsNone(smoothed[6])
+        self.assertAlmostEqual(smoothed[7], 64.7064617809, places=9)
+        self.assertAlmostEqual(smoothed[14], 55.9633941301, places=9)
+        self.assertAlmostEqual(smoothed[21], 57.5060260674, places=9)
+
     def test_sma_smoothing_preserves_none_prefix(self):
         values = [None, None, 10.0, 20.0, 30.0, 40.0]
         smoothed = smooth_rsi_series(values, "SMA", 3)
