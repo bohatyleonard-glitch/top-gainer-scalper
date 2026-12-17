@@ -275,6 +275,13 @@ async def order_recovery_loop() -> None:
         await asyncio.sleep(30)
 
 
+def accounting_sync_delay_seconds(*, sync_state: str, pending: int, failed: int) -> int:
+    """Retry unfinished or failed reconciliation quickly; keep idle polling conservative."""
+    if sync_state in {"pending", "error"} or pending > 0 or failed > 0:
+        return 60
+    return 900
+
+
 async def accounting_reconciliation_loop() -> None:
     """Initial 90-day discovery, resumable order batches, then rolling 7-day sync."""
     first_run = True
@@ -360,7 +367,12 @@ async def accounting_reconciliation_loop() -> None:
             _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
         finally:
             _runtime_status["accounting_last_duration_ms"] = max(0, int(time.time() * 1000) - started_ms)
-        await asyncio.sleep(900)
+        delay_seconds = accounting_sync_delay_seconds(
+            sync_state=str(_runtime_status.get("accounting_sync_state") or "error"),
+            pending=int(_runtime_status.get("accounting_orders_pending") or 0),
+            failed=int(_runtime_status.get("accounting_orders_failed") or 0),
+        )
+        await asyncio.sleep(delay_seconds)
 
 
 def current_risk_settings() -> dict[str, str]:
