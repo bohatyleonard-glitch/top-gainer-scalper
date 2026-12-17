@@ -284,6 +284,26 @@ class ExitSettingsRequest(BaseModel):
     trailing_gap_pct: Decimal = Field(default=Decimal("0.35"), gt=0, le=50)
 
 
+class RiskSettingsRequest(BaseModel):
+    max_order_usdc: Decimal = Field(default=Decimal("100"), gt=0, le=10000)
+    max_position_usdc: Decimal = Field(default=Decimal("250"), gt=0, le=50000)
+    max_total_exposure_usdc: Decimal = Field(default=Decimal("1000"), gt=0, le=100000)
+    max_open_positions: int = Field(default=4, ge=1, le=20)
+    risk_per_trade_pct: Decimal = Field(default=Decimal("1"), ge=0, le=10)
+    usdc_reserve_pct: Decimal = Field(default=Decimal("1"), ge=0, lt=50)
+
+
+def _risk_settings_payload(limits: RiskLimits) -> dict[str, Any]:
+    return {
+        "max_order_usdc": str(limits.max_order_usdc),
+        "max_position_usdc": str(limits.max_position_usdc),
+        "max_total_exposure_usdc": str(limits.max_total_exposure_usdc),
+        "max_open_positions": limits.max_open_positions,
+        "risk_per_trade_pct": str(limits.risk_per_trade_pct),
+        "usdc_reserve_pct": str(limits.usdc_reserve_pct),
+    }
+
+
 def _exit_settings_payload(settings: ExitSettings) -> dict[str, Any]:
     return {
         "stop_loss_enabled": settings.stop_loss_enabled,
@@ -837,6 +857,37 @@ def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str,
                 position.base_currency for position in positions if position.is_open
             }
         return _strategy.evaluate(instrument, timeframe)
+
+
+@app.get("/api/risk/settings")
+def get_risk_settings(_: str = Depends(require_dashboard_auth)):
+    if _risk_manager is None:
+        raise HTTPException(status_code=503, detail="RiskManager nie je inicializovaný.")
+    saved = _store.get_strategy_config("botko_risk_settings") if _store is not None else None
+    return {"saved": saved is not None, "settings": _risk_settings_payload(_risk_manager.limits)}
+
+
+@app.put("/api/risk/settings")
+def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_dashboard_auth)):
+    if _risk_manager is None or _store is None:
+        raise HTTPException(status_code=503, detail="Trvalé úložisko risk nastavení nie je dostupné.")
+    try:
+        candidate = RiskLimits(**payload.model_dump())
+        with _strategy_lock:
+            _store.save_strategy_config(
+                "botko_risk_settings", _risk_settings_payload(candidate),
+                int(time.time() * 1000),
+            )
+            _risk_manager.limits = candidate
+            if _order_service is not None:
+                _order_service.max_quote_per_order = candidate.max_order_usdc
+        return {
+            "status": "saved",
+            "settings": _risk_settings_payload(candidate),
+            "note": "Limity sa uplatnia na budúce objednávky; existujúce pozície sa automaticky nezatvárajú.",
+        }
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/exit/settings")
