@@ -641,6 +641,21 @@ def accounting_recent_bills_diagnostics(_: str = Depends(require_dashboard_auth)
     return JSONResponse(result, headers={"Cache-Control": "no-store, max-age=0"})
 
 
+@app.get("/api/accounting-historical-bills-reconciliation")
+def accounting_historical_bills_reconciliation(
+    days_back: int = 90, _: str = Depends(require_dashboard_auth),
+):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        result = _accounting_service.historical_account_bills_reconciliation(days_back=days_back)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX historical bills reconciliation failed: {exc}") from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store, max-age=0"})
+
+
 @app.get("/api/export-okx-account-bills-csv")
 def export_okx_account_bills_csv(_: str = Depends(require_dashboard_auth)):
     if _accounting_service is None:

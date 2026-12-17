@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from botko_engine.accounting import AccountingService, normalize_okx_fill
 from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
@@ -114,6 +114,42 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(checks["base_balance_change_mismatches"], 1)
         self.assertEqual(len(checks["examples"]), 5)
         store.list_accounting_discovery_fills.assert_called_once_with()
+
+    def test_historical_account_bills_reconciliation_classifies_local_fill_windows(self):
+        now_ms = int(__import__("time").time() * 1000)
+        in_window_fill = {
+            "instId": "BTC-USDC", "ordId": "order-in", "tradeId": "trade-in",
+            "fillTime": str(now_ms - 1000),
+        }
+        outside_fill = {
+            "instId": "ETH-USDC", "ordId": "order-old", "tradeId": "trade-old",
+            "fillTime": str(now_ms - 120 * 24 * 60 * 60 * 1000),
+        }
+        bill_rows = [
+            {"billId": "base-in", "ts": str(now_ms - 1000), "ccy": "BTC",
+             "type": "2", "instId": "BTC-USDC", "ordId": "order-in", "tradeId": "trade-in"},
+            {"billId": "quote-in", "ts": str(now_ms - 1000), "ccy": "USDC",
+             "type": "2", "instId": "BTC-USDC", "ordId": "order-in", "tradeId": "trade-in"},
+        ]
+        client = Mock()
+        client.get_account_bills_page.return_value = {"data": bill_rows}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = [in_window_fill, outside_fill]
+        with patch("botko_engine.accounting.service.time.sleep"):
+            result = AccountingService(client, store).historical_account_bills_reconciliation(days_back=90)
+        self.assertEqual(result["bill_rows"], 2)
+        self.assertEqual(result["bill_trade_groups"], 1)
+        self.assertEqual(result["local_trade_groups_total"], 2)
+        self.assertEqual(result["local_trade_groups_in_archive_window"], 1)
+        self.assertEqual(result["local_trade_groups_outside_archive_window"], 1)
+        self.assertEqual(result["matched_trade_groups"], 1)
+        self.assertEqual(result["local_groups_in_window_without_okx_bill"], 0)
+        self.assertEqual(result["local_groups_outside_window_without_okx_bill"], 1)
+        call = client.get_account_bills_page.call_args.kwargs
+        self.assertEqual(call["inst_type"], "SPOT")
+        self.assertEqual(call["bill_type"], "2")
+        self.assertIsNotNone(call["begin"])
+        self.assertIsNotNone(call["end"])
 
     def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()

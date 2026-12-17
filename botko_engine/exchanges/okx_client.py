@@ -293,19 +293,41 @@ class OKXClient:
 
     def get_account_bills_page(
         self, *, after: str | None = None, limit: int = 100,
-        ccy: str | None = None,
+        ccy: str | None = None, begin: str | None = None,
+        end: str | None = None, inst_type: str | None = None,
+        bill_type: str | None = None,
     ) -> dict:
-        """Fetch one page of account balance-change bills from the last 3 months."""
+        """Fetch one page of account bills from the last 3 months."""
         if not 1 <= int(limit) <= 100:
             raise ValueError("account bills limit must be between 1 and 100")
         params = {"limit": str(int(limit))}
         if after:
-            params["after"] = after
+            params["after"] = str(after)
         if ccy:
             normalized_ccy = str(ccy).strip().upper()
-            if normalized_ccy not in {"BTC", "ETH"}:
-                raise ValueError("account bills currency filter must be BTC or ETH")
+            if not (2 <= len(normalized_ccy) <= 12 and normalized_ccy.isalnum()):
+                raise ValueError("account bills currency filter is invalid")
             params["ccy"] = normalized_ccy
+        if begin is not None:
+            if not str(begin).isdigit():
+                raise ValueError("account bills begin must be a millisecond timestamp")
+            params["begin"] = str(begin)
+        if end is not None:
+            if not str(end).isdigit():
+                raise ValueError("account bills end must be a millisecond timestamp")
+            params["end"] = str(end)
+        if begin is not None and end is not None and int(begin) > int(end):
+            raise ValueError("account bills begin must not exceed end")
+        if inst_type:
+            normalized_type = str(inst_type).strip().upper()
+            if normalized_type not in {"SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION", "EVENTS"}:
+                raise ValueError("account bills instrument type is invalid")
+            params["instType"] = normalized_type
+        if bill_type:
+            normalized_bill_type = str(bill_type).strip()
+            if not normalized_bill_type.isdigit():
+                raise ValueError("account bills type must be numeric")
+            params["type"] = normalized_bill_type
         return self._request(
             "GET", "/api/v5/account/bills-archive", params=params, private=True,
         )
