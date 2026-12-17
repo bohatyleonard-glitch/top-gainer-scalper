@@ -730,7 +730,9 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <label><input type="checkbox" id="rsi_buy2_enabled"> BUY2 aktívny</label>
 <label><input type="checkbox" id="rsi_buy3_enabled"> BUY3 aktívny</label>
 <label><input type="checkbox" id="fib_filter_enabled"> Fibonacci filter BUY aktívny</label>
+<label><input type="checkbox" id="hma_enabled"> HMA trend filter BUY aktívny</label>
 </div>
+<p class="notice">HMA je voliteľný trendový filter BUY: povolí nákup iba vtedy, keď HMA rastie oproti predchádzajúcej hodnote. Predvolená perióda je 65 a filter je vypnutý. Ak je zapnutý a nie je dosť dát, BUY sa zablokuje.</p>
 <p class="notice">Fibonacci je iba dodatočná podmienka k novému RSI BUY signálu. Nákup povolí iba potvrdená sviečka, ktorej close je NAD zvolenou Fib úrovňou. Ak filter BUY zablokuje, Botko čaká na nový RSI BUY signál. Fib 1.272 sa používa iba ako filter BUY, nikdy nie ako automatický Take Profit.</p>
 <div class="settings-grid">
 <label class="field">RSI dĺžka<input id="rsi_len" type="number" min="2" max="100" step="1"></label>
@@ -743,6 +745,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <label class="field">Smoothing dĺžka<input id="rsi_smooth_len" type="number" min="1" max="30" step="1"></label>
 <label class="field">Pauza po obchode (sekundy)<input id="reentry_cooldown_sec" type="number" min="0" max="86400" step="1"></label>
 <label class="field">Fibonacci pivot length<input id="fib_pivot_len" type="number" min="1" max="10" step="1"></label>
+<label class="field">HMA dĺžka<input id="hma_period" type="number" min="2" max="200" step="1"></label>
 <label class="field">Fib úroveň na potvrdenie BUY<select id="fib_selected_level"><option value="0.50">Fib 0.50</option><option value="0.618">Fib 0.618</option><option value="0.786">Fib 0.786</option><option value="1.272">Fib 1.272 (iba filter BUY, nie TP)</option></select></label>
 </div>
 <div class="actions"><button id="saveApexSettings" onclick="saveApexSettings()">ULOŽIŤ NASTAVENIA</button><span class="notice" id="settingsMessage" role="status">Zmeny sa použijú až po úspešnom uložení.</span></div>
@@ -780,7 +783,7 @@ async function loadApexSettings(){
  }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('settingsMessage').textContent='Nastavenia sa nepodarilo načítať.';}
 }
 async function saveApexSettings(){
- const ids=['rsi_enabled','rsi_len','rsi_buy1_enabled','rsi_buy1_level','rsi_buy2_enabled','rsi_buy2_level','rsi_buy3_enabled','rsi_buy3_level','rsi_sell_level','rsi_only_confirmed','rsi_sell_exit_enabled','candle_type','rsi_smooth_enabled','rsi_smooth_type','rsi_smooth_len','require_fresh_buy_after_exit','reentry_cooldown_sec','rsi_15m_filter_enabled','fib_filter_enabled','fib_pivot_len','fib_selected_level'];
+ const ids=['rsi_enabled','rsi_len','rsi_buy1_enabled','rsi_buy1_level','rsi_buy2_enabled','rsi_buy2_level','rsi_buy3_enabled','rsi_buy3_level','rsi_sell_level','rsi_only_confirmed','rsi_sell_exit_enabled','candle_type','rsi_smooth_enabled','rsi_smooth_type','rsi_smooth_len','require_fresh_buy_after_exit','reentry_cooldown_sec','rsi_15m_filter_enabled','fib_filter_enabled','fib_pivot_len','fib_selected_level','hma_enabled','hma_period'];
  const payload={};
  ids.forEach(k=>{const el=document.getElementById(k);payload[k]=el.type==='checkbox'?el.checked:(el.type==='number'?Number(el.value):el.value);});
  const msg=document.getElementById('settingsMessage'); const btn=document.getElementById('saveApexSettings');
