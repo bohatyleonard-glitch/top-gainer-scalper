@@ -64,6 +64,57 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(matches["local_rows_with_duplicate_compound_key"], 1)
         self.assertEqual(matches["matched_compound_trade_keys"], 1)
 
+
+    def test_recent_account_bills_compares_fill_quantity_price_quote_and_base_fee(self):
+        client = Mock()
+        client.get_account_bills_recent_page.return_value = {"data": [
+            {"billId": "base", "ccy": "BTC", "type": "2", "instId": "BTC-USDC",
+             "ordId": "o-1", "tradeId": "t-1", "sz": "1", "px": "100",
+             "fee": "-0.01", "balChg": "0.99"},
+            {"billId": "quote", "ccy": "USDC", "type": "2", "instId": "BTC-USDC",
+             "ordId": "o-1", "tradeId": "t-1", "sz": "100", "px": "100",
+             "fee": "0", "balChg": "-100"},
+        ]}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = [{
+            "instId": "BTC-USDC", "ordId": "o-1", "tradeId": "t-1",
+            "fillSz": "1", "fillPx": "100", "fee": "-0.01",
+            "feeCcy": "BTC", "side": "buy",
+        }]
+        result = AccountingService(client, store).recent_account_bills_diagnostics()
+        checks = result["fill_value_reconciliation"]
+        self.assertEqual(checks["matched_groups_compared"], 1)
+        self.assertEqual(checks["quantity_mismatches"], 0)
+        self.assertEqual(checks["price_mismatches"], 0)
+        self.assertEqual(checks["quote_value_mismatches"], 0)
+        self.assertEqual(checks["fee_mismatches"], 0)
+        self.assertEqual(checks["base_balance_change_mismatches"], 0)
+
+    def test_recent_account_bills_reports_fill_value_mismatches_without_mutation(self):
+        client = Mock()
+        client.get_account_bills_recent_page.return_value = {"data": [
+            {"billId": "base", "ccy": "BTC", "type": "2", "instId": "BTC-USDC",
+             "ordId": "o-1", "tradeId": "t-1", "sz": "1", "px": "100",
+             "fee": "-0.01", "balChg": "0.99"},
+            {"billId": "quote", "ccy": "USDC", "type": "2", "instId": "BTC-USDC",
+             "ordId": "o-1", "tradeId": "t-1", "sz": "100", "px": "100",
+             "fee": "0", "balChg": "-100"},
+        ]}
+        local = {"instId": "BTC-USDC", "ordId": "o-1", "tradeId": "t-1",
+                 "fillSz": "1.1", "fillPx": "101", "fee": "-0.02",
+                 "feeCcy": "BTC", "side": "buy"}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = [local]
+        result = AccountingService(client, store).recent_account_bills_diagnostics()
+        checks = result["fill_value_reconciliation"]
+        self.assertEqual(checks["quantity_mismatches"], 1)
+        self.assertEqual(checks["price_mismatches"], 1)
+        self.assertEqual(checks["quote_value_mismatches"], 1)
+        self.assertEqual(checks["fee_mismatches"], 1)
+        self.assertEqual(checks["base_balance_change_mismatches"], 1)
+        self.assertEqual(len(checks["examples"]), 5)
+        store.list_accounting_discovery_fills.assert_called_once_with()
+
     def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()
         btc_rows = [{"billId": f"btc-{i}", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"} for i in range(100)]
