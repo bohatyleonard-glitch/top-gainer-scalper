@@ -317,14 +317,15 @@ class SQLiteStore:
         return inserted
 
     def list_accounting_orders(self, limit: int = 100) -> list[dict]:
-        """Return the next bounded batch, prioritizing never-attempted work."""
+        """Return the next bounded batch, retrying failed rows before untouched work."""
         if not 1 <= int(limit) <= 1000:
             raise ValueError("accounting order batch limit must be between 1 and 1000")
         with closing(self.connect()) as conn:
             rows = conn.execute(
                 """SELECT instrument, order_id, fills_json, status, attempts, last_error
                 FROM accounting_sync_queue WHERE status IN ('PENDING','ERROR')
-                ORDER BY attempts ASC, updated_at_ms ASC, instrument ASC, order_id ASC LIMIT ?""",
+                ORDER BY CASE status WHEN 'ERROR' THEN 0 ELSE 1 END ASC,
+                         attempts ASC, updated_at_ms ASC, instrument ASC, order_id ASC LIMIT ?""",
                 (int(limit),),
             ).fetchall()
         result = []
