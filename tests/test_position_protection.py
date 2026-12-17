@@ -47,6 +47,8 @@ class MemoryStore:
             "updated_at_ms": updated_at_ms,
             "exit_pending": int(state.exit_pending),
             "exit_reason": state.exit_reason,
+            "exit_attempts": getattr(state, "exit_attempts", 0),
+            "last_exit_attempt_ms": getattr(state, "last_exit_attempt_ms", 0),
         }
         if state.strategy_id == "__legacy__":
             self.exit_state = record
@@ -137,6 +139,33 @@ class PositionProtectionServiceTests(unittest.TestCase):
             state["last_candle_ts"],
             ((1_700_000_000_123 - 1) // 900_000) * 900_000,
         )
+
+    def test_strategy_rsi_sell_becomes_persisted_pending_exit(self):
+        store = MemoryStore()
+        store.strategy_fills = {
+            "apex_612_rsi": [{
+                "instrument": "BTC-USDC", "side": "buy", "quantity": "1",
+                "price": "100", "fee": "0", "fee_currency": "USDC",
+                "net_base_qty": "1", "rebate": "0", "rebate_currency": "",
+                "timestamp_ms": 1_700_000_000_123,
+            }]
+        }
+        service = PositionProtectionService(PositionManager(store), ExitManager(), store)
+        service.initialize_for_position(
+            "BTC-USDC", strategy_id="apex_612_rsi",
+            entry_timestamp_ms=1_700_000_000_123,
+            interval_ms=900_000, updated_at_ms=1_700_000_000_200,
+        )
+        result = service.mark_exit_pending(
+            "BTC-USDC", strategy_id="apex_612_rsi",
+            signal_candle_ts=1_700_000_000_000,
+            reason="RSI SELL crossunder", updated_at_ms=1_700_000_000_300,
+        )
+        self.assertEqual(result.status, "EXIT_SIGNAL_PENDING")
+        record = store.strategy_exit_states[("apex_612_rsi", "BTC-USDC")]
+        self.assertEqual(record["exit_pending"], 1)
+        self.assertEqual(record["exit_reason"], "RSI SELL crossunder")
+        self.assertEqual(record["exit_attempts"], 0)
 
     def test_initializes_protection_from_reconciled_open_position(self):
         service, store = self.service([buy_fill()])
