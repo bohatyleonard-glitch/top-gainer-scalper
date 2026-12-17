@@ -4,7 +4,7 @@ This module connects a signal evaluator to portfolio risk checks and the
 existing durable OrderService. It never marks positions from acknowledgements:
 the accounting fill ledger remains the source of truth.
 """
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import time
 
 from botko_engine.risk import RiskManager
