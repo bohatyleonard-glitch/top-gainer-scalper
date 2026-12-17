@@ -63,13 +63,16 @@ class OrderService:
         order_id = str(row.get("ordId") or "")
         if not order_id:
             raise OKXError("OKX order detail nemá ordId; účtovníctvo ostáva neuzavreté.")
-        if self.state_store is not None and self.state_store.get_order_intent(client_order_id):
-            self.state_store.update_order_intent(client_order_id, status="RESOLVED", order_id=order_id, updated_at_ms=int(time.time() * 1000))
-        if self._pending_client_order_id == client_order_id:
-            self._pending_client_order_id = None
         accounting = self.accounting.sync_order(instrument, order_id)
-        return {"resolved": True, "mode": "DEMO", "instrument": instrument,
-                "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting}
+        complete = bool(accounting.get("complete"))
+        if self.state_store is not None and self.state_store.get_order_intent(client_order_id):
+            self.state_store.update_order_intent(client_order_id, status="RESOLVED" if complete else "UNKNOWN",
+                                                 order_id=order_id, updated_at_ms=int(time.time() * 1000))
+        if complete and self._pending_client_order_id == client_order_id:
+            self._pending_client_order_id = None
+        return {"resolved": complete, "mode": "DEMO", "instrument": instrument,
+                "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting,
+                "message": "Objednávka a účtovníctvo zosúladené." if complete else "Účtovníctvo ešte nie je úplné; ďalšie objednávky ostávajú zablokované."}
 
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
@@ -159,13 +162,15 @@ class OrderService:
         if not order_id:
             self._mark_order_intent(client_id, "UNKNOWN")
             raise OrderOutcomeUnknown(client_id)
-        self._mark_order_intent(client_id, "RESOLVED", order_id=order_id)
+        self._mark_order_intent(client_id, "UNKNOWN", order_id=order_id)
 
         sync = None
         try:
             sync = self.accounting.sync_order(instrument, order_id)
         except Exception as exc:
             sync = {"complete": False, "error": type(exc).__name__}
+        if sync.get("complete"):
+            self._mark_order_intent(client_id, "RESOLVED", order_id=order_id)
         return {
             "mode": "DEMO", "instrument": instrument, "side": side.upper(),
             "size": _fmt(normalized_size), "limit_price": _fmt(normalized_price),
