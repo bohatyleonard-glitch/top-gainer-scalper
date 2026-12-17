@@ -57,6 +57,19 @@ CREATE TABLE IF NOT EXISTS accounting_events (
 );
 CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(exchange, account_mode, instrument, order_id);
 CREATE INDEX IF NOT EXISTS idx_fills_timestamp ON fills(timestamp_ms);
+CREATE TABLE IF NOT EXISTS accounting_sync_queue (
+    instrument TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    fills_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','ERROR','COMPLETE')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(instrument, order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_accounting_sync_queue_status
+    ON accounting_sync_queue(status, attempts, updated_at_ms);
+
 CREATE TABLE IF NOT EXISTS movements (
     id INTEGER PRIMARY KEY,
     account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
@@ -234,6 +247,85 @@ class SQLiteStore:
                 )
         return inserted
 
+
+    def enqueue_accounting_orders(self, grouped_fills: dict, updated_at_ms: int) -> int:
+        """Persist discovered order/fill groups so reconciliation can resume after restarts."""
+        inserted = 0
+        with closing(self.connect()) as conn:
+            with conn:
+                for (instrument, order_id), fills in grouped_fills.items():
+                    cursor = conn.execute(
+                        """INSERT INTO accounting_sync_queue
+                        (instrument, order_id, fills_json, status, attempts, last_error, updated_at_ms)
+                        VALUES (?, ?, ?, 'PENDING', 0, '', ?)
+                        ON CONFLICT(instrument, order_id) DO UPDATE SET
+                          fills_json=excluded.fills_json, updated_at_ms=excluded.updated_at_ms
+                        WHERE accounting_sync_queue.status != 'COMPLETE'""",
+                        (str(instrument), str(order_id), json.dumps(fills, separators=(",", ":"), default=str),
+                         int(updated_at_ms)),
+                    )
+                    inserted += int(cursor.rowcount == 1)
+        return inserted
+
+    def list_accounting_orders(self, limit: int = 100) -> list[dict]:
+        """Return the next bounded batch, prioritizing never-attempted work."""
+        if not 1 <= int(limit) <= 1000:
+            raise ValueError("accounting order batch limit must be between 1 and 1000")
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument, order_id, fills_json, status, attempts, last_error
+                FROM accounting_sync_queue WHERE status IN ('PENDING','ERROR')
+                ORDER BY attempts ASC, updated_at_ms ASC, instrument ASC, order_id ASC LIMIT ?""",
+                (int(limit),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                fills = json.loads(row["fills_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                fills = []
+            result.append({"instrument": row["instrument"], "order_id": row["order_id"],
+                           "fills": fills if isinstance(fills, list) else [],
+                           "status": row["status"], "attempts": int(row["attempts"]),
+                           "last_error": row["last_error"]})
+        return result
+
+    def mark_accounting_order_complete(self, instrument: str, order_id: str, updated_at_ms: int) -> None:
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """UPDATE accounting_sync_queue SET status='COMPLETE', attempts=attempts+1,
+                    last_error='', updated_at_ms=? WHERE instrument=? AND order_id=?""",
+                    (int(updated_at_ms), str(instrument), str(order_id)),
+                )
+
+    def mark_accounting_order_failed(self, instrument: str, order_id: str, error: str, updated_at_ms: int) -> None:
+        safe_error = str(error or "Unknown reconciliation error")[:500]
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """UPDATE accounting_sync_queue SET status='ERROR', attempts=attempts+1,
+                    last_error=?, updated_at_ms=? WHERE instrument=? AND order_id=?""",
+                    (safe_error, int(updated_at_ms), str(instrument), str(order_id)),
+                )
+
+    def accounting_order_queue_summary(self) -> dict:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS n FROM accounting_sync_queue GROUP BY status"
+            ).fetchall()
+        counts = {str(row["status"]): int(row["n"]) for row in rows}
+        return {"total": sum(counts.values()), "completed": counts.get("COMPLETE", 0),
+                "pending": counts.get("PENDING", 0), "failed": counts.get("ERROR", 0)}
+
+    def accounting_order_queue_failures(self, limit: int = 10) -> list[dict]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument, order_id, attempts, last_error FROM accounting_sync_queue
+                WHERE status='ERROR' ORDER BY updated_at_ms DESC LIMIT ?""",
+                (max(1, min(int(limit), 50)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def save_strategy_state(self, strategy_name: str, asset: str, state: dict, updated_at_ms: int | None = None) -> None:
         """Persist non-position strategy gates; open positions are rebuilt from tagged fills."""

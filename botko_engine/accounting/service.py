@@ -89,7 +89,7 @@ class AccountingService:
         self.okx = okx_client
         self.store = store
 
-    def sync_order(self, instrument: str, order_id: str) -> dict:
+    def sync_order(self, instrument: str, order_id: str, *, raw_fills: list[dict] | None = None) -> dict:
         """Fetch order details + all fills, validate aggregates, persist idempotently."""
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         if not order_id:
@@ -107,7 +107,7 @@ class AccountingService:
         if side not in {"buy", "sell"}:
             raise OKXError("OKX order detail has invalid side")
         client_id = str(raw_order.get("clOrdId") or "")
-        fills = self.okx.get_fills_for_order(instrument, str(order_id))
+        fills = raw_fills if raw_fills is not None else self.okx.get_fills_for_order(instrument, str(order_id))
         normalized = [normalize_okx_fill(row, instrument=instrument, order_id=str(order_id), side=side) for row in fills]
         for fill in normalized:
             if client_id and fill.client_order_id and fill.client_order_id != client_id:
@@ -121,6 +121,15 @@ class AccountingService:
 
         fill_total = sum((item.quantity for item in normalized), Decimal("0"))
         order_fill_total = _decimal(raw_order.get("accFillSz", "0"), "accFillSz")
+        # A long-lived order may contain fills older than the discovery window.
+        # In that case, fetch the complete order-scoped history once before failing.
+        if raw_fills is not None and fill_total != order_fill_total:
+            fills = self.okx.get_fills_for_order(instrument, str(order_id))
+            normalized = [normalize_okx_fill(row, instrument=instrument, order_id=str(order_id), side=side) for row in fills]
+            for fill in normalized:
+                if client_id and fill.client_order_id and fill.client_order_id != client_id:
+                    raise OKXError("Fill clOrdId does not match the order clOrdId")
+            fill_total = sum((item.quantity for item in normalized), Decimal("0"))
         if fill_total != order_fill_total:
             raise OKXError(f"Fill sum ({fill_total}) does not match OKX accFillSz ({order_fill_total})")
 
@@ -388,12 +397,16 @@ class AccountingService:
             self.archive_movements_month(month)
         return {"seen": len(rows), "inserted": inserted}
 
-    def sync_recent_fills(self, days_back: int = 90, *, max_pages: int = 100, max_total_pages: int = 500, max_duration_seconds: float = 300.0, progress_callback=None) -> dict:
-        """Discover recent SPOT fills using bounded time windows, then reconcile each USDC order.
+    def sync_recent_fills(
+        self, days_back: int = 90, *, max_pages: int = 100,
+        max_total_pages: int = 500, max_duration_seconds: float = 300.0,
+        max_orders_per_run: int = 100, progress_callback=None,
+    ) -> dict:
+        """Discover fills, persist a resumable order queue, and reconcile one bounded batch.
 
-        OKX limits each fills-history response to 100 rows. Dense accounts can exceed
-        a single global page budget, so split saturated time windows rather than
-        silently truncating history or increasing an unbounded page loop.
+        Fill history is fetched once per cycle. Its rows are retained in SQLite by
+        order, so per-order reconciliation needs only the authoritative order-detail
+        request and can resume safely after a process restart.
         """
         if not 1 <= int(max_pages) <= 1000:
             raise ValueError("max_pages must be between 1 and 1000")
@@ -401,6 +414,8 @@ class AccountingService:
             raise ValueError("max_total_pages must be between 1 and 10000")
         if not 1 <= float(max_duration_seconds) <= 3600:
             raise ValueError("max_duration_seconds must be between 1 and 3600")
+        if not 1 <= int(max_orders_per_run) <= 1000:
+            raise ValueError("max_orders_per_run must be between 1 and 1000")
         started = time.monotonic()
         pages_fetched = 0
         fills_rows_fetched = 0
@@ -415,18 +430,19 @@ class AccountingService:
                 if pages_fetched >= max_total_pages:
                     raise OKXError(f"OKX fills-history reached total page safety limit ({max_total_pages}); history remains incomplete")
                 if time.monotonic() - started >= max_duration_seconds:
-                    raise OKXError(f"OKX fills-history exceeded time safety limit ({int(max_duration_seconds)}s); history remains incomplete")
+                    raise OKXError(f"OKX accounting sync exceeded total time safety limit ({int(max_duration_seconds)}s) during fills history")
                 page = self.okx.get_fills_history_page(
                     after=after, begin=str(window_start), end=str(window_end), limit=100,
                 )
                 pages_fetched += 1
                 batch = page.get("data") or []
-                fills_rows_fetched += len(batch) if isinstance(batch, list) else 0
                 if not isinstance(batch, list):
                     raise OKXError("OKX fills-history returned invalid data")
+                fills_rows_fetched += len(batch)
                 collected.extend(row for row in batch if isinstance(row, dict))
                 if progress_callback is not None:
-                    progress_callback({"pages_fetched": pages_fetched, "fills_seen": fills_rows_fetched,
+                    progress_callback({"stage": "fills_history", "pages_fetched": pages_fetched,
+                                       "fills_seen": fills_rows_fetched,
                                        "elapsed_seconds": round(time.monotonic() - started, 2)})
                 if len(batch) < 100:
                     return collected
@@ -435,36 +451,69 @@ class AccountingService:
                     raise OKXError("OKX fills-history pagination did not advance; no incomplete page is treated as complete")
                 after = next_after
 
-            # A full page budget means this interval is too dense. Split it into
-            # disjoint inclusive millisecond ranges and fetch both completely.
             if window_end - window_start <= 1 or depth >= 32:
                 raise OKXError("OKX fills-history exceeded pagination safety limit in the smallest time window")
             midpoint = (window_start + window_end) // 2
-            left = fetch_window(window_start, midpoint, depth + 1)
-            right = fetch_window(midpoint + 1, window_end, depth + 1)
-            return left + right
+            return fetch_window(window_start, midpoint, depth + 1) + fetch_window(midpoint + 1, window_end, depth + 1)
 
         rows = fetch_window(start_ms, end_ms)
-        orders = {}
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        seen_trade_ids: dict[tuple[str, str], set[str]] = {}
         for row in rows:
             instrument = str(row.get("instId") or "").upper()
             order_id = str(row.get("ordId") or "")
-            if instrument.endswith("-USDC") and order_id:
-                orders[(instrument, order_id)] = True
+            if not instrument.endswith("-USDC") or not order_id:
+                continue
+            key = (instrument, order_id)
+            trade_id = str(row.get("tradeId") or "")
+            if trade_id and trade_id in seen_trade_ids.setdefault(key, set()):
+                continue
+            if trade_id:
+                seen_trade_ids[key].add(trade_id)
+            grouped.setdefault(key, []).append(row)
+
+        self.store.enqueue_accounting_orders(grouped, int(time.time() * 1000))
+        batch = self.store.list_accounting_orders(max_orders_per_run)
         reconciled = 0
         inserted = 0
         failures = []
-        for instrument, order_id in orders:
+        processed = 0
+        for job in batch:
+            if time.monotonic() - started >= max_duration_seconds:
+                break
+            instrument, order_id = job["instrument"], job["order_id"]
+            processed += 1
             try:
-                result = self.sync_order(instrument, order_id)
+                result = self.sync_order(instrument, order_id, raw_fills=job["fills"])
+                if not result.get("complete", False):
+                    raise OKXError(f"Order remains non-terminal or incomplete (state={result.get('status', 'unknown')})")
+                self.store.mark_accounting_order_complete(instrument, order_id, int(time.time() * 1000))
                 reconciled += 1
                 inserted += int(result.get("fills_inserted", 0))
             except Exception as exc:
-                failures.append({"instrument": instrument, "order_id": order_id, "error": type(exc).__name__})
-        return {"fills_seen": len(rows), "orders_seen": len(orders), "orders_reconciled": reconciled,
-                "fills_inserted": inserted, "pages_fetched": pages_fetched,
-                "duration_seconds": round(time.monotonic() - started, 2),
-                "complete": not failures, "failures": failures[:20]}
+                message = f"{type(exc).__name__}: {exc}"
+                self.store.mark_accounting_order_failed(instrument, order_id, message, int(time.time() * 1000))
+                failures.append({"instrument": instrument, "order_id": order_id, "error": message[:500]})
+            if progress_callback is not None:
+                summary = self.store.accounting_order_queue_summary()
+                progress_callback({"stage": "order_reconciliation", "pages_fetched": pages_fetched,
+                                   "fills_seen": fills_rows_fetched, "orders_processed": processed,
+                                   "orders_reconciled": reconciled, "orders_pending": summary["pending"],
+                                   "orders_failed": summary["failed"],
+                                   "elapsed_seconds": round(time.monotonic() - started, 2)})
+
+        queue = self.store.accounting_order_queue_summary()
+        return {
+            "fills_seen": len(rows), "orders_seen": queue["total"],
+            "orders_reconciled": queue["completed"], "orders_processed_this_run": processed,
+            "orders_pending": queue["pending"], "orders_failed": queue["failed"],
+            "queue_failures": self.store.accounting_order_queue_failures(10),
+            "fills_inserted": inserted, "pages_fetched": pages_fetched,
+            "duration_seconds": round(time.monotonic() - started, 2),
+            "complete": queue["pending"] == 0 and queue["failed"] == 0,
+            "failures": failures[:20],
+        }
+
 
     def _movement_csv(self, rows: list[dict]) -> str:
         fields = ["Date (UTC)", "Type", "Asset", "Amount", "Fee", "Fee Asset", "Movement ID",

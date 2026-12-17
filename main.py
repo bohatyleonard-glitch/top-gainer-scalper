@@ -54,6 +54,9 @@ _runtime_status: dict[str, Any] = {
     "accounting_last_attempt_ms": None, "accounting_last_success_ms": None,
     "accounting_last_duration_ms": None, "accounting_last_stage": "startup",
     "accounting_pages_fetched": 0, "accounting_progress_updated_ms": None,
+    "accounting_orders_pending": 0, "accounting_orders_failed": 0,
+    "accounting_orders_processed_this_run": 0, "accounting_queue_failures": [],
+    "account_error": None,
     "accounting_fills_seen": 0, "accounting_orders_seen": 0,
     "accounting_orders_reconciled": 0, "accounting_movements_seen": 0,
     "fills_inserted": 0, "movements_inserted": 0,
@@ -191,6 +194,7 @@ async def engine_monitor_loop() -> None:
             _runtime_status["api_reachable"] = bool(health.get("ok"))
             _runtime_status["latency_ms"] = health.get("latency_ms")
             _runtime_status["account_connected"] = False
+            _runtime_status["account_error"] = None
             _runtime_status["pairs_count"] = None
             _runtime_status["pairs"] = []
             _runtime_status["usdc"] = None
@@ -209,13 +213,17 @@ async def engine_monitor_loop() -> None:
                 _runtime_status["usdc"] = (usdc or {}).get("cashBal")
                 _runtime_status["available_usdc"] = (usdc or {}).get("availBal")
                 _runtime_status["account_connected"] = True
-            _runtime_status["last_error"] = None if _runtime_status["account_connected"] else (
-                "OKX API dostupné, ale účet/údaje nie sú pripravené." if health.get("ok") else health.get("message")
+            account_message = None if _runtime_status["account_connected"] else (
+                "OKX API je dostupné, ale DEMO účet alebo USDC zostatok sa nepodarilo načítať."
+                if health.get("ok") else health.get("message")
             )
+            _runtime_status["account_error"] = account_message
+            _runtime_status["last_error"] = account_message
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             _runtime_status["last_error"] = f"{type(exc).__name__}: {exc}"
+            _runtime_status["account_error"] = f"{type(exc).__name__}: {exc}"
             _runtime_status["account_connected"] = False
         _runtime_status["last_cycle_ms"] = int(time.time() * 1000)
         await asyncio.sleep(30)
@@ -268,7 +276,7 @@ async def order_recovery_loop() -> None:
 
 
 async def accounting_reconciliation_loop() -> None:
-    """Initial 90-day backfill, then rolling 7-day overlap every 15 minutes."""
+    """Initial 90-day discovery, resumable order batches, then rolling 7-day sync."""
     first_run = True
     while True:
         started_ms = int(time.time() * 1000)
@@ -294,34 +302,56 @@ async def accounting_reconciliation_loop() -> None:
                 _runtime_status["accounting_progress_updated_ms"] = started_ms
                 days = 90 if first_run else 7
 
-                def report_fills_progress(progress: dict) -> None:
+                def report_accounting_progress(progress: dict) -> None:
+                    _runtime_status["accounting_last_stage"] = str(progress.get("stage") or "fills_history")
                     _runtime_status["accounting_pages_fetched"] = int(progress.get("pages_fetched", 0))
                     _runtime_status["accounting_fills_seen"] = int(progress.get("fills_seen", 0))
+                    _runtime_status["accounting_orders_processed_this_run"] = int(progress.get("orders_processed", 0))
+                    _runtime_status["accounting_orders_pending"] = int(progress.get("orders_pending", 0))
+                    _runtime_status["accounting_orders_failed"] = int(progress.get("orders_failed", 0))
                     _runtime_status["accounting_progress_updated_ms"] = int(time.time() * 1000)
 
                 fills = await asyncio.to_thread(
                     _accounting_service.sync_recent_fills, days,
                     max_total_pages=500, max_duration_seconds=300,
-                    progress_callback=report_fills_progress,
+                    max_orders_per_run=100, progress_callback=report_accounting_progress,
                 )
+                # The full discovery pass has been durably queued in SQLite. Future
+                # cycles can process the remaining orders in 7-day rolling windows.
+                first_run = False
                 _runtime_status["accounting_pages_fetched"] = int(fills.get("pages_fetched", 0))
                 _runtime_status["accounting_fills_seen"] = int(fills.get("fills_seen", 0))
                 _runtime_status["accounting_orders_seen"] = int(fills.get("orders_seen", 0))
                 _runtime_status["accounting_orders_reconciled"] = int(fills.get("orders_reconciled", 0))
+                _runtime_status["accounting_orders_pending"] = int(fills.get("orders_pending", 0))
+                _runtime_status["accounting_orders_failed"] = int(fills.get("orders_failed", 0))
+                _runtime_status["accounting_orders_processed_this_run"] = int(fills.get("orders_processed_this_run", 0))
+                _runtime_status["accounting_queue_failures"] = fills.get("queue_failures", [])
                 _runtime_status["fills_inserted"] = int(fills.get("fills_inserted", 0))
                 if not fills.get("complete", False):
-                    raise RuntimeError("Niektoré OKX objednávky sa nepodarilo zosúladiť; opakujem úplnú synchronizáciu.")
-                _runtime_status["accounting_last_stage"] = "account_movements"
-                movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
-                _runtime_status["accounting_movements_seen"] = int(movements.get("seen", 0))
-                _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
-                completed_ms = int(time.time() * 1000)
-                _runtime_status["accounting_sync_state"] = "ok"
-                _runtime_status["accounting_last_stage"] = "complete"
-                _runtime_status["accounting_error"] = None
-                _runtime_status["last_accounting_sync_ms"] = completed_ms
-                _runtime_status["accounting_last_success_ms"] = completed_ms
-                first_run = False
+                    _runtime_status["accounting_sync_state"] = "pending" if fills.get("orders_pending", 0) else "error"
+                    _runtime_status["accounting_last_stage"] = "order_reconciliation"
+                    first_failure = (fills.get("queue_failures") or fills.get("failures") or [{}])[0]
+                    failure_text = first_failure.get("error") if isinstance(first_failure, dict) else None
+                    _runtime_status["accounting_error"] = (
+                        f"Účtovná fronta ešte nie je dokončená: {fills.get('orders_reconciled', 0)} "
+                        f"hotových, {fills.get('orders_pending', 0)} čaká, "
+                        f"{fills.get('orders_failed', 0)} s chybou."
+                        + (f" Príklad chyby: {failure_text}" if failure_text else "")
+                    )
+                    _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
+                else:
+                    _runtime_status["accounting_last_stage"] = "account_movements"
+                    movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
+                    _runtime_status["accounting_movements_seen"] = int(movements.get("seen", 0))
+                    _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
+                    completed_ms = int(time.time() * 1000)
+                    _runtime_status["accounting_sync_state"] = "ok"
+                    _runtime_status["accounting_last_stage"] = "complete"
+                    _runtime_status["accounting_error"] = None
+                    _runtime_status["accounting_queue_failures"] = []
+                    _runtime_status["last_accounting_sync_ms"] = completed_ms
+                    _runtime_status["accounting_last_success_ms"] = completed_ms
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -386,6 +416,11 @@ def snapshot() -> dict[str, Any]:
         "accounting_last_duration_ms": _runtime_status.get("accounting_last_duration_ms"),
         "accounting_last_stage": _runtime_status.get("accounting_last_stage"),
         "accounting_pages_fetched": _runtime_status.get("accounting_pages_fetched", 0),
+        "accounting_orders_pending": _runtime_status.get("accounting_orders_pending", 0),
+        "accounting_orders_failed": _runtime_status.get("accounting_orders_failed", 0),
+        "accounting_orders_processed_this_run": _runtime_status.get("accounting_orders_processed_this_run", 0),
+        "accounting_queue_failures": _runtime_status.get("accounting_queue_failures", []),
+        "account_error": _runtime_status.get("account_error"),
         "accounting_progress_updated_ms": _runtime_status.get("accounting_progress_updated_ms"),
         "accounting_fills_seen": _runtime_status.get("accounting_fills_seen", 0),
         "accounting_orders_seen": _runtime_status.get("accounting_orders_seen", 0),
