@@ -1160,7 +1160,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="card"><div class="k">POVOLENÉ PÁRY</div><div class="v" id="paircount">—</div><div class="hint">SPOT / USDC pre účet</div></div>
 </section>
 <section class="section"><div class="section-head"><h3>OBCHODNÝ UNIVERZUM</h3><span class="tag">IBA SPOT · USDC</span></div><div class="pairs" id="pairs"><span class="hint">Páry sa načítajú po pripojení účtu.</span></div></section>
-<section class="section"><div class="section-head"><h3>SCANNER · TOP 20 LIKVIDNÝCH TOKENOV</h3><span class="tag">MIN 500K USDC · SPREAD ≤1% · READ ONLY</span></div><p class="notice" id="scannerUpdated">Čakám na DEMO účet a prvý snapshot OKX trhu.</p><div class="scanner-list" id="scannerTop20"><span class="hint">Scanner ešte nemá údaje.</span></div></section>
+<section class="section"><div class="section-head"><h3>SCANNER · TOP 20 LIKVIDNÝCH TOKENOV</h3><span class="tag">500K FILTER / FALLBACK · SPREAD ≤1% · READ ONLY</span></div><p class="notice" id="scannerUpdated">Čakám na DEMO účet a prvý snapshot OKX trhu.</p><div class="scanner-list" id="scannerTop20"><span class="hint">Scanner ešte nemá údaje.</span></div></section>
 <section class="section"><div class="section-head"><h3>STRATEGICKÉ SIGNÁLY · 15M</h3><span class="tag" id="executionMode">MONITOR ONLY</span></div><p class="notice" id="executionUpdated">Čakám na prvé vyhodnotenie TOP 20.</p><div class="signal-list" id="strategySignals"><span class="hint">Zatiaľ bez signálov.</span></div></section>
 <section class="grid">
 <div class="card"><div class="k">STRATÉGIA</div><div class="v">APEX 6.12</div><div class="hint">RSI 3 zóny · signály only · bez automatických objednávok</div></div>
