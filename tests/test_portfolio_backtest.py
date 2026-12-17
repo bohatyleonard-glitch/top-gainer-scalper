@@ -80,7 +80,7 @@ class PortfolioBacktestTests(unittest.TestCase):
 
     def test_rejects_timestamp_misaligned_instrument_histories(self):
         a, b = candles(), candles()
-        b[100][0] = str(int(b[100][0]) + 900_000)
+        b = candles(start=1_700_000_900_000)
         with self.assertRaisesRegex(ValueError, "timestamp-aligned"):
             self.make_runner({}).run({"AAA-USDC": a, "BBB-USDC": b})
 
