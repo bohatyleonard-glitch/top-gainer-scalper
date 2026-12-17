@@ -5,6 +5,7 @@ coordinator rejects missing, mismatched, malformed, future-dated, or stale
 tickers and never accepts a caller-supplied execution price.
 """
 from dataclasses import dataclass, replace
+import hashlib
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import time
 
@@ -191,9 +192,10 @@ class ExitOrderCoordinator:
             # Persist the attempt before POST. An unknown outcome is reconciled
             # by clOrdId; the next retry receives a new durable attempt number.
             self.orders.store.save_exit_state(attempted_state, updated_at_ms=now_ms)
+            quantity_key = hashlib.sha256(str(position.quantity).encode("utf-8")).hexdigest()[:12]
             signal_id = (
                 f"{strategy_id}:{pair}:PENDING_EXIT:{exit_candle_ts}:"
-                f"ATTEMPT:{next_attempt}:{position.quantity}"
+                f"ATTEMPT:{next_attempt}:{quantity_key}"
             )
             order_kwargs.update({
                 "strategy_id": strategy_id,
