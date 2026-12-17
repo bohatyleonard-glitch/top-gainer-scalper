@@ -10,6 +10,7 @@ class AccountingReadinessTests(unittest.TestCase):
 
     def ready_state(self):
         return {
+            "account_connected": True,
             "last_accounting_sync_ms": self.NOW_MS - 1_000,
             "accounting_error": None,
             "order_intent_reconcile_error": None,
