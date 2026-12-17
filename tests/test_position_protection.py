@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 
-from botko_engine.exit_manager import ExitManager
+from botko_engine.exit_manager import ExitManager, ExitSettings
 from botko_engine.position_protection import PositionProtectionService
 from botko_engine.positions import PositionManager
 from botko_engine.core.models import ExecutionFill
@@ -139,6 +139,28 @@ class PositionProtectionServiceTests(unittest.TestCase):
             state["last_candle_ts"],
             ((1_700_000_000_123 - 1) // 900_000) * 900_000,
         )
+
+    def test_position_protection_blocks_when_no_initial_stop_is_available(self):
+        store = MemoryStore()
+        store.strategy_fills = {
+            "apex_612_rsi": [{
+                "instrument": "BTC-USDC", "side": "buy", "quantity": "1",
+                "price": "100", "fee": "0", "fee_currency": "USDC",
+                "net_base_qty": "1", "rebate": "0", "rebate_currency": "",
+                "timestamp_ms": 1_700_000_000_123,
+            }]
+        }
+        exits = ExitManager(ExitSettings(
+            stop_loss_enabled=False, candle_sl_enabled=False,
+        ))
+        service = PositionProtectionService(PositionManager(store), exits, store)
+        result = service.initialize_for_position(
+            "BTC-USDC", strategy_id="apex_612_rsi",
+            entry_timestamp_ms=1_700_000_000_123,
+            interval_ms=900_000, updated_at_ms=1_700_000_000_200,
+        )
+        self.assertEqual(result.status, "BLOCKED")
+        self.assertIsNone(store.strategy_exit_states.get(("apex_612_rsi", "BTC-USDC")))
 
     def test_strategy_rsi_sell_becomes_persisted_pending_exit(self):
         store = MemoryStore()
