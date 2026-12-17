@@ -299,7 +299,11 @@ class StrategyExecutionCoordinator:
                             row["action"] = "BUY_SUBMITTED"
                     elif signal.get("sell") is True:
                         row["order"] = self._submit_sell(instrument, signal)
-                        row["action"] = "SELL_PENDING"
+                        if row["order"].get("status") == "RETRY_LIMIT_REACHED":
+                            row["action"] = "SELL_RETRY_LIMIT"
+                            row["error"] = row["order"].get("reason")
+                        else:
+                            row["action"] = "SELL_PENDING"
                     else:
                         row["action"] = "NO_ORDER"
                 elif execution_enabled:
