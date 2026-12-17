@@ -295,6 +295,25 @@ class AccountingTests(unittest.TestCase):
                 else:
                     os.environ["BOTKO_TAX_ARCHIVE_DIR"] = old_archive_dir
 
+    def test_account_movements_diagnostics_distinguish_raw_from_eligible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Mock()
+            client.get_asset_history_page.side_effect = [
+                {"data": [{"depId": "dep-pending", "ccy": "USDC", "amt": "10", "state": "0", "type": "0", "ts": "1760000000000"}]},
+                {"data": [{"wdId": "wd-pending", "ccy": "USDC", "amt": "4", "fee": "0", "state": "1", "type": "0", "ts": "1760000001000"}]},
+            ]
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            result = AccountingService(client, store).sync_account_movements(1000)
+            self.assertEqual(result["deposits_raw_seen"], 1)
+            self.assertEqual(result["withdrawals_raw_seen"], 1)
+            self.assertEqual(result["deposits_state_counts"], {"0": 1})
+            self.assertEqual(result["withdrawals_state_counts"], {"1": 1})
+            self.assertEqual(result["deposits_eligible"], 0)
+            self.assertEqual(result["withdrawals_eligible"], 0)
+            self.assertEqual(result["seen"], 0)
+            self.assertEqual(result["inserted"], 0)
+            self.assertEqual(store.list_movements(), [])
+
     def test_recent_fills_sync_reconciles_each_order(self):
         client = Mock()
         client.get_fills_history_page.return_value = {"data": [
