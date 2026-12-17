@@ -7,6 +7,7 @@ on:
     paths:
       - "backtest-trigger.json"
       - ".github/workflows/portfolio-backtest.yml"
+      - ".github/workflows/portfolio-backtest.yml"
   workflow_dispatch:
     inputs:
       since:
@@ -144,6 +145,9 @@ jobs:
             exit 1
           fi
       - name: Run read-only TOP portfolio backtest
+        env:
+          BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
+          PYTHONPATH: ${{ github.workspace }}
         shell: bash
         run: |
           set -o pipefail
