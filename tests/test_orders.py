@@ -196,6 +196,38 @@ class OrderServiceTests(unittest.TestCase):
             self.assertEqual(next_result["ordId"], "ord-1")
             self.assertEqual(okx.place_limit_ioc_order.call_count, 2)
 
+    def test_reconcile_pending_order_recovers_persisted_intent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.create_order_intent(
+                client_order_id="BKO_RECOVER_1", instrument="BTC-USDC",
+                side="buy", created_at_ms=1000,
+            )
+            service, okx, accounting = self.make_service()
+            service = OrderService(
+                okx, accounting, max_quote_per_order=Decimal("100"), state_store=store
+            )
+            okx.get_order_by_client_id.return_value = {"code": "0", "data": [{
+                "instId": "BTC-USDC", "clOrdId": "BKO_RECOVER_1", "ordId": "ord-recovered",
+            }]}
+            result = service.reconcile_pending_order()
+            self.assertTrue(result["resolved"])
+            self.assertEqual(result["ordId"], "ord-recovered")
+            okx.get_order_by_client_id.assert_called_once_with("BTC-USDC", "BKO_RECOVER_1")
+            okx.place_limit_ioc_order.assert_not_called()
+            self.assertIsNone(store.get_unresolved_order_intent())
+
+    def test_reconcile_pending_order_is_noop_without_unresolved_intent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            service, okx, _ = self.make_service()
+            service = OrderService(
+                okx, service.accounting, max_quote_per_order=Decimal("100"), state_store=store
+            )
+            self.assertIsNone(service.reconcile_pending_order())
+            okx.get_order_by_client_id.assert_not_called()
+            okx.place_limit_ioc_order.assert_not_called()
+
     def test_order_intent_rejects_invalid_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))

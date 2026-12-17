@@ -51,6 +51,8 @@ _runtime_status: dict[str, Any] = {
     "usdc": None, "available_usdc": None, "latency_ms": None,
     "last_accounting_sync_ms": None, "accounting_error": None,
     "fills_inserted": 0, "movements_inserted": 0,
+    "last_order_recovery_ms": None, "order_recovery_error": None,
+    "unresolved_order": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
@@ -67,12 +69,14 @@ async def lifespan(app: FastAPI):
         _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), Apex612Settings(), state_store=_store)
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
+    order_recovery_task = asyncio.create_task(order_recovery_loop())
     try:
         yield
     finally:
         task.cancel()
         accounting_task.cancel()
-        await asyncio.gather(task, accounting_task, return_exceptions=True)
+        order_recovery_task.cancel()
+        await asyncio.gather(task, accounting_task, order_recovery_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
 
@@ -206,6 +210,42 @@ async def engine_monitor_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def order_recovery_loop() -> None:
+    """Poll persisted uncertain DEMO orders and reconcile them without submitting new orders."""
+    while True:
+        try:
+            if (_order_service is not None and _store is not None and _client is not None
+                    and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase))):
+                pending = _store.get_unresolved_order_intent()
+                if pending:
+                    result = await asyncio.to_thread(_order_service.reconcile_pending_order)
+                    _runtime_status["unresolved_order"] = None if result and result.get("resolved") else {
+                        "client_order_id": pending.get("client_order_id"),
+                        "instrument": pending.get("instrument"),
+                        "side": pending.get("side"),
+                        "status": pending.get("status"),
+                        "resolved": False,
+                    }
+                else:
+                    _runtime_status["unresolved_order"] = None
+                _runtime_status["order_recovery_error"] = None
+                _runtime_status["last_order_recovery_ms"] = int(time.time() * 1000)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["order_recovery_error"] = type(exc).__name__
+            if _store is not None:
+                pending = _store.get_unresolved_order_intent()
+                _runtime_status["unresolved_order"] = ({
+                    "client_order_id": pending.get("client_order_id"),
+                    "instrument": pending.get("instrument"),
+                    "side": pending.get("side"),
+                    "status": pending.get("status"),
+                    "resolved": False,
+                } if pending else None)
+        await asyncio.sleep(30)
+
+
 async def accounting_reconciliation_loop() -> None:
     """Initial 90-day backfill, then rolling 7-day overlap every 15 minutes."""
     first_run = True
@@ -277,6 +317,9 @@ def snapshot() -> dict[str, Any]:
         "order_execution_enabled": os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() == "1",
         "last_accounting_sync_ms": _runtime_status.get("last_accounting_sync_ms"),
         "accounting_error": _runtime_status.get("accounting_error"),
+        "last_order_recovery_ms": _runtime_status.get("last_order_recovery_ms"),
+        "order_recovery_error": _runtime_status.get("order_recovery_error"),
+        "unresolved_order": _runtime_status.get("unresolved_order"),
         "fills_inserted": _runtime_status.get("fills_inserted", 0),
         "movements_inserted": _runtime_status.get("movements_inserted", 0),
         "risk_settings": current_risk_settings(),
