@@ -188,7 +188,10 @@ class Apex612EvaluationTests(unittest.TestCase):
             confirm = "1" if confirmed else "0"
             if i == count - 1 and not newest_confirmed:
                 confirm = "0"
-            chronological.append([str(1_700_000_000_000 + i * 900_000), "100", "101", "99", str(100 + i * 0.1), "10", "1000", "0", confirm])
+            close = 100 + i * 0.1
+            high = max(101.0, close + 1.0)
+            low = min(99.0, close - 1.0)
+            chronological.append([str(1_700_000_000_000 + i * 900_000), "100", str(high), str(low), str(close), "10", "1000", "0", confirm])
         return {"code": "0", "data": list(reversed(chronological))}
 
     def make_strategy(self, settings=None, *, response=None, responses=None):
