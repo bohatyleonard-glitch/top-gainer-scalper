@@ -200,6 +200,8 @@ class ApexRSIConfigRequest(BaseModel):
     fib_filter_enabled: bool = False
     fib_pivot_len: int = Field(default=2, ge=1, le=10)
     fib_selected_level: str = Field(default="0.786", pattern="^(0\\.50|0\\.618|0\\.786|1\\.272)$")
+    hma_enabled: bool = False
+    hma_period: int = Field(default=65, ge=2, le=200)
 
 
 class OrderRequest(BaseModel):
@@ -447,6 +449,8 @@ def _apex_settings_payload(settings: Apex612Settings) -> dict[str, Any]:
         "fib_filter_enabled": settings.fib_filter_enabled,
         "fib_pivot_len": settings.fib_pivot_len,
         "fib_selected_level": settings.fib_selected_level,
+        "hma_enabled": settings.hma_enabled,
+        "hma_period": settings.hma_period,
     }
 
 
