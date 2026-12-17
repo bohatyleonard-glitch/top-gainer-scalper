@@ -1000,58 +1000,25 @@ def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_
         raise HTTPException(status_code=423, detail="Objednávka je zablokovaná, kým sa nedokončí čerstvá synchronizácia účtovníctva a order intentov.")
     if payload.confirmation != "BOTKO_DEMO_ORDER_CONFIRM":
         raise HTTPException(status_code=400, detail="Chýba presný potvrdzovací reťazec DEMO objednávky.")
-    if _order_service is None:
-        raise HTTPException(status_code=503, detail="Order service nie je inicializovaný.")
-    if _risk_manager is None or _position_manager is None or _client is None:
-        raise HTTPException(status_code=503, detail="Risk alebo account service nie je inicializovaný.")
+    if _order_service is None or _position_manager is None:
+        raise HTTPException(status_code=503, detail="Order alebo position service nie je inicializovaný.")
+    if payload.side == "buy":
+        raise HTTPException(
+            status_code=423,
+            detail="Manuálny BUY je vypnutý. Nákup musí prejsť cez aktívnu stratégiu, RiskManager a okamžité vytvorenie ochranného SL.",
+        )
     try:
         instrument = str(payload.instrument).strip().upper()
-        if payload.side == "sell":
-            strategy_position = _position_manager.get_strategy_position(
-                "apex_612_rsi", instrument,
+        strategy_position = _position_manager.get_strategy_position(
+            "apex_612_rsi", instrument,
+        )
+        if strategy_position.is_open and strategy_position.quantity > 0:
+            raise HTTPException(
+                status_code=423,
+                detail="Manuálny SELL je zablokovaný pre RSI-stratégiou spravovanú pozíciu; musí ju uzavrieť ochranný/strategický exit.",
             )
-            if strategy_position.is_open and strategy_position.quantity > 0:
-                raise HTTPException(
-                    status_code=423,
-                    detail="Manuálny SELL je zablokovaný pre RSI-stratégiou spravovanú pozíciu; musí ju uzavrieť ochranný/strategický exit.",
-                )
-        else:
-            if _strategy_executor is None or _exit_manager is None:
-                raise HTTPException(status_code=503, detail="Portfolio risk snapshot nie je dostupný.")
-            available, equity, current, total, open_count = _strategy_executor._portfolio_snapshot(instrument)
-            entry_price = Decimal(str(payload.price))
-            candle_payload = None
-            if _exit_manager.settings.candle_sl_enabled:
-                try:
-                    candle_payload = _client.get_candles(instrument, "15m", 50)
-                except Exception:
-                    candle_payload = None
-            candle_type = getattr(getattr(_strategy, "settings", None), "candle_type", "normal")
-            initial_stop = _exit_manager.initial_stop_price(
-                entry_price=entry_price, candle_payload=candle_payload,
-                entry_timestamp_ms=int(time.time() * 1000), candle_type=candle_type,
-            )
-            if _exit_manager.settings.stop_loss_enabled:
-                percent_stop = entry_price * (
-                    Decimal("1") - _exit_manager.settings.stop_loss_pct / Decimal("100")
-                )
-                initial_stop = min(initial_stop, percent_stop) if initial_stop > 0 else percent_stop
-            if initial_stop <= 0 or initial_stop >= entry_price:
-                raise HTTPException(status_code=423, detail="Manuálny BUY nemá platný počiatočný ochranný stop.")
-            decision = _risk_manager.assess_buy(
-                instrument=instrument, available_usdc=available, equity_usdc=equity,
-                entry_price=entry_price, stop_price=initial_stop,
-                current_position_usdc=current, total_exposure_usdc=total,
-                open_positions=open_count, instrument_rules=_client.get_instrument_rules(instrument),
-            )
-            requested_size = Decimal(str(payload.size))
-            if requested_size > decision.quantity or requested_size * entry_price > decision.quote_amount:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Manuálny BUY prekračuje RiskManager limit. Povolené najviac {decision.quantity} jednotiek ({decision.quote_amount} USDC).",
-                )
         result = _order_service.submit_limit_ioc(
-            instrument=instrument, side=payload.side, size=payload.size, price=payload.price,
+            instrument=instrument, side="sell", size=payload.size, price=payload.price,
         )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except HTTPException:
