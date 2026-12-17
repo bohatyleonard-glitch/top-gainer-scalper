@@ -4,11 +4,12 @@ Execution prices are fetched from OKX immediately before submission. The
 coordinator rejects missing, mismatched, malformed, future-dated, or stale
 tickers and never accepts a caller-supplied execution price.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import time
 
 from botko_engine.fee_policy import max_sellable_base
+from botko_engine.exit_manager import ExitState
 
 
 def _positive_decimal(value, name: str) -> Decimal:
@@ -43,16 +44,23 @@ class ExitOrderCoordinator:
     def __init__(
         self, *, protection_service, order_service, now_ms=None,
         max_ticker_age_ms: int = 10_000, max_future_skew_ms: int = 5_000,
+        max_exit_attempts: int = 5, retry_interval_ms: int = 15_000,
     ):
         if isinstance(max_ticker_age_ms, bool) or max_ticker_age_ms <= 0:
             raise ValueError("max_ticker_age_ms must be positive")
         if isinstance(max_future_skew_ms, bool) or max_future_skew_ms < 0:
             raise ValueError("max_future_skew_ms cannot be negative")
+        if isinstance(max_exit_attempts, bool) or max_exit_attempts < 1:
+            raise ValueError("max_exit_attempts must be positive")
+        if isinstance(retry_interval_ms, bool) or retry_interval_ms < 0:
+            raise ValueError("retry_interval_ms cannot be negative")
         self.protection = protection_service
         self.orders = order_service
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.max_ticker_age_ms = int(max_ticker_age_ms)
         self.max_future_skew_ms = int(max_future_skew_ms)
+        self.max_exit_attempts = int(max_exit_attempts)
+        self.retry_interval_ms = int(retry_interval_ms)
 
     def _fresh_okx_price(self, instrument: str) -> Decimal:
         payload = self.orders.okx.get_ticker(instrument)
@@ -156,10 +164,37 @@ class ExitOrderCoordinator:
                     "Persisted protective exit candle timestamp is invalid",
                     remaining_position=position.quantity,
                 )
-            # Quantity is part of the idempotency key: a reconciled partial fill
-            # changes the remaining inventory and permits one new bounded step.
-            # An unchanged position cannot blindly repeat the same exit request.
-            signal_id = f"{strategy_id}:{pair}:PROTECTIVE_EXIT:{exit_candle_ts}:{position.quantity}"
+            exit_state = ExitState.from_record(state)
+            now_ms = self.now_ms()
+            if isinstance(now_ms, bool) or not isinstance(now_ms, int) or now_ms <= 0:
+                return ExitOrderResult(
+                    pair, "BLOCKED", "Local clock is invalid; pending SELL remains persisted",
+                    remaining_position=position.quantity,
+                )
+            if exit_state.exit_attempts >= self.max_exit_attempts:
+                return ExitOrderResult(
+                    pair, "RETRY_LIMIT_REACHED",
+                    "Maximum persisted IOC exit attempts reached; manual review is required",
+                    remaining_position=position.quantity,
+                )
+            if (exit_state.last_exit_attempt_ms > 0
+                    and now_ms - exit_state.last_exit_attempt_ms < self.retry_interval_ms):
+                return ExitOrderResult(
+                    pair, "RETRY_BACKOFF",
+                    "Persisted exit retry interval has not elapsed",
+                    remaining_position=position.quantity,
+                )
+            next_attempt = exit_state.exit_attempts + 1
+            attempted_state = replace(
+                exit_state, exit_attempts=next_attempt, last_exit_attempt_ms=now_ms,
+            )
+            # Persist the attempt before POST. An unknown outcome is reconciled
+            # by clOrdId; the next retry receives a new durable attempt number.
+            self.orders.store.save_exit_state(attempted_state, updated_at_ms=now_ms)
+            signal_id = (
+                f"{strategy_id}:{pair}:PENDING_EXIT:{exit_candle_ts}:"
+                f"ATTEMPT:{next_attempt}:{position.quantity}"
+            )
             order_kwargs.update({
                 "strategy_id": strategy_id,
                 "signal_candle_ts": str(exit_candle_ts),
@@ -189,6 +224,6 @@ class ExitOrderCoordinator:
             )
         return ExitOrderResult(
             pair, "EXIT_REMAINS",
-            "IOC SELL did not reduce confirmed inventory; no automatic retry was attempted",
+            "IOC SELL did not reduce confirmed inventory; a bounded persisted retry may follow after backoff",
             requested_size, remaining, submitted,
         )
