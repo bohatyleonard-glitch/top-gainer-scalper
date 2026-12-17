@@ -293,6 +293,7 @@ class OKXClient:
 
     def get_account_bills_page(
         self, *, after: str | None = None, limit: int = 100,
+        ccy: str | None = None,
     ) -> dict:
         """Fetch one page of account balance-change bills from the last 3 months."""
         if not 1 <= int(limit) <= 100:
@@ -300,6 +301,11 @@ class OKXClient:
         params = {"limit": str(int(limit))}
         if after:
             params["after"] = after
+        if ccy:
+            normalized_ccy = str(ccy).strip().upper()
+            if normalized_ccy not in {"BTC", "ETH"}:
+                raise ValueError("account bills currency filter must be BTC or ETH")
+            params["ccy"] = normalized_ccy
         return self._request(
             "GET", "/api/v5/account/bills-archive", params=params, private=True,
         )

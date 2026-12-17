@@ -274,9 +274,9 @@ class FoundationTests(unittest.TestCase):
         response.json.return_value = {"code": "0", "data": []}
         session.request.return_value = response
         client = OKXClient(settings, session=session)
-        client.get_account_bills_page(after="bill-123", limit=100)
+        client.get_account_bills_page(after="bill-123", limit=100, ccy="BTC")
         args, kwargs = session.request.call_args
-        self.assertEqual(args[1], "https://eea.okx.com/api/v5/account/bills-archive?limit=100&after=bill-123")
+        self.assertEqual(args[1], "https://eea.okx.com/api/v5/account/bills-archive?limit=100&after=bill-123&ccy=BTC")
         self.assertEqual(kwargs["headers"]["x-simulated-trading"], "1")
 
 
