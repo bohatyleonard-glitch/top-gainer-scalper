@@ -91,6 +91,43 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(fills[0]["net_base_qty"], "0.00999")
             self.assertEqual(fills[0]["trade_id"], "t1")
 
+    def test_zero_fill_live_order_remains_accounting_pending(self):
+        client = Mock()
+        client.require_account_allowed_usdc_spot_pair.return_value = "BTC-USDC"
+        client.get_order.return_value = {"data": [{
+            "instId": "BTC-USDC", "ordId": "o-live", "clOrdId": "BKO_LIVE",
+            "side": "buy", "state": "live", "accFillSz": "0", "avgPx": "0",
+        }]}
+        client.get_fills_for_order.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
+            result = service.sync_order("BTC-USDC", "o-live")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["status"], "live")
+        self.assertEqual(result["fills_seen"], 0)
+
+    def test_partial_fill_is_complete_only_after_terminal_cancel_state(self):
+        client = Mock()
+        client.require_account_allowed_usdc_spot_pair.return_value = "BTC-USDC"
+        order = {
+            "instId": "BTC-USDC", "ordId": "o-partial", "clOrdId": "BKO_PART",
+            "side": "buy", "state": "partially_filled", "accFillSz": "0.01", "avgPx": "100",
+        }
+        client.get_order.return_value = {"data": [order]}
+        client.get_fills_for_order.return_value = [{
+            "instId": "BTC-USDC", "ordId": "o-partial", "clOrdId": "BKO_PART",
+            "tradeId": "partial-fill", "side": "buy", "fillSz": "0.01", "fillPx": "100",
+            "fee": "0", "feeCcy": "USDC", "fillTime": "1760000001000",
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
+            pending = service.sync_order("BTC-USDC", "o-partial")
+            self.assertFalse(pending["complete"])
+            order["state"] = "canceled"
+            completed = service.sync_order("BTC-USDC", "o-partial")
+        self.assertTrue(completed["complete"])
+        self.assertEqual(completed["status"], "canceled")
+
     def test_order_sync_rejects_client_order_id_mismatch(self):
         client = Mock()
         client.require_account_allowed_usdc_spot_pair.return_value = "BTC-USDC"
