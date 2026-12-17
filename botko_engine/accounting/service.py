@@ -601,8 +601,8 @@ class AccountingService:
 
     def historical_account_bills_reconciliation(
         self, *, days_back: int = 90, start_ms: int | None = None,
-        end_ms: int | None = None, max_pages_per_window: int = 25,
-        max_total_pages: int = 50,
+        end_ms: int | None = None, max_pages_per_window: int = 50,
+        max_total_pages: int = 100,
     ) -> dict:
         """Read-only, resumable reconciliation of SPOT trade bills in bounded hourly windows."""
         if self.okx is None or not hasattr(self.okx, "get_account_bills_page"):
@@ -617,7 +617,7 @@ class AccountingService:
             int(start_ms) if start_ms is not None
             else requested_end_ms - int(days_back) * 24 * 60 * 60 * 1000
         )
-        archive_floor_ms = now_ms - 90 * 24 * 60 * 60 * 1000
+        archive_floor_ms = requested_end_ms - 90 * 24 * 60 * 60 * 1000
         if requested_begin_ms < archive_floor_ms or requested_end_ms > now_ms:
             raise ValueError("The requested range must be within the last 90 days")
         if requested_begin_ms < 0 or requested_end_ms < requested_begin_ms:
