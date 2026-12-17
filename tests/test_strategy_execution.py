@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from botko_engine.risk import RiskLimits, RiskManager
+from botko_engine.exit_manager import ExitManager
 from botko_engine.strategy_execution import StrategyExecutionCoordinator, ExecutionBlocked
 
 
@@ -67,6 +68,7 @@ class StrategyExecutionTests(unittest.TestCase):
             risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"),
         ))
         protection = Mock()
+        protection.exits = ExitManager()
         protection.store.get_exit_state.return_value = {"exit_pending": 0}
         protection.mark_exit_pending.return_value = SimpleNamespace(status="EXIT_SIGNAL_PENDING")
         exit_orders = Mock()
