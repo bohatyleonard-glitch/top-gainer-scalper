@@ -81,7 +81,7 @@ class StrategyExecutionTests(unittest.TestCase):
         kwargs = orders.submit_limit_ioc.call_args.kwargs
         self.assertEqual(kwargs["side"], "buy")
         self.assertEqual(kwargs["price"], "100")
-        self.assertEqual(kwargs["size"], "1.000")
+        self.assertEqual(kwargs["size"], "1")
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertIn("1700000000000", kwargs["signal_id"])
 
@@ -127,7 +127,7 @@ class StrategyExecutionTests(unittest.TestCase):
     def test_sell_is_limited_to_strategy_inventory_and_fee_reserve(self):
         signal = {"sell": True, "signal": "SELL", "signal_candle_ts": "1700000000000",
                   "signal_candle_confirmed": True}
-        position = SimpleNamespace(instrument="AAA-USDC", quantity=Decimal("2"),
+        position = SimpleNamespace(instrument="AAA-USDC", base_currency="AAA", quantity=Decimal("2"),
                                    is_open=True)
         coordinator, orders, _, _ = self.make(signal, strategy_position=position)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
