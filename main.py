@@ -46,7 +46,7 @@ from botko_engine.accounting.service import AccountingService
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.positions import PositionManager
-from botko_engine.exit_manager import ExitManager
+from botko_engine.exit_manager import ExitManager, ExitSettings
 from botko_engine.position_protection import PositionProtectionService
 from botko_engine.candle_replay import confirmed_candles_after_entry
 from botko_engine.exit_order_coordinator import ExitOrderCoordinator
@@ -100,7 +100,18 @@ async def lifespan(app: FastAPI):
             _client, _accounting_service, position_manager=_position_manager,
             max_quote_per_order=max_order,
         )
-    exit_manager = ExitManager()
+    exit_manager = ExitManager(ExitSettings(
+        stop_loss_pct=Decimal(os.getenv("BOTKO_STOP_LOSS_PCT", "2.55")),
+        break_even_activation_pct=Decimal(os.getenv("BOTKO_BE_ACTIVATION_PCT", "0.5")),
+        break_even_reserve_pct=Decimal(os.getenv("BOTKO_BE_RESERVE_PCT", "0.45")),
+        trailing_activation_pct=Decimal(os.getenv("BOTKO_TTP_LOCK_PCT", "0.75")),
+        trailing_gap_pct=Decimal(os.getenv("BOTKO_TTP_GAP_PCT", "0.35")),
+        stop_loss_enabled=os.getenv("BOTKO_STOP_LOSS_ENABLED", "1").strip() == "1",
+        break_even_enabled=os.getenv("BOTKO_BE_ENABLED", "1").strip() == "1",
+        trailing_enabled=os.getenv("BOTKO_TTP_ENABLED", "1").strip() == "1",
+        candle_sl_enabled=os.getenv("BOTKO_CANDLE_SL_ENABLED", "0").strip() == "1",
+        candle_sl_lookback=int(os.getenv("BOTKO_CANDLE_SL_LOOKBACK", "2")),
+    ))
     if _store is not None and _position_manager is not None:
         _position_protection = PositionProtectionService(_position_manager, exit_manager, _store)
     if _order_service is not None and _position_protection is not None:
