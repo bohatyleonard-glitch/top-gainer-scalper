@@ -10,11 +10,12 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - Strategy module has no access to the order service and cannot submit orders. `BOTKO_ORDER_EXECUTION_ENABLED` remains `0` by default.
 
 ## Important differences / not yet ported
-- This is still a **non-autonomous development build**. APEX's RSI signal evaluator and read-only scanner are present, and position-protection monitoring is being replayed from confirmed candles. The complete autonomous BUY/SELL cycle, risk-manager integration (including the intended parallel-position and total-budget limits), and end-to-end strategy-to-order state synchronization are not yet connected or approved.
+- The strategy-to-order execution coordinator is now wired behind explicit DEMO-only gates. It requires a confirmed candle, a fresh OKX ask/bid, the account-specific SPOT/USDC allowlist, portfolio exposure checks, max open-position limits, lot/min-notional validation, fee reserves and durable signal IDs. BUY sizing uses the configured stop-loss distance and risk budget; RSI SELLs are restricted to strategy-attributed fill inventory and may close in bounded IOC steps.
+- The autonomous cycle is **not approved or enabled**. `BOTKO_AUTO_TRADING_ENABLED`, `BOTKO_ORDER_EXECUTION_ENABLED` and `BOTKO_PROTECTIVE_EXIT_ENABLED` must all be explicitly `1` before the loop can submit orders; all default to `0`. No such flags have been enabled by this work. A confirmed BUY fill also creates its initial persisted protective stop before candle replay continues.
 - The original APEX 6.12 source contains an optional HMA 65 rising-slope BUY filter. Botko now includes the same optional HMA trend filter (configurable period 2–200); it remains disabled by default, matching the original source default.
 - A read-only TOP 20 liquidity scanner ranks only instruments enabled for the connected OKX EEA DEMO account as SPOT/USDC, using fresh 24h quote-volume tickers. The list is shown in the Botko dashboard and refreshed periodically; it does not place orders.
 - APEX UI settings persistence, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
-- The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
+- The Botko order service supports guarded limit IOC orders. The new execution coordinator can translate confirmed APEX signals into bounded DEMO IOC intents, but it remains disabled pending supervised end-to-end verification.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
 
 ## Strategy defaults configured for Botko – APEX 6.12
@@ -38,7 +39,7 @@ python -m unittest discover -s tests -v
 
 The original v1.1 build reported 51 automated unit tests passing in its build environment. The updated RSI settings and test changes must be run through the full test suite again before relying on that result.
 
-The Botko dashboard has been deployed to Render and connected to the OKX DEMO account in read-only mode. This does not constitute a real order execution or accounting end-to-end test. No DEMO order has been placed.
+Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
 
 ## Required next phase before any automated DEMO trading
 1. Add parity tests comparing APEX and Botko signals on the same recorded OKX candle fixtures.
