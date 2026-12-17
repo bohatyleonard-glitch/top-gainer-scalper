@@ -300,6 +300,34 @@ class SQLiteStore:
                 raise ValueError(f"Invalid strategy fill side for {instrument}")
         return {instrument: format(qty, "f") for instrument, qty in balances.items() if qty > 0}
 
+    def list_botko_position_balances(self) -> dict[str, str]:
+        """Aggregate remaining base quantity from Botko-owned BKO manual and BKS strategy fills."""
+        from decimal import Decimal, InvalidOperation
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument, side, net_base_qty FROM fills
+                WHERE exchange='OKX' AND account_mode='DEMO'
+                  AND (UPPER(client_order_id) LIKE 'BKO%' OR UPPER(client_order_id) LIKE 'BKS%')
+                ORDER BY timestamp_ms, trade_id"""
+            ).fetchall()
+        balances: dict[str, Decimal] = {}
+        for row in rows:
+            instrument = str(row["instrument"]).upper()
+            try:
+                quantity = Decimal(str(row["net_base_qty"] or "0"))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid Botko fill quantity for {instrument}") from exc
+            if not quantity.is_finite() or quantity < 0:
+                raise ValueError(f"Invalid Botko fill quantity for {instrument}")
+            side = str(row["side"]).lower()
+            if side == "buy":
+                balances[instrument] = balances.get(instrument, Decimal("0")) + quantity
+            elif side == "sell":
+                balances[instrument] = balances.get(instrument, Decimal("0")) - quantity
+            else:
+                raise ValueError(f"Invalid Botko fill side for {instrument}")
+        return {instrument: format(quantity, "f") for instrument, quantity in balances.items() if quantity > 0}
+
     def get_fills_for_order(self, instrument: str, order_id: str) -> list[dict]:
         with closing(self.connect()) as conn:
             rows = conn.execute(
