@@ -121,6 +121,15 @@ class AccountingService:
 
         fill_total = sum((item.quantity for item in normalized), Decimal("0"))
         order_fill_total = _decimal(raw_order.get("accFillSz", "0"), "accFillSz")
+        # A long-lived order may contain fills older than the discovery window.
+        # In that case, fetch the complete order-scoped history once before failing.
+        if raw_fills is not None and fill_total != order_fill_total:
+            fills = self.okx.get_fills_for_order(instrument, str(order_id))
+            normalized = [normalize_okx_fill(row, instrument=instrument, order_id=str(order_id), side=side) for row in fills]
+            for fill in normalized:
+                if client_id and fill.client_order_id and fill.client_order_id != client_id:
+                    raise OKXError("Fill clOrdId does not match the order clOrdId")
+            fill_total = sum((item.quantity for item in normalized), Decimal("0"))
         if fill_total != order_fill_total:
             raise OKXError(f"Fill sum ({fill_total}) does not match OKX accFillSz ({order_fill_total})")
 
