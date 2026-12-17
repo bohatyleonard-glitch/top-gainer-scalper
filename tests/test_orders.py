@@ -1,8 +1,11 @@
 import unittest
+import os
+import tempfile
 from decimal import Decimal
 from unittest.mock import Mock
 
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
+from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class OrderServiceTests(unittest.TestCase):
@@ -72,6 +75,61 @@ class OrderServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aspoň 2 sekundy"):
             service.submit_limit_ioc(instrument="BTC-USDC", side="buy", size="0.001", price="50000")
         self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
+
+
+    def test_unknown_post_is_persisted_and_blocks_new_orders_after_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            service, okx, accounting = self.make_service()
+            service = OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store)
+            okx.place_limit_ioc_order.side_effect = TimeoutError("simulated network timeout")
+
+            with self.assertRaises(OrderOutcomeUnknown) as caught:
+                service.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+                )
+            client_id = caught.exception.client_order_id
+            pending = store.get_unresolved_order_intent()
+            self.assertEqual(pending["client_order_id"], client_id)
+            self.assertEqual(pending["status"], "UNKNOWN")
+
+            # A fresh service instance represents a Render process restart.
+            restarted = OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store)
+            okx.place_limit_ioc_order.side_effect = None
+            with self.assertRaisesRegex(ValueError, "nevyjasnený DEMO príkaz"):
+                restarted.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+                )
+            self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
+
+            okx.get_order_by_client_id.return_value = {"code": "0", "data": [{
+                "instId": "BTC-USDC", "clOrdId": client_id, "ordId": "ord-recovered",
+            }]}
+            result = restarted.reconcile_by_client_id(
+                instrument="BTC-USDC", client_order_id=client_id
+            )
+            self.assertTrue(result["resolved"])
+            self.assertEqual(result["ordId"], "ord-recovered")
+            self.assertIsNone(store.get_unresolved_order_intent())
+
+            # A new order is permitted only after the previous clOrdId is reconciled.
+            next_result = restarted.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+            )
+            self.assertEqual(next_result["ordId"], "ord-1")
+            self.assertEqual(okx.place_limit_ioc_order.call_count, 2)
+
+    def test_order_intent_rejects_invalid_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.create_order_intent(
+                client_order_id="BKO_TEST_1", instrument="BTC-USDC",
+                side="buy", created_at_ms=1000,
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid order intent status"):
+                store.update_order_intent(
+                    "BKO_TEST_1", status="LIVE", updated_at_ms=2000
+                )
 
 
 if __name__ == "__main__":
