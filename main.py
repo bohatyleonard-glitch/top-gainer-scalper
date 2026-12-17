@@ -115,6 +115,15 @@ try:
     # BOTKO_DB_PATH=/var/data/botko_engine.sqlite3 and mount a persistent disk.
     try:
         _store = SQLiteStore(_settings.database_path)
+        defaults = {
+            "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
+            "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+            "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
+            "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
+            "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+        }
+        if not _store.get_engine_settings():
+            _store.save_engine_settings(defaults, int(time.time() * 1000))
         _accounting_service = AccountingService(_client, _store)
     except Exception as store_exc:
         _store_error = type(store_exc).__name__
@@ -126,6 +135,14 @@ class OrderReconcileRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     client_order_id: str = Field(min_length=1, max_length=32)
     confirmation: str = Field(min_length=8, max_length=80)
+
+
+class RiskSettingsRequest(BaseModel):
+    capital_usdc: str = Field(min_length=1, max_length=40)
+    max_order_usdc: str = Field(min_length=1, max_length=40)
+    max_position_usdc: str = Field(min_length=1, max_length=40)
+    max_exposure_usdc: str = Field(min_length=1, max_length=40)
+    max_open_positions: int = Field(ge=1, le=50)
 
 
 class StrategyEvalRequest(BaseModel):
@@ -214,6 +231,20 @@ async def accounting_reconciliation_loop() -> None:
         await asyncio.sleep(900)
 
 
+def current_risk_settings() -> dict[str, str]:
+    defaults = {
+        "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
+        "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+        "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
+        "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
+        "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+    }
+    if _store is None:
+        return defaults
+    saved = _store.get_engine_settings()
+    return {**defaults, **saved}
+
+
 def snapshot() -> dict[str, Any]:
     """Return the latest background engine snapshot without triggering API calls."""
     has_credentials = bool(_client and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)))
@@ -248,6 +279,7 @@ def snapshot() -> dict[str, Any]:
         "accounting_error": _runtime_status.get("accounting_error"),
         "fills_inserted": _runtime_status.get("fills_inserted", 0),
         "movements_inserted": _runtime_status.get("movements_inserted", 0),
+        "risk_settings": current_risk_settings(),
     }
 
 
@@ -270,6 +302,40 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Vyhodnotenie stratégie zlyhalo ({type(exc).__name__}).") from exc
+
+
+@app.get("/api/settings/risk")
+def get_risk_settings(_: str = Depends(require_dashboard_auth)):
+    return JSONResponse(current_risk_settings(), headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/settings/risk")
+def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_dashboard_auth)):
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Persistentné úložisko nie je pripravené.")
+    try:
+        values = {
+            "capital_usdc": Decimal(payload.capital_usdc),
+            "max_order_usdc": Decimal(payload.max_order_usdc),
+            "max_position_usdc": Decimal(payload.max_position_usdc),
+            "max_exposure_usdc": Decimal(payload.max_exposure_usdc),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Limity musia byť platné desatinné čísla.") from exc
+    if any((not value.is_finite() or value <= 0) for value in values.values()):
+        raise HTTPException(status_code=400, detail="Všetky USDC limity musia byť kladné konečné čísla.")
+    capital = values["capital_usdc"]
+    if values["max_order_usdc"] > values["max_position_usdc"]:
+        raise HTTPException(status_code=400, detail="Limit objednávky nesmie byť vyšší ako limit jednej pozície.")
+    if values["max_position_usdc"] > values["max_exposure_usdc"]:
+        raise HTTPException(status_code=400, detail="Limit jednej pozície nesmie byť vyšší ako celková expozícia.")
+    if values["max_exposure_usdc"] > capital:
+        raise HTTPException(status_code=400, detail="Celková expozícia nesmie prekročiť pridelený kapitál.")
+    settings = {key: format(value, "f") for key, value in values.items()}
+    settings["max_open_positions"] = str(payload.max_open_positions)
+    _store.save_engine_settings(settings, int(time.time() * 1000))
+    return JSONResponse({"status": "saved", "risk_settings": settings},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
@@ -410,6 +476,7 @@ h1{font-size:20px;letter-spacing:.13em;margin:0}.sub{color:var(--muted);font-siz
 .pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}
 .notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}.bottom{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:18px}
 button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer}button:hover{background:#194455}
+ .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:flex;flex-direction:column;gap:6px}.field label{font-size:12px;color:var(--muted);font-weight:700}.field input{width:100%;background:#0b1421;border:1px solid #2b3a50;border-radius:9px;color:var(--text);padding:11px;font:inherit}.field input:focus{outline:2px solid #286a7a}.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.actions .notice{min-height:20px}@media(max-width:480px){.settings-grid{grid-template-columns:1fr}}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.wrap{padding:18px 13px}.grid{grid-template-columns:1fr 1fr;gap:9px}.card{padding:13px;min-height:112px}.v{font-size:20px}.hero{padding:18px}.hero-status{text-align:left}}
 </style></head>
 <body><main class="wrap">
@@ -428,10 +495,46 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
 <div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" style="color:var(--amber)">OFF</div><div class="hint">Bez stratégie sa automatické BUY / SELL nespúšťa</div></div>
 </section>
+<section class="section">
+ <div class="section-head"><h3>NASTAVENIE KAPITÁLU A LIMITOV</h3><span class="tag">ULOŽENÉ V SQLITE</span></div>
+ <p class="notice" style="margin-bottom:14px">Tieto hodnoty určujú budúce obchodné limity. Ich uloženie samo osebe nepovoľuje odosielanie objednávok.</p>
+ <div class="settings-grid">
+  <div class="field"><label for="capital_usdc">KAPITÁL PRIDELENÝ BOTKOVI (USDC)</label><input id="capital_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_order_usdc">MAXIMÁLNA OBJEDNÁVKA (USDC)</label><input id="max_order_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_position_usdc">MAXIMÁLNA JEDNA POZÍCIA (USDC)</label><input id="max_position_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_exposure_usdc">MAXIMÁLNA CELKOVÁ EXPOZÍCIA (USDC)</label><input id="max_exposure_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_open_positions">MAXIMÁLNY POČET OTVORENÝCH POZÍCIÍ</label><input id="max_open_positions" type="number" min="1" max="50" step="1"></div>
+ </div>
+ <div class="actions"><button onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button><span class="notice" id="settings-message" aria-live="polite"></span></div>
+ </section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
+async function loadRiskSettings(){
+ const msg=document.getElementById('settings-message');
+ try{
+  const r=await fetch('/api/settings/risk',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json();
+  ['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'].forEach(k=>{document.getElementById(k).value=d[k]??'';});
+  msg.textContent='Načítané uložené limity.';
+ }catch(e){msg.textContent='Limity sa nepodarilo načítať.';}
+}
+async function saveRiskSettings(){
+ const msg=document.getElementById('settings-message');
+ const keys=['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'];
+ const payload={}; keys.forEach(k=>payload[k]=document.getElementById(k).value);
+ payload.max_open_positions=Number(payload.max_open_positions);
+ msg.textContent='Ukladám…';
+ try{
+  const r=await fetch('/api/settings/risk',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||('HTTP '+r.status));
+  keys.forEach(k=>document.getElementById(k).value=d.risk_settings[k]);
+  msg.textContent='Limity boli uložené do SQLite. Obchodovanie zostáva vypnuté.';
+ }catch(e){msg.textContent=e.message||'Uloženie limitov zlyhalo.';}
+}
 async function refreshStatus(){
  const msg=document.getElementById('message'); msg.textContent='Načítavam stav OKX DEMO…';
  try{
@@ -450,6 +553,7 @@ async function refreshStatus(){
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
+loadRiskSettings();
 refreshStatus();
 </script></body></html>"""
 

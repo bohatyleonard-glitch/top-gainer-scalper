@@ -1,6 +1,8 @@
 import os
+import tempfile
 import unittest
 from fastapi.testclient import TestClient
+from botko_engine.storage.sqlite_store import SQLiteStore
 
 os.environ["BOTKO_DASHBOARD_USER"] = "test-user"
 os.environ["BOTKO_DASHBOARD_PASSWORD"] = "test-password-12345"
@@ -36,6 +38,63 @@ class DashboardTests(unittest.TestCase):
         response = self.client.get("/api/status", auth=self.auth)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["trading_enabled"])
+
+    def test_risk_settings_requires_auth(self):
+        response = self.client.get("/api/settings/risk")
+        self.assertEqual(response.status_code, 401)
+
+    def test_risk_settings_are_persisted_and_returned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))
+            old_store = main._store
+            main._store = store
+            try:
+                payload = {
+                    "capital_usdc": "5000",
+                    "max_order_usdc": "1200",
+                    "max_position_usdc": "2000",
+                    "max_exposure_usdc": "4500",
+                    "max_open_positions": 4,
+                }
+                response = self.client.put("/api/settings/risk", auth=self.auth, json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["risk_settings"]["max_order_usdc"], "1200")
+                self.assertEqual(store.get_engine_settings()["capital_usdc"], "5000")
+                fetched = self.client.get("/api/settings/risk", auth=self.auth)
+                self.assertEqual(fetched.json()["max_order_usdc"], "1200")
+            finally:
+                main._store = old_store
+
+    def test_risk_settings_reject_exposure_above_capital(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))
+            old_store = main._store
+            main._store = store
+            try:
+                response = self.client.put("/api/settings/risk", auth=self.auth, json={
+                    "capital_usdc": "1000", "max_order_usdc": "500",
+                    "max_position_usdc": "600", "max_exposure_usdc": "1200",
+                    "max_open_positions": 4,
+                })
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Celková expozícia", response.json()["detail"])
+            finally:
+                main._store = old_store
+
+    def test_risk_settings_reject_order_above_position_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))
+            old_store = main._store
+            main._store = store
+            try:
+                response = self.client.put("/api/settings/risk", auth=self.auth, json={
+                    "capital_usdc": "5000", "max_order_usdc": "1500",
+                    "max_position_usdc": "1000", "max_exposure_usdc": "4000",
+                    "max_open_positions": 4,
+                })
+                self.assertEqual(response.status_code, 400)
+            finally:
+                main._store = old_store
 
     def test_order_endpoint_is_locked_by_default(self):
         old = os.environ.get("BOTKO_ORDER_EXECUTION_ENABLED")

@@ -97,6 +97,11 @@ CREATE TABLE IF NOT EXISTS order_intents (
     error_code TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status, updated_at_ms);
+CREATE TABLE IF NOT EXISTS engine_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
 """
 
 class SQLiteStore:
@@ -336,6 +341,23 @@ class SQLiteStore:
                     )
                     inserted += cursor.rowcount == 1
         return inserted
+
+    def get_engine_settings(self) -> dict[str, str]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute("SELECT setting_key, setting_value FROM engine_settings").fetchall()
+        return {str(row["setting_key"]): str(row["setting_value"]) for row in rows}
+
+    def save_engine_settings(self, settings: dict[str, str], updated_at_ms: int) -> None:
+        """Atomically persist validated non-secret DEMO risk limits."""
+        with closing(self.connect()) as conn:
+            with conn:
+                for key, value in settings.items():
+                    conn.execute(
+                        """INSERT INTO engine_settings(setting_key, setting_value, updated_at_ms)
+                        VALUES(?,?,?) ON CONFLICT(setting_key) DO UPDATE SET
+                        setting_value=excluded.setting_value, updated_at_ms=excluded.updated_at_ms""",
+                        (str(key), str(value), int(updated_at_ms)),
+                    )
 
     def create_order_intent(self, *, client_order_id: str, instrument: str, side: str, created_at_ms: int) -> None:
         """Persist a DEMO order intent before POST so unknown outcomes survive restarts."""
