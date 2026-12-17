@@ -331,6 +331,23 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertEqual(result["signal"], "HOLD")
         self.assertFalse(result["buy"])
 
+    def test_post_sell_cannot_reenter_on_same_confirmed_candle_after_cooldown(self):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
+        strategy = self.make_strategy(settings)
+        self.set_rsi_values(strategy, 34.0, 36.0)
+        first = strategy.evaluate(self.SYMBOL, "15m")
+        sell_candle = first["signal_candle_ts"]
+
+        strategy.mark_sell(self.SYMBOL, sell_candle)
+        strategy.last_trade_time["SOL"] = time.time() - 121
+        self.set_rsi_values(strategy, 34.0, 36.0)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertFalse(result["buy"])
+        self.assertEqual(result["signal"], "BLOCKED")
+        self.assertIn("novú potvrdenú sviečku", result["block_reason"])
+
     def test_post_sell_reentry_on_buy2_cross(self):
         settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=120)
         strategy = self.make_strategy(settings)
