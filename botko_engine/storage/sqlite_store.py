@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS movements (
 CREATE INDEX IF NOT EXISTS idx_movements_timestamp ON movements(timestamp_ms);
 
 CREATE TABLE IF NOT EXISTS exit_states (
-    instrument TEXT PRIMARY KEY,
+    strategy_id TEXT NOT NULL,
+    instrument TEXT NOT NULL,
     account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
     exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
     entry_price TEXT NOT NULL,
@@ -125,7 +126,8 @@ CREATE TABLE IF NOT EXISTS exit_states (
     last_candle_ts INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     exit_pending INTEGER NOT NULL DEFAULT 0,
-    exit_reason TEXT NOT NULL DEFAULT ''
+    exit_reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(strategy_id, instrument)
 );
 
 CREATE TABLE IF NOT EXISTS strategy_runtime_state (
@@ -161,6 +163,24 @@ class SQLiteStore:
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
         """Additive migrations for databases created by earlier Botko versions."""
+        # Old instrument-only states have no strategy attribution: archive, never guess.
+        exit_columns = {row["name"] for row in conn.execute("PRAGMA table_info(exit_states)")}
+        if exit_columns and "strategy_id" not in exit_columns:
+            legacy = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_exit_states_v1'").fetchone()
+            if legacy:
+                raise RuntimeError("Legacy exit-state archive already exists; manual migration required")
+            conn.execute("ALTER TABLE exit_states RENAME TO legacy_exit_states_v1")
+            conn.execute("""CREATE TABLE exit_states (
+                strategy_id TEXT NOT NULL, instrument TEXT NOT NULL,
+                account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+                exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
+                entry_price TEXT NOT NULL, peak_price TEXT NOT NULL, active_stop_price TEXT NOT NULL,
+                break_even_activated INTEGER NOT NULL DEFAULT 0,
+                trailing_activated INTEGER NOT NULL DEFAULT 0,
+                last_candle_ts INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+                exit_pending INTEGER NOT NULL DEFAULT 0, exit_reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(strategy_id, instrument)
+            )""")
         additions = {
             "order_intents": {
                 "source": "TEXT NOT NULL DEFAULT 'MANUAL'",
@@ -615,8 +635,11 @@ class SQLiteStore:
 
 
     def save_exit_state(self, state, updated_at_ms: int) -> None:
-        """Atomically persist one DEMO exit state after a confirmed candle."""
+        """Persist protective state under its strategy and instrument."""
+        strategy_id = str(getattr(state, "strategy_id", "") or "").strip()
         instrument = str(state.instrument or "").strip().upper()
+        if not strategy_id:
+            raise ValueError("Exit state strategy_id is required")
         if not instrument.endswith("-USDC") or instrument.count("-") != 1:
             raise ValueError("Only USDC-quoted SPOT exit states can be persisted")
         if int(state.last_candle_ts) <= 0 or int(updated_at_ms) <= 0:
@@ -625,59 +648,64 @@ class SQLiteStore:
             with conn:
                 cursor = conn.execute(
                     """INSERT INTO exit_states
-                    (instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
-                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,
-                     exit_pending,exit_reason)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(instrument) DO UPDATE SET
+                    (strategy_id,instrument,account_mode,exchange,entry_price,peak_price,active_stop_price,
+                     break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(strategy_id,instrument) DO UPDATE SET
                       account_mode=excluded.account_mode, exchange=excluded.exchange,
                       entry_price=excluded.entry_price, peak_price=excluded.peak_price,
                       active_stop_price=excluded.active_stop_price,
                       break_even_activated=excluded.break_even_activated,
                       trailing_activated=excluded.trailing_activated,
-                      last_candle_ts=excluded.last_candle_ts,
-                      updated_at_ms=excluded.updated_at_ms,
-                      exit_pending=excluded.exit_pending,
-                      exit_reason=excluded.exit_reason
+                      last_candle_ts=excluded.last_candle_ts, updated_at_ms=excluded.updated_at_ms,
+                      exit_pending=excluded.exit_pending, exit_reason=excluded.exit_reason
                     WHERE excluded.last_candle_ts > exit_states.last_candle_ts
                        OR (excluded.last_candle_ts = exit_states.last_candle_ts
                            AND excluded.exit_pending = 1 AND exit_states.exit_pending = 0)""",
-                    (instrument, "DEMO", "OKX", str(state.entry_price), str(state.peak_price),
-                     str(state.active_stop_price), int(bool(state.break_even_activated)),
-                     int(bool(state.trailing_activated)), int(state.last_candle_ts), int(updated_at_ms),
-                     int(bool(state.exit_pending)), str(state.exit_reason)),
+                    (strategy_id,instrument,"DEMO","OKX",str(state.entry_price),str(state.peak_price),
+                     str(state.active_stop_price),int(bool(state.break_even_activated)),
+                     int(bool(state.trailing_activated)),int(state.last_candle_ts),int(updated_at_ms),
+                     int(bool(state.exit_pending)),str(state.exit_reason)),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Exit state candle timestamp must advance monotonically")
 
-    def get_exit_state(self, instrument: str) -> dict | None:
-        """Load the last persisted DEMO exit state for an instrument."""
-        pair = str(instrument or "").strip().upper()
+    def get_exit_state(self, strategy_id: str, instrument: str | None = None) -> dict | None:
+        """Load a single strategy's protective state."""
+        if instrument is None:
+            instrument, strategy_id = strategy_id, "__legacy__"
+        key=str(strategy_id or "").strip()
+        pair=str(instrument or "").strip().upper()
+        if not key:
+            raise ValueError("Exit state strategy_id is required")
         if not pair.endswith("-USDC") or pair.count("-") != 1:
             raise ValueError("Only USDC-quoted SPOT exit states can be loaded")
         with closing(self.connect()) as conn:
-            row = conn.execute(
-                """SELECT instrument,entry_price,peak_price,active_stop_price,
-                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,
-                          exit_pending,exit_reason
-                   FROM exit_states
-                   WHERE instrument=? AND account_mode='DEMO' AND exchange='OKX'""",
-                (pair,),
+            row=conn.execute(
+                """SELECT strategy_id,instrument,entry_price,peak_price,active_stop_price,
+                          break_even_activated,trailing_activated,last_candle_ts,updated_at_ms,exit_pending,exit_reason
+                   FROM exit_states WHERE strategy_id=? AND instrument=?
+                     AND account_mode='DEMO' AND exchange='OKX'""",(key,pair)
             ).fetchone()
             return dict(row) if row is not None else None
 
-    def delete_exit_state(self, instrument: str) -> bool:
-        """Delete exit state only after the position is independently reconciled closed."""
-        pair = str(instrument or "").strip().upper()
+    def delete_exit_state(self, strategy_id: str, instrument: str | None = None) -> bool:
+        """Delete only the named strategy's state after its position is reconciled flat."""
+        if instrument is None:
+            instrument, strategy_id = strategy_id, "__legacy__"
+        key=str(strategy_id or "").strip()
+        pair=str(instrument or "").strip().upper()
+        if not key:
+            raise ValueError("Exit state strategy_id is required")
         if not pair.endswith("-USDC") or pair.count("-") != 1:
             raise ValueError("Only USDC-quoted SPOT exit states can be deleted")
         with closing(self.connect()) as conn:
             with conn:
-                cursor = conn.execute(
-                    "DELETE FROM exit_states WHERE instrument=? AND account_mode='DEMO' AND exchange='OKX'",
-                    (pair,),
+                cur=conn.execute(
+                    "DELETE FROM exit_states WHERE strategy_id=? AND instrument=? AND account_mode='DEMO' AND exchange='OKX'",
+                    (key,pair)
                 )
-                return cursor.rowcount == 1
+                return cur.rowcount == 1
 
 
     def load_strategy_runtime_state(self, strategy_id: str) -> dict[str, dict]:

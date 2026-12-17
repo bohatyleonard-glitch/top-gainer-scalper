@@ -55,6 +55,7 @@ class ExitState:
     last_candle_ts: int = 0
     exit_pending: bool = False
     exit_reason: str = ""
+    strategy_id: str = "__legacy__"
 
     @classmethod
     def from_record(cls, record: dict) -> "ExitState":
@@ -80,6 +81,7 @@ class ExitState:
             last_candle_ts=ts,
             exit_pending=bool(pending),
             exit_reason=str(record.get("exit_reason") or ""),
+            strategy_id=str(record.get("strategy_id") or "__legacy__").strip(),
         )
 
 
@@ -113,6 +115,7 @@ class ExitManager:
         quantity,
         candle: dict,
         state: ExitState | None = None,
+        strategy_id: str = "__legacy__",
     ) -> ExitDecision:
         pair = str(instrument or "").strip().upper()
         if not pair.endswith("-USDC") or pair.count("-") != 1:
@@ -129,7 +132,7 @@ class ExitManager:
         if high < low:
             raise ValueError("Candle high cannot be below candle low")
         if state is not None:
-            if state.instrument != pair or state.entry_price != entry:
+            if state.instrument != pair or state.entry_price != entry or state.strategy_id != strategy_id:
                 raise ValueError("Exit state does not match the current position")
             if ts <= state.last_candle_ts:
                 raise ValueError("Duplicate or out-of-order candle")
@@ -162,7 +165,7 @@ class ExitManager:
             pending_reason = "Confirmed candle low touched the previously active protective stop"
             next_state = ExitState(
                 pair, entry, prior_peak, prior_stop, be_active, ttp_active, ts,
-                True, pending_reason,
+                True, pending_reason, strategy_id,
             )
             return ExitDecision(
                 pair, "EXIT", True, "Confirmed candle low touched the previously active protective stop",
@@ -187,7 +190,8 @@ class ExitManager:
             ))
 
         next_stop = max(candidates) if candidates else Decimal("0")
-        next_state = ExitState(pair, entry, peak, next_stop, be_active, ttp_active, ts)
+        next_state = ExitState(pair, entry, peak, next_stop, be_active, ttp_active, ts,
+                               strategy_id=strategy_id)
         if ttp_active:
             reason = "Trailing take-profit stop updated for the next confirmed candle"
         elif be_active:

@@ -84,12 +84,12 @@ class ExitOrderCoordinator:
             raise ValueError("OKX ticker is stale; protective SELL blocked")
         return price
 
-    def execute_pending_exit(self, *, instrument: str) -> ExitOrderResult:
+    def execute_pending_exit(self, *, instrument: str, strategy_id: str | None = None) -> ExitOrderResult:
         pair = str(instrument or "").strip().upper()
         if pair.count("-") != 1 or not pair.endswith("-USDC"):
             raise ValueError("Exit coordinator accepts only USDC-quoted SPOT instruments")
 
-        protection = self.protection.reconcile(pair)
+        protection = self.protection.reconcile(pair, strategy_id=strategy_id) if strategy_id else self.protection.reconcile(pair)
         position = protection.position
         if position is None:
             return ExitOrderResult(pair, "BLOCKED", "Position reconciliation returned no inventory snapshot")
@@ -140,11 +140,11 @@ class ExitOrderCoordinator:
                 remaining_position=position.quantity,
             )
 
-        submitted = self.orders.submit_limit_ioc(
-            instrument=pair, side="sell",
-            size=format(requested_size, "f"), price=format(execution_price, "f"),
-        )
-        refreshed = self.protection.positions.get_position(pair)
+        order_kwargs = {"instrument":pair,"side":"sell","size":format(requested_size,"f"),"price":format(execution_price,"f")}
+        if strategy_id:
+            order_kwargs["strategy_id"] = strategy_id
+        submitted = self.orders.submit_limit_ioc(**order_kwargs)
+        refreshed = self.protection.positions.get_strategy_position(strategy_id,pair) if strategy_id else self.protection.positions.get_position(pair)
         remaining = refreshed.quantity if refreshed.is_open else Decimal("0")
         intent_status = str(submitted.get("intent_status") or "")
         if intent_status != "RECONCILED":
@@ -154,7 +154,7 @@ class ExitOrderCoordinator:
                 requested_size, remaining, submitted,
             )
         if remaining <= 0:
-            self.protection.reconcile(pair)
+            self.protection.reconcile(pair, strategy_id=strategy_id) if strategy_id else self.protection.reconcile(pair)
             return ExitOrderResult(
                 pair, "EXIT_COMPLETE", "Confirmed fills flattened the Botko position",
                 requested_size, Decimal("0"), submitted,

@@ -27,13 +27,21 @@ class PositionProtectionService:
         self.exits = exit_manager
         self.store = store
 
-    def reconcile(self, instrument: str) -> ProtectionResult:
+    def _position(self, pair: str, strategy_id: str | None):
+        return self.positions.get_strategy_position(strategy_id, pair) if strategy_id else self.positions.get_position(pair)
+
+    @staticmethod
+    def _state_key(strategy_id: str | None) -> str:
+        return str(strategy_id or "__legacy__").strip()
+
+    def reconcile(self, instrument: str, strategy_id: str | None = None) -> ProtectionResult:
         pair = str(instrument or "").strip().upper()
-        position = self.positions.get_position(pair)
-        record = self.store.get_exit_state(pair)
+        key = self._state_key(strategy_id)
+        position = self._position(pair, strategy_id)
+        record = self.store.get_exit_state(key, pair)
         if not position.is_open:
             if record is not None:
-                self.store.delete_exit_state(pair)
+                self.store.delete_exit_state(key, pair)
             return ProtectionResult(
                 pair, "FLAT", "No open inventory in confirmed fill ledger; stale exit state retired",
                 position, None,
@@ -45,7 +53,7 @@ class PositionProtectionService:
                 position, None,
             )
         state = ExitState.from_record(record)
-        if state.instrument != pair:
+        if state.instrument != pair or state.strategy_id != key:
             raise ValueError("Persisted exit state instrument mismatch")
         if state.entry_price != position.average_entry_price:
             return ProtectionResult(
@@ -86,7 +94,8 @@ class PositionProtectionService:
             )
         state = ExitState.from_record(record) if record is not None else None
         if state is not None:
-            if state.instrument != pair or state.entry_price != position.average_entry_price:
+            if (state.instrument != pair or state.strategy_id != key
+                    or state.entry_price != position.average_entry_price):
                 return ProtectionResult(
                     pair, "BLOCKED",
                     "Persisted protection does not match the fill-ledger position; manual reconciliation required",
@@ -123,6 +132,7 @@ class PositionProtectionService:
             quantity=position.quantity,
             candle=candle,
             state=state,
+            strategy_id=key,
         )
         self.store.save_exit_state(decision.state, updated_at_ms=updated_at_ms)
         status = "EXIT_SIGNAL" if decision.should_exit else (

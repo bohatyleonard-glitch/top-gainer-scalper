@@ -178,6 +178,13 @@ class OrderService:
                 self.positions.get_strategy_position(strategy_id, instrument)
                 if strategy_id else self.positions.get_position(instrument)
             )
+            if strategy_id:
+                aggregate_position = self.positions.get_position(instrument)
+                if position.quantity > aggregate_position.quantity:
+                    raise ValueError(
+                        "SELL is blocked: strategy-attributed inventory exceeds aggregate confirmed "
+                        "exchange inventory; reconcile manual/other-strategy SELL allocation first"
+                    )
             # Reserve up to 1% of base inventory for a possible base-currency
             # execution fee. This deliberately leaves a small residual rather
             # than risking a negative ledger position on a full-size SELL.
