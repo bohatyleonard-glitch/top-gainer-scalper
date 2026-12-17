@@ -59,7 +59,15 @@ _runtime_status: dict[str, Any] = {
     "account_error": None,
     "accounting_fills_seen": 0, "accounting_orders_seen": 0,
     "accounting_orders_reconciled": 0, "accounting_movements_seen": 0,
-    "fills_inserted": 0, "movements_inserted": 0,
+    "movements_inserted": 0,
+    "accounting_movements_raw_deposits": 0, "accounting_movements_raw_withdrawals": 0,
+    "accounting_movements_deposit_pages": 0, "accounting_movements_withdrawal_pages": 0,
+    "accounting_movements_deposit_states": {}, "accounting_movements_withdrawal_states": {},
+    "accounting_movements_deposits_eligible": 0, "accounting_movements_withdrawals_eligible": 0,
+    "accounting_movements_deposits_in_window": 0, "accounting_movements_withdrawals_in_window": 0,
+    "accounting_movements_window_start_ms": None, "accounting_movements_window_days": None,
+    "accounting_movements_diagnostics_updated_ms": None,
+    "fills_inserted": 0,
     "last_order_recovery_ms": None, "order_recovery_error": None,
     "unresolved_order": None, "archive_recovery_error": None,
 }
@@ -349,9 +357,35 @@ async def accounting_reconciliation_loop() -> None:
                     _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
                 else:
                     _runtime_status["accounting_last_stage"] = "account_movements"
+                    # Clear the previous cycle's counters so a failed movement fetch
+                    # cannot leave stale diagnostics looking like a fresh success.
+                    for key in (
+                        "accounting_movements_seen", "movements_inserted",
+                        "accounting_movements_raw_deposits", "accounting_movements_raw_withdrawals",
+                        "accounting_movements_deposit_pages", "accounting_movements_withdrawal_pages",
+                        "accounting_movements_deposits_eligible", "accounting_movements_withdrawals_eligible",
+                        "accounting_movements_deposits_in_window", "accounting_movements_withdrawals_in_window",
+                    ):
+                        _runtime_status[key] = 0
+                    _runtime_status["accounting_movements_deposit_states"] = {}
+                    _runtime_status["accounting_movements_withdrawal_states"] = {}
+                    _runtime_status["accounting_movements_window_start_ms"] = None
+                    _runtime_status["accounting_movements_window_days"] = days
                     movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
                     _runtime_status["accounting_movements_seen"] = int(movements.get("seen", 0))
                     _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
+                    _runtime_status["accounting_movements_raw_deposits"] = int(movements.get("deposits_raw_seen", 0))
+                    _runtime_status["accounting_movements_raw_withdrawals"] = int(movements.get("withdrawals_raw_seen", 0))
+                    _runtime_status["accounting_movements_deposit_pages"] = int(movements.get("deposits_pages", 0))
+                    _runtime_status["accounting_movements_withdrawal_pages"] = int(movements.get("withdrawals_pages", 0))
+                    _runtime_status["accounting_movements_deposit_states"] = movements.get("deposits_state_counts", {})
+                    _runtime_status["accounting_movements_withdrawal_states"] = movements.get("withdrawals_state_counts", {})
+                    _runtime_status["accounting_movements_deposits_eligible"] = int(movements.get("deposits_eligible", 0))
+                    _runtime_status["accounting_movements_withdrawals_eligible"] = int(movements.get("withdrawals_eligible", 0))
+                    _runtime_status["accounting_movements_deposits_in_window"] = int(movements.get("deposits_in_window", 0))
+                    _runtime_status["accounting_movements_withdrawals_in_window"] = int(movements.get("withdrawals_in_window", 0))
+                    _runtime_status["accounting_movements_window_start_ms"] = movements.get("window_start_ms")
+                    _runtime_status["accounting_movements_diagnostics_updated_ms"] = int(time.time() * 1000)
                     completed_ms = int(time.time() * 1000)
                     _runtime_status["accounting_sync_state"] = "ok"
                     _runtime_status["accounting_last_stage"] = "complete"
@@ -438,6 +472,19 @@ def snapshot() -> dict[str, Any]:
         "accounting_orders_seen": _runtime_status.get("accounting_orders_seen", 0),
         "accounting_orders_reconciled": _runtime_status.get("accounting_orders_reconciled", 0),
         "accounting_movements_seen": _runtime_status.get("accounting_movements_seen", 0),
+        "accounting_movements_raw_deposits": _runtime_status.get("accounting_movements_raw_deposits", 0),
+        "accounting_movements_raw_withdrawals": _runtime_status.get("accounting_movements_raw_withdrawals", 0),
+        "accounting_movements_deposit_pages": _runtime_status.get("accounting_movements_deposit_pages", 0),
+        "accounting_movements_withdrawal_pages": _runtime_status.get("accounting_movements_withdrawal_pages", 0),
+        "accounting_movements_deposit_states": _runtime_status.get("accounting_movements_deposit_states", {}),
+        "accounting_movements_withdrawal_states": _runtime_status.get("accounting_movements_withdrawal_states", {}),
+        "accounting_movements_deposits_eligible": _runtime_status.get("accounting_movements_deposits_eligible", 0),
+        "accounting_movements_withdrawals_eligible": _runtime_status.get("accounting_movements_withdrawals_eligible", 0),
+        "accounting_movements_deposits_in_window": _runtime_status.get("accounting_movements_deposits_in_window", 0),
+        "accounting_movements_withdrawals_in_window": _runtime_status.get("accounting_movements_withdrawals_in_window", 0),
+        "accounting_movements_window_start_ms": _runtime_status.get("accounting_movements_window_start_ms"),
+        "accounting_movements_window_days": _runtime_status.get("accounting_movements_window_days"),
+        "accounting_movements_diagnostics_updated_ms": _runtime_status.get("accounting_movements_diagnostics_updated_ms"),
         "last_order_recovery_ms": _runtime_status.get("last_order_recovery_ms"),
         "order_recovery_error": _runtime_status.get("order_recovery_error"),
         "unresolved_order": _runtime_status.get("unresolved_order"),
