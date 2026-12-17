@@ -74,6 +74,58 @@ class PositionProtectionService:
             position, None,
         )
 
+    def initialize_for_position(
+        self, instrument: str, *, strategy_id: str, entry_timestamp_ms: int,
+        interval_ms: int = 900_000, updated_at_ms: int,
+    ) -> ProtectionResult:
+        """Persist the initial stop immediately after a confirmed BUY fill.
+
+        The stored cursor is the candle immediately before the fill's candle.
+        This lets replay include the candle only when the fill occurred exactly
+        at its open; otherwise replay starts at the next full candle.
+        """
+        pair = str(instrument or "").strip().upper()
+        key = str(strategy_id or "").strip()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT instruments are supported")
+        if isinstance(entry_timestamp_ms, bool) or not isinstance(entry_timestamp_ms, int) or entry_timestamp_ms <= 0:
+            raise ValueError("Invalid position entry timestamp")
+        if isinstance(interval_ms, bool) or not isinstance(interval_ms, int) or interval_ms <= 0:
+            raise ValueError("Invalid candle interval")
+        if isinstance(updated_at_ms, bool) or not isinstance(updated_at_ms, int) or updated_at_ms <= 0:
+            raise ValueError("Invalid protection update timestamp")
+
+        position = self._position(pair, key)
+        if not position.is_open or position.quantity <= 0 or position.average_entry_price <= 0:
+            return ProtectionResult(
+                pair, "FLAT", "No confirmed strategy-owned inventory to protect", position, None
+            )
+        existing = self.store.get_exit_state(key, pair)
+        if existing is not None:
+            return self.reconcile(pair, strategy_id=key)
+
+        settings = self.exits.settings
+        initial_stop = (
+            position.average_entry_price
+            * (Decimal("1") - settings.stop_loss_pct / Decimal("100"))
+            if settings.stop_loss_enabled else Decimal("0")
+        )
+        previous_candle_open = ((entry_timestamp_ms - 1) // interval_ms) * interval_ms
+        if previous_candle_open <= 0:
+            raise ValueError("Cannot establish a prior candle cursor for this position")
+        state = ExitState(
+            instrument=pair,
+            entry_price=position.average_entry_price,
+            peak_price=position.average_entry_price,
+            active_stop_price=initial_stop,
+            last_candle_ts=previous_candle_open,
+            strategy_id=key,
+        )
+        self.store.save_exit_state(state, updated_at_ms=updated_at_ms)
+        return self.reconcile(pair, strategy_id=key)
+
     def process_confirmed_candle(
         self, *, instrument: str, candle: dict, updated_at_ms: int,
         strategy_id: str | None = None,
