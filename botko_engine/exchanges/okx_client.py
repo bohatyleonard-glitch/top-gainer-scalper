@@ -359,6 +359,18 @@ class OKXClient:
         result = [collected[ts] for ts in sorted(collected)]
         if not result:
             raise OKXError("OKX returned no confirmed candles for the requested window.")
+        interval_ms = {
+            "1m": 60_000, "3m": 180_000, "5m": 300_000,
+            "15m": 900_000, "30m": 1_800_000,
+            "1H": 3_600_000, "2H": 7_200_000, "4H": 14_400_000,
+        }.get(str(bar))
+        if interval_ms is not None:
+            timestamps = [int(row[0]) for row in result]
+            if any(
+                current - previous != interval_ms
+                for previous, current in zip(timestamps, timestamps[1:])
+            ):
+                raise OKXError("Historical candle window contains gaps; backtest is unsafe.")
         return result
 
     def get_account_config(self) -> dict:
