@@ -291,6 +291,19 @@ class OKXClient:
                 "sz": str(size), "px": str(price), "tif": "ioc", "clOrdId": client_order_id}
         return self._request("POST", "/api/v5/trade/order", private=True, body=body)
 
+    def get_account_bills_page(
+        self, *, after: str | None = None, limit: int = 100,
+    ) -> dict:
+        """Fetch one page of account balance-change bills from the last 3 months."""
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("account bills limit must be between 1 and 100")
+        params = {"limit": str(int(limit))}
+        if after:
+            params["after"] = after
+        return self._request(
+            "GET", "/api/v5/account/bills-archive", params=params, private=True,
+        )
+
     def get_asset_history_page(self, kind: str, *, after: str | None = None, limit: int = 100) -> dict:
         if kind not in {"deposit", "withdrawal"}:
             raise ValueError("kind must be deposit or withdrawal")
