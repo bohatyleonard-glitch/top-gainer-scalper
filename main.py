@@ -267,6 +267,34 @@ class ApexRSIConfigRequest(BaseModel):
     hma_period: int = Field(default=65, ge=2, le=200)
 
 
+class ExitSettingsRequest(BaseModel):
+    stop_loss_enabled: bool = True
+    stop_loss_pct: Decimal = Field(default=Decimal("2.55"), gt=0, le=50)
+    candle_sl_enabled: bool = False
+    candle_sl_lookback: int = Field(default=2, ge=1, le=3)
+    break_even_enabled: bool = True
+    break_even_activation_pct: Decimal = Field(default=Decimal("0.5"), gt=0, le=50)
+    break_even_reserve_pct: Decimal = Field(default=Decimal("0.45"), ge=0, le=50)
+    trailing_enabled: bool = True
+    trailing_activation_pct: Decimal = Field(default=Decimal("0.75"), gt=0, le=50)
+    trailing_gap_pct: Decimal = Field(default=Decimal("0.35"), gt=0, le=50)
+
+
+def _exit_settings_payload(settings: ExitSettings) -> dict[str, Any]:
+    return {
+        "stop_loss_enabled": settings.stop_loss_enabled,
+        "stop_loss_pct": str(settings.stop_loss_pct),
+        "candle_sl_enabled": settings.candle_sl_enabled,
+        "candle_sl_lookback": settings.candle_sl_lookback,
+        "break_even_enabled": settings.break_even_enabled,
+        "break_even_activation_pct": str(settings.break_even_activation_pct),
+        "break_even_reserve_pct": str(settings.break_even_reserve_pct),
+        "trailing_enabled": settings.trailing_enabled,
+        "trailing_activation_pct": str(settings.trailing_activation_pct),
+        "trailing_gap_pct": str(settings.trailing_gap_pct),
+    }
+
+
 class OrderRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     side: str = Field(pattern="^(BUY|SELL|buy|sell)$")
@@ -805,6 +833,34 @@ def _evaluate_apex_strategy_locked(instrument: str, timeframe: str) -> dict[str,
                 position.base_currency for position in positions if position.is_open
             }
         return _strategy.evaluate(instrument, timeframe)
+
+
+@app.get("/api/exit/settings")
+def get_exit_settings(_: str = Depends(require_dashboard_auth)):
+    if _exit_manager is None:
+        raise HTTPException(status_code=503, detail="Ochranný modul nie je inicializovaný.")
+    saved = _store.get_strategy_config("botko_exit_settings") if _store is not None else None
+    return {
+        "saved": saved is not None,
+        "settings": _exit_settings_payload(_exit_manager.settings),
+    }
+
+
+@app.put("/api/exit/settings")
+def update_exit_settings(payload: ExitSettingsRequest, _: str = Depends(require_dashboard_auth)):
+    if _exit_manager is None or _store is None:
+        raise HTTPException(status_code=503, detail="Trvalé úložisko ochranných nastavení nie je dostupné.")
+    try:
+        candidate = ExitSettings(**payload.model_dump())
+        with _strategy_lock:
+            _store.save_strategy_config(
+                "botko_exit_settings", _exit_settings_payload(candidate),
+                int(time.time() * 1000),
+            )
+            _exit_manager.settings = candidate
+        return {"status": "saved", "settings": _exit_settings_payload(candidate)}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/strategy/evaluate")
