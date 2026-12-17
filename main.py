@@ -654,11 +654,18 @@ async def strategy_execution_loop() -> None:
                 protection_ready = (
                     _position_protection is not None and _exit_order_coordinator is not None
                 )
-                enabled = gates_requested and accounting_ready and protection_ready
+                initial_stop_ready = (
+                    _exit_manager is not None and (
+                        _exit_manager.settings.stop_loss_enabled
+                        or _exit_manager.settings.candle_sl_enabled
+                    )
+                )
+                enabled = gates_requested and accounting_ready and protection_ready and initial_stop_ready
                 _runtime_status["strategy_execution_mode"] = (
                     "AUTO_DEMO" if enabled else
                     "BLOCKED_ACCOUNTING_NOT_READY" if gates_requested and not accounting_ready else
                     "BLOCKED_PROTECTION_NOT_READY" if gates_requested and not protection_ready else
+                    "BLOCKED_NO_INITIAL_STOP" if gates_requested and not initial_stop_ready else
                     "MONITOR_ONLY"
                 )
                 if instruments:
@@ -714,8 +721,13 @@ def snapshot() -> dict[str, Any]:
         "BOTKO_AUTO_TRADING_ENABLED", "BOTKO_ORDER_EXECUTION_ENABLED",
         "BOTKO_PROTECTIVE_EXIT_ENABLED",
     ))
+    initial_stop_ready = (
+        _exit_manager is not None and (
+            _exit_manager.settings.stop_loss_enabled or _exit_manager.settings.candle_sl_enabled
+        )
+    )
     auto_enabled = (
-        auto_requested and _accounting_ready()
+        auto_requested and _accounting_ready() and initial_stop_ready
         and _strategy is not None and _strategy_executor is not None
         and _order_service is not None and _position_protection is not None
         and _exit_order_coordinator is not None
