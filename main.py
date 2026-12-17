@@ -213,9 +213,12 @@ async def engine_monitor_loop() -> None:
                 _runtime_status["usdc"] = (usdc or {}).get("cashBal")
                 _runtime_status["available_usdc"] = (usdc or {}).get("availBal")
                 _runtime_status["account_connected"] = True
-            _runtime_status["last_error"] = None if _runtime_status["account_connected"] else (
-                "OKX API dostupné, ale účet/údaje nie sú pripravené." if health.get("ok") else health.get("message")
+            account_message = None if _runtime_status["account_connected"] else (
+                "OKX API je dostupné, ale DEMO účet alebo USDC zostatok sa nepodarilo načítať."
+                if health.get("ok") else health.get("message")
             )
+            _runtime_status["account_error"] = account_message
+            _runtime_status["last_error"] = account_message
         except asyncio.CancelledError:
             raise
         except Exception as exc:
