@@ -67,10 +67,10 @@ The synchronized multi-instrument simulator `ApexPortfolioBacktest` shares one U
 
 Run it with a comma-separated list of pairs:
 ```bash
-python scripts/backtest_portfolio.py --instruments SOL-USDC,SUI-USDC,DOGE-USDC,ADA-USDC,AVAX-USDC --since 2026-10-01
+python scripts/backtest_portfolio.py --top 20 --since 2026-10-01
 ```
 
-The portfolio CLI uses saved dashboard risk/strategy/exit settings when available. It accepts overrides such as `--balance`, `--max-order`, `--max-position`, `--max-exposure`, `--max-open-positions`, `--risk-per-trade`, `--usdc-reserve`, `--fee-per-side` and `--slippage-per-side`. It reads historical candles and instrument rules only; it never submits orders. Both backtest modes are historical simulations, not proof or guarantees of future profitability. Results must be checked across multiple market regimes and fee/slippage assumptions before drawing conclusions.
+By default, the portfolio CLI takes the current scanner-ranked TOP 20 from the account-enabled EEA SPOT/USDC universe. Use `--instruments SOL-USDC,SUI-USDC` to provide an explicit universe instead. The portfolio CLI uses saved dashboard risk/strategy/exit settings when available. It accepts overrides such as `--balance`, `--max-order`, `--max-position`, `--max-exposure`, `--max-open-positions`, `--risk-per-trade`, `--usdc-reserve`, `--fee-per-side` and `--slippage-per-side`. It reads historical candles and instrument rules only; it never submits orders. Both backtest modes are historical simulations, not proof or guarantees of future profitability. Results must be checked across multiple market regimes and fee/slippage assumptions before drawing conclusions.
 
 ## Required next phase before any automated DEMO trading
 1. Run APEX/Botko parity on recorded OKX candle fixtures and execute the single-pair and portfolio backtests across multiple market regimes. Compare fee assumptions with the actual OKX account fee schedule and test realistic slippage. No profitability claim is justified until those checks are complete.
