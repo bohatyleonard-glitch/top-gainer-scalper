@@ -292,6 +292,47 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(progress[0]["pages_fetched"], 1)
         self.assertEqual(progress[0]["fills_seen"], 100)
 
+
+    def test_accounting_order_queue_survives_restart_and_tracks_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "db.sqlite3"))
+            grouped = {
+                ("BTC-USDC", "o1"): [{"tradeId": "t1", "ordId": "o1"}],
+                ("ETH-USDC", "o2"): [{"tradeId": "t2", "ordId": "o2"}],
+            }
+            self.assertEqual(store.enqueue_accounting_orders(grouped, 1000), 2)
+            batch = store.list_accounting_orders(1)
+            self.assertEqual(len(batch), 1)
+            self.assertEqual(batch[0]["fills"][0]["tradeId"], "t1")
+            store.mark_accounting_order_failed("BTC-USDC", "o1", "temporary OKX error", 2000)
+            summary = store.accounting_order_queue_summary()
+            self.assertEqual(summary, {"total": 2, "completed": 0, "pending": 1, "failed": 1})
+            store.mark_accounting_order_complete("ETH-USDC", "o2", 3000)
+            self.assertEqual(store.accounting_order_queue_summary(),
+                             {"total": 2, "completed": 1, "pending": 0, "failed": 1})
+            self.assertEqual(store.accounting_order_queue_failures(1)[0]["last_error"], "temporary OKX error")
+
+    def test_recent_fills_reconciliation_processes_resumable_batches(self):
+        rows = [
+            {"instId": "BTC-USDC", "ordId": "o1", "billId": "b1", "tradeId": "t1"},
+            {"instId": "ETH-USDC", "ordId": "o2", "billId": "b2", "tradeId": "t2"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Mock()
+            client.get_fills_history_page.return_value = {"data": rows}
+            service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
+            service.sync_order = Mock(return_value={"complete": True, "fills_inserted": 1})
+            first = service.sync_recent_fills(days_back=1, max_orders_per_run=1)
+            self.assertFalse(first["complete"])
+            self.assertEqual(first["orders_reconciled"], 1)
+            self.assertEqual(first["orders_pending"], 1)
+            second = service.sync_recent_fills(days_back=1, max_orders_per_run=1)
+            self.assertTrue(second["complete"])
+            self.assertEqual(second["orders_reconciled"], 2)
+            self.assertEqual(second["orders_pending"], 0)
+            self.assertEqual(service.sync_order.call_count, 2)
+            self.assertIn("raw_fills", service.sync_order.call_args.kwargs)
+
     def test_fifo_multiple_buys_partial_sell_and_restart_replay(self):
         rows = [
             {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
