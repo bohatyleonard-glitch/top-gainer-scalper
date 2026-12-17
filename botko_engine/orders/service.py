@@ -36,14 +36,16 @@ class OrderOutcomeUnknown(OKXError):
 
 
 class OrderService:
-    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100")):
+    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100"), state_store=None):
         self.okx = okx_client
         self.accounting = accounting_service
+        self.state_store = state_store
         self.max_quote_per_order = Decimal(max_quote_per_order)
         if not self.max_quote_per_order.is_finite() or self.max_quote_per_order <= 0:
             raise ValueError("max_quote_per_order must be a positive finite amount")
         self._submission_lock = threading.Lock()
         self._last_submit_monotonic = 0.0
+        self._pending_client_order_id: str | None = None
 
     def reconcile_by_client_id(self, *, instrument: str, client_order_id: str) -> dict:
         """Resolve an uncertain POST using OKX clOrdId lookup; never places a new order."""
@@ -64,12 +66,23 @@ class OrderService:
 
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
+            unresolved = self.state_store.get_unresolved_order_intent() if self.state_store is not None else None
+            pending_id = (unresolved or {}).get("client_order_id") or self._pending_client_order_id
+            if pending_id:
+                raise ValueError(f"Existuje nevyjasnený DEMO príkaz clOrdId={pending_id}. Pred ďalšou objednávkou ho najprv zosúlaď s OKX.")
             now = time.monotonic()
             if now - self._last_submit_monotonic < 2.0:
                 raise ValueError("Bezpečnostná pauza: medzi manuálnymi DEMO objednávkami počkaj aspoň 2 sekundy.")
-            self._last_submit_monotonic = now
             return self._submit_limit_ioc(instrument=instrument, side=side, size=size, price=price)
 
+    def _mark_order_intent(self, client_order_id: str, status: str, *, order_id: str = "", error_code: str = "") -> None:
+        if status in {"PENDING", "UNKNOWN"}:
+            self._pending_client_order_id = client_order_id
+        elif self._pending_client_order_id == client_order_id:
+            self._pending_client_order_id = None
+        if self.state_store is not None:
+            self.state_store.update_order_intent(client_order_id, status=status, order_id=order_id,
+                                                 error_code=error_code, updated_at_ms=int(time.time() * 1000))
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         side = str(side or "").lower()
