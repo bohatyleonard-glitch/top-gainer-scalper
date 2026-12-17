@@ -33,6 +33,11 @@ class AccountingReadinessTests(unittest.TestCase):
     def test_allows_orders_only_after_fresh_complete_reconciliation(self):
         self.assertTrue(self.check(self.ready_state()))
 
+    def test_blocks_if_account_disconnects_after_recent_sync(self):
+        state = self.ready_state()
+        state["account_connected"] = False
+        self.assertFalse(self.check(state))
+
     def test_blocks_while_any_order_intent_is_unresolved(self):
         state = self.ready_state()
         state["pending_order_intents"] = 1
