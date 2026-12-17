@@ -100,8 +100,9 @@ async def lifespan(app: FastAPI):
             _client, _accounting_service, position_manager=_position_manager,
             max_quote_per_order=max_order,
         )
+    exit_manager = ExitManager()
     if _store is not None and _position_manager is not None:
-        _position_protection = PositionProtectionService(_position_manager, ExitManager(), _store)
+        _position_protection = PositionProtectionService(_position_manager, exit_manager, _store)
     if _order_service is not None and _position_protection is not None:
         _exit_order_coordinator = ExitOrderCoordinator(
             protection_service=_position_protection, order_service=_order_service,
@@ -142,7 +143,7 @@ async def lifespan(app: FastAPI):
             _strategy_executor = StrategyExecutionCoordinator(
                 strategy=_strategy, order_service=_order_service, okx_client=_client,
                 position_manager=_position_manager, risk_manager=_risk_manager,
-                stop_loss_pct=Decimal(os.getenv("BOTKO_STOP_LOSS_PCT", "2.55")),
+                stop_loss_pct=exit_manager.settings.stop_loss_pct,
             )
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
