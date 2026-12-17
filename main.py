@@ -108,7 +108,10 @@ async def lifespan(app: FastAPI):
             protection_service=_position_protection, order_service=_order_service,
         )
     if _client is not None:
-        _scanner = TopLiquidityScanner(_client, limit=20)
+        _scanner = TopLiquidityScanner(
+            _client, limit=20,
+            max_spread_pct=Decimal(os.getenv("BOTKO_SCANNER_MAX_SPREAD_PCT", "1.0")),
+        )
         # Each strategy owns its configuration; load APEX settings from persistent storage.
         apex_settings = Apex612Settings()
         if _store is not None:
@@ -352,7 +355,8 @@ async def scanner_loop() -> None:
                 _runtime_status["scanner_pairs"] = [
                     {**row, "quote_volume_24h_usdc": str(row["quote_volume_24h_usdc"]),
                      "last_price": str(row["last_price"]), "bid_price": str(row["bid_price"]),
-                     "ask_price": str(row["ask_price"])}
+                     "ask_price": str(row["ask_price"]),
+                     "spread_pct": str(row["spread_pct"])}
                     for row in rows
                 ]
                 _runtime_status["scanner_last_update_ms"] = int(time.time() * 1000)
