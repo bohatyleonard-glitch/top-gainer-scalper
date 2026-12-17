@@ -1,4 +1,6 @@
 import unittest
+import threading
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -62,6 +64,40 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
             now_ms=lambda: self.NOW, max_ticker_age_ms=10_000,
         )
         return coordinator, protection, orders
+
+    def test_pending_exit_execution_is_serialized_between_background_loops(self):
+        coordinator, _, _ = self.make_coordinator()
+        active = 0
+        maximum_active = 0
+        guard = threading.Lock()
+        results = []
+
+        def fake_execute(*, instrument, strategy_id=None):
+            nonlocal active, maximum_active
+            with guard:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            time.sleep(0.03)
+            with guard:
+                active -= 1
+            return SimpleNamespace(status="SERIALIZED")
+
+        coordinator._execute_pending_exit = fake_execute
+        threads = [
+            threading.Thread(
+                target=lambda: results.append(
+                    coordinator.execute_pending_exit(instrument="BTC-USDC", strategy_id="apex_612_rsi")
+                )
+            )
+            for _ in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(maximum_active, 1)
 
     def test_requires_persisted_exit_signal_before_sell(self):
         coordinator, _, orders = self.make_coordinator(protection_status="RESTORED")
