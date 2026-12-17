@@ -84,6 +84,17 @@ class OrderServiceTests(unittest.TestCase):
             service.submit_limit_ioc(instrument="BTC-USDC", side="buy", size="0.01", price="5000")
         okx.place_limit_ioc_order.assert_not_called()
 
+    def test_sell_above_buy_cap_is_allowed_to_reduce_position(self):
+        service, okx, _ = self.make_service()
+        okx.get_balance.return_value = {
+            "data": [{"details": [{"ccy": "BTC", "availBal": "1"}]}]
+        }
+        result = service.submit_limit_ioc(
+            instrument="BTC-USDC", side="sell", size="0.01", price="20000"
+        )
+        self.assertEqual(result["side"], "SELL")
+        okx.place_limit_ioc_order.assert_called_once()
+
     def test_sell_checks_base_balance(self):
         service, okx, _ = self.make_service()
         okx.get_balance.return_value = {"data": [{"details": [{"ccy": "BTC", "availBal": "0.02"}]}]}
