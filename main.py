@@ -77,13 +77,14 @@ _scanner: TopLiquidityScanner | None = None
 _position_manager: PositionManager | None = None
 _risk_manager: RiskManager | None = None
 _strategy_executor: StrategyExecutionCoordinator | None = None
+_exit_manager: ExitManager | None = None
 _strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _order_service, _strategy, _position_protection, _exit_order_coordinator, _scanner
-    global _position_manager, _risk_manager, _strategy_executor
+    global _position_manager, _risk_manager, _strategy_executor, _exit_manager
     if _store is not None:
         _position_manager = PositionManager(_store)
     if _client is not None and _store is not None and _accounting_service is not None:
@@ -100,20 +101,25 @@ async def lifespan(app: FastAPI):
             _client, _accounting_service, position_manager=_position_manager,
             max_quote_per_order=max_order,
         )
-    exit_manager = ExitManager(ExitSettings(
-        stop_loss_pct=Decimal(os.getenv("BOTKO_STOP_LOSS_PCT", "2.55")),
-        break_even_activation_pct=Decimal(os.getenv("BOTKO_BE_ACTIVATION_PCT", "0.5")),
-        break_even_reserve_pct=Decimal(os.getenv("BOTKO_BE_RESERVE_PCT", "0.45")),
-        trailing_activation_pct=Decimal(os.getenv("BOTKO_TTP_LOCK_PCT", "0.75")),
-        trailing_gap_pct=Decimal(os.getenv("BOTKO_TTP_GAP_PCT", "0.35")),
-        stop_loss_enabled=os.getenv("BOTKO_STOP_LOSS_ENABLED", "1").strip() == "1",
-        break_even_enabled=os.getenv("BOTKO_BE_ENABLED", "1").strip() == "1",
-        trailing_enabled=os.getenv("BOTKO_TTP_ENABLED", "1").strip() == "1",
-        candle_sl_enabled=os.getenv("BOTKO_CANDLE_SL_ENABLED", "0").strip() == "1",
-        candle_sl_lookback=int(os.getenv("BOTKO_CANDLE_SL_LOOKBACK", "2")),
-    ))
+    saved_exit = _store.get_strategy_config("botko_exit_settings") if _store is not None else None
+    if saved_exit is not None:
+        _exit_settings = ExitSettings(**saved_exit)
+    else:
+        _exit_settings = ExitSettings(
+            stop_loss_pct=Decimal(os.getenv("BOTKO_STOP_LOSS_PCT", "2.55")),
+            break_even_activation_pct=Decimal(os.getenv("BOTKO_BE_ACTIVATION_PCT", "0.5")),
+            break_even_reserve_pct=Decimal(os.getenv("BOTKO_BE_RESERVE_PCT", "0.45")),
+            trailing_activation_pct=Decimal(os.getenv("BOTKO_TTP_LOCK_PCT", "0.75")),
+            trailing_gap_pct=Decimal(os.getenv("BOTKO_TTP_GAP_PCT", "0.35")),
+            stop_loss_enabled=os.getenv("BOTKO_STOP_LOSS_ENABLED", "1").strip() == "1",
+            break_even_enabled=os.getenv("BOTKO_BE_ENABLED", "1").strip() == "1",
+            trailing_enabled=os.getenv("BOTKO_TTP_ENABLED", "1").strip() == "1",
+            candle_sl_enabled=os.getenv("BOTKO_CANDLE_SL_ENABLED", "0").strip() == "1",
+            candle_sl_lookback=int(os.getenv("BOTKO_CANDLE_SL_LOOKBACK", "2")),
+        )
+    _exit_manager = ExitManager(_exit_settings)
     if _store is not None and _position_manager is not None:
-        _position_protection = PositionProtectionService(_position_manager, exit_manager, _store)
+        _position_protection = PositionProtectionService(_position_manager, _exit_manager, _store)
     if _order_service is not None and _position_protection is not None:
         _exit_order_coordinator = ExitOrderCoordinator(
             protection_service=_position_protection, order_service=_order_service,
@@ -159,7 +165,7 @@ async def lifespan(app: FastAPI):
                 position_manager=_position_manager, risk_manager=_risk_manager,
                 protection_service=_position_protection,
                 exit_order_coordinator=_exit_order_coordinator,
-                stop_loss_pct=exit_manager.settings.stop_loss_pct,
+                stop_loss_pct=_exit_manager.settings.stop_loss_pct,
             )
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
