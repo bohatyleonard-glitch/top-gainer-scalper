@@ -1,0 +1,148 @@
+import unittest
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from botko_engine.risk import RiskLimits, RiskManager
+from botko_engine.strategy_execution import StrategyExecutionCoordinator, ExecutionBlocked
+
+
+class FakeStrategy:
+    def __init__(self, signal):
+        self.signal = signal
+    def evaluate(self, instrument, timeframe):
+        return dict(self.signal)
+
+
+class FakePositions:
+    def __init__(self, positions=None, strategy_position=None):
+        self.positions = positions or []
+        self.strategy_position = strategy_position or SimpleNamespace(
+            instrument="AAA-USDC", quantity=Decimal("0"), is_open=False
+        )
+    def get_positions(self):
+        return self.positions
+    def get_strategy_position(self, strategy_id, instrument):
+        return self.strategy_position
+
+
+class FakeOKX:
+    def __init__(self, now=1_800_000_000_000):
+        self.now = now
+        self.ticker = {"code": "0", "data": [{
+            "instId": "AAA-USDC", "askPx": "100", "bidPx": "99.5", "ts": str(now)
+        }]}
+        self.balance = {"code": "0", "data": [{"details": [
+            {"ccy": "USDC", "availBal": "500", "cashBal": "500"}
+        ]}]}
+        self.rules = {"lotSz": "0.001", "minSz": "0.001", "minNotional": "1"}
+    def require_account_allowed_usdc_spot_pair(self, pair):
+        if pair != "AAA-USDC":
+            raise ValueError("not allowed")
+        return pair
+    def get_ticker(self, pair):
+        return self.ticker
+    def get_balance(self, currency):
+        return self.balance
+    def get_instrument_rules(self, pair):
+        return self.rules
+
+
+class StrategyExecutionTests(unittest.TestCase):
+    def make(self, signal, positions=None, strategy_position=None, limits=None):
+        okx = FakeOKX()
+        orders = Mock()
+        orders.max_quote_per_order = Decimal("100")
+        orders.submit_limit_ioc.return_value = {"mode": "DEMO", "intent_status": "RECONCILED"}
+        manager = FakePositions(positions, strategy_position)
+        risk = RiskManager(limits or RiskLimits(
+            max_order_usdc=Decimal("100"), max_position_usdc=Decimal("250"),
+            max_total_exposure_usdc=Decimal("1000"), max_open_positions=4,
+            risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"),
+        ))
+        coordinator = StrategyExecutionCoordinator(
+            strategy=FakeStrategy(signal), order_service=orders, okx_client=okx,
+            position_manager=manager, risk_manager=risk, now_ms=lambda: okx.now,
+        )
+        return coordinator, orders, okx, manager
+
+    def test_buy_uses_fresh_ask_risk_limits_and_durable_signal_metadata(self):
+        signal = {
+            "buy": True, "sell": False, "signal": "BUY", "signal_candle_ts": "1700000000000",
+            "signal_candle_confirmed": True, "buy_zone": "BUY1 (35)",
+        }
+        coordinator, orders, _, _ = self.make(signal)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BUY_SUBMITTED")
+        kwargs = orders.submit_limit_ioc.call_args.kwargs
+        self.assertEqual(kwargs["side"], "buy")
+        self.assertEqual(kwargs["price"], "100")
+        self.assertEqual(kwargs["size"], "0.999")
+        self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
+        self.assertIn("1700000000000", kwargs["signal_id"])
+
+    def test_unconfirmed_signal_never_submits(self):
+        signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": False}
+        coordinator, orders, _, _ = self.make(signal)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BLOCKED_UNCONFIRMED_SIGNAL")
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_monitor_only_never_submits_even_for_valid_buy(self):
+        signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": True}
+        coordinator, orders, _, _ = self.make(signal)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=False)
+        self.assertEqual(result[0]["action"], "MONITOR_ONLY")
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_risk_manager_blocks_when_position_limit_reached(self):
+        signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": True}
+        other = SimpleNamespace(instrument="BBB-USDC", quantity=Decimal("1"), is_open=True)
+        limits = RiskLimits(max_order_usdc=Decimal("100"), max_position_usdc=Decimal("250"),
+                            max_total_exposure_usdc=Decimal("1000"), max_open_positions=1,
+                            risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"))
+        coordinator, orders, _, _ = self.make(signal, positions=[other], limits=limits)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BLOCKED")
+        self.assertIn("Maximum number", result[0]["error"])
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_stale_ticker_blocks_buy(self):
+        signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": True}
+        coordinator, orders, okx, _ = self.make(signal)
+        okx.ticker["data"][0]["ts"] = str(okx.now - 20_000)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BLOCKED")
+        self.assertIn("stale", result[0]["error"])
+        orders.submit_limit_ioc.assert_not_called()
+
+    def test_sell_is_limited_to_strategy_inventory_and_fee_reserve(self):
+        signal = {"sell": True, "signal": "SELL", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": True}
+        position = SimpleNamespace(instrument="AAA-USDC", quantity=Decimal("2"),
+                                   is_open=True)
+        coordinator, orders, _, _ = self.make(signal, strategy_position=position)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "SELL_SUBMITTED")
+        kwargs = orders.submit_limit_ioc.call_args.kwargs
+        self.assertEqual(kwargs["side"], "sell")
+        self.assertEqual(kwargs["price"], "99.5")
+        self.assertEqual(kwargs["size"], "1.98")
+        self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
+        self.assertIn("RSI_SELL", kwargs["signal_id"])
+
+    def test_sell_without_confirmed_strategy_inventory_is_blocked(self):
+        signal = {"sell": True, "signal": "SELL", "signal_candle_ts": "1700000000000",
+                  "signal_candle_confirmed": True}
+        coordinator, orders, _, _ = self.make(signal)
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BLOCKED")
+        orders.submit_limit_ioc.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
