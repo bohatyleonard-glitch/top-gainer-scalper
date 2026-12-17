@@ -381,6 +381,8 @@ class AccountingService:
                 local_bill_ids.add(str(row["billId"]))
 
         bill_keys = set(bill_groups)
+        bill_order_ids = {key[1] for key in bill_keys}
+        bill_trade_ids = {key[2] for key in bill_keys}
         local_keys = set(local_key_counts)
         matched_keys = bill_keys & local_keys
         bill_only = sorted(bill_keys - local_keys)
@@ -409,8 +411,8 @@ class AccountingService:
             "matched_local_fills": {
                 "local_fill_rows": len(local_rows),
                 "matched_bill_id_rows": sum(1 for row in local_rows if row.get("billId") and str(row.get("billId")) in bill_ids),
-                "matched_order_id_rows_legacy": sum(1 for row in local_rows if row.get("ordId") and any(k[1] == str(row.get("ordId")) for k in bill_keys)),
-                "matched_trade_id_rows_legacy": sum(1 for row in local_rows if row.get("tradeId") and any(k[2] == str(row.get("tradeId")) for k in bill_keys)),
+                "matched_order_id_rows_legacy": sum(1 for row in local_rows if row.get("ordId") and str(row.get("ordId")) in bill_order_ids),
+                "matched_trade_id_rows_legacy": sum(1 for row in local_rows if row.get("tradeId") and str(row.get("tradeId")) in bill_trade_ids),
                 "matched_compound_trade_keys": len(matched_keys),
                 "local_compound_trade_keys": len(local_keys),
                 "local_rows_with_duplicate_compound_key": sum(1 for count in local_key_counts.values() if count > 1),
