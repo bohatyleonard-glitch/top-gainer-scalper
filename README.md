@@ -15,9 +15,17 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - The autonomous cycle is **not approved or enabled**. `BOTKO_AUTO_TRADING_ENABLED`, `BOTKO_ORDER_EXECUTION_ENABLED` and `BOTKO_PROTECTIVE_EXIT_ENABLED` must all be explicitly `1` before the loop can submit orders; all default to `0`. No such flags have been enabled by this work. A confirmed BUY fill also creates its initial persisted protective stop before candle replay continues.
 - The original APEX 6.12 source contains an optional HMA 65 rising-slope BUY filter. Botko now includes the same optional HMA trend filter (configurable period 2–200); it remains disabled by default, matching the original source default.
 - A read-only TOP 20 liquidity scanner follows APEX's 24h quote-volume ranking and 500,000 USDC/day minimum, its excluded-symbol list and initial-symbol fallback. Every result is additionally filtered against the connected OKX EEA account's live SPOT/USDC allowlist, fresh ticker timestamps and a configurable 1% default bid-ask spread cap. The list is shown in the dashboard and never places orders.
-- APEX UI settings persistence, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
+- APEX visual dashboard and Telegram actions are not copied. Botko has its own dashboard with persistent RSI, exit-protection and portfolio-risk settings.
 - The Botko order service supports guarded limit IOC orders. The new execution coordinator can translate confirmed APEX signals into bounded DEMO IOC intents, but it remains disabled pending supervised end-to-end verification.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
+
+## Dashboard configuration
+The authenticated Botko dashboard exposes and persists three independent groups in SQLite:
+- APEX RSI signal settings.
+- Exit protection settings (SL, optional candle-wick SL, BE and TTP).
+- Portfolio risk settings (per-order, per-position, total USDC budget, parallel positions, risk percentage and reserve).
+
+The configured defaults are 100 USDC per order, 250 USDC per position, 1,000 USDC total Botko exposure and four open positions. The per-order cap can be raised in the dashboard if a larger allocation is intentionally required.
 
 ## Strategy defaults configured for Botko – APEX 6.12
 - RSI length 14.
@@ -38,9 +46,11 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The latest verified GitHub Actions run on the development branch passed **251 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
+The latest verified GitHub Actions run on the development branch passed **275 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
 
 Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
+
+Current market candles, ticker prices and the TOP 20 scanner come from OKX EEA public market data. A TradingView-specific feed adapter is **not** connected yet; do not assume the bot is reading TradingView's feed.
 
 ## Required next phase before any automated DEMO trading
 1. Run APEX/Botko parity on recorded OKX candle fixtures and build a fee/slippage-aware historical backtest. No profitability claim is justified until this is done.
