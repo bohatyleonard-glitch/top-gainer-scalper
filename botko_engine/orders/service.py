@@ -57,9 +57,16 @@ class OrderService:
         if len(rows) != 1:
             return {"resolved": False, "mode": "DEMO", "instrument": instrument,
                     "clOrdId": client_order_id, "message": "OKX zatiaľ nevrátilo jednoznačný order. Neodosielaj nový príkaz."}
-        order_id = str(rows[0].get("ordId") or "")
+        row = rows[0]
+        if str(row.get("instId") or instrument).upper() != instrument or str(row.get("clOrdId") or client_order_id) != client_order_id:
+            raise OKXError("OKX vrátilo order s odlišným instrumentom alebo clOrdId.")
+        order_id = str(row.get("ordId") or "")
         if not order_id:
             raise OKXError("OKX order detail nemá ordId; účtovníctvo ostáva neuzavreté.")
+        if self.state_store is not None and self.state_store.get_order_intent(client_order_id):
+            self.state_store.update_order_intent(client_order_id, status="RESOLVED", order_id=order_id, updated_at_ms=int(time.time() * 1000))
+        if self._pending_client_order_id == client_order_id:
+            self._pending_client_order_id = None
         accounting = self.accounting.sync_order(instrument, order_id)
         return {"resolved": True, "mode": "DEMO", "instrument": instrument,
                 "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting}
@@ -117,22 +124,32 @@ class OrderService:
             raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
 
         client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
-        # POST is intentionally never retried. If the response is ambiguous, caller must
-        # reconcile by clOrdId before any further order can be sent.
+        created_at_ms = int(time.time() * 1000)
+        if self.state_store is not None:
+            self.state_store.create_order_intent(client_order_id=client_id, instrument=instrument, side=side, created_at_ms=created_at_ms)
+        self._last_submit_monotonic = time.monotonic()
+        # POST is intentionally never retried. Ambiguous outcomes persist and block later orders.
         try:
             ack = self.okx.place_limit_ioc_order(instrument, side, _fmt(normalized_size), _fmt(normalized_price), client_id)
         except Exception as exc:
+            self._mark_order_intent(client_id, "UNKNOWN")
             raise OrderOutcomeUnknown(client_id) from exc
-        rows = ack.get("data") or []
-        if str(ack.get("code")) != "0" or len(rows) != 1:
+        if str(ack.get("code", "0")) != "0":
+            self._mark_order_intent(client_id, "REJECTED", error_code=str(ack.get("code") or ""))
             raise OKXError(f"OKX nepotvrdilo objednávku: {ack.get('msg', 'neznáma chyba')}")
+        rows = ack.get("data") or []
+        if len(rows) != 1:
+            self._mark_order_intent(client_id, "UNKNOWN")
+            raise OrderOutcomeUnknown(client_id)
         row = rows[0]
         if str(row.get("sCode") or "0") != "0":
+            self._mark_order_intent(client_id, "REJECTED", error_code=str(row.get("sCode") or ""))
             raise OKXError(f"OKX odmietlo objednávku: {row.get('sMsg', row.get('sCode'))}")
         order_id = str(row.get("ordId") or "")
         if not order_id:
-            # Keep clOrdId in error so an operator can reconcile this uncertain result.
-            raise OKXError(f"OKX nevrátilo ordId; pred ďalším pokusom over clOrdId={client_id} v OKX.")
+            self._mark_order_intent(client_id, "UNKNOWN")
+            raise OrderOutcomeUnknown(client_id)
+        self._mark_order_intent(client_id, "RESOLVED", order_id=order_id)
 
         sync = None
         try:
