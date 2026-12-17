@@ -491,7 +491,7 @@ class Apex612Strategy:
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
         coin = symbol.split("-")[0]
         self.active_positions.discard(coin)
-        self.last_trade_time[coin] = time.time()
+        self.last_trade_time[coin] = self.clock()
         if candle_ts:
             self.last_sell_candle[coin] = candle_ts
         self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
