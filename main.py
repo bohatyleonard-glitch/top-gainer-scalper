@@ -49,6 +49,7 @@ from botko_engine.positions import PositionManager
 from botko_engine.exit_manager import ExitManager
 from botko_engine.position_protection import PositionProtectionService
 from botko_engine.candle_replay import confirmed_candles_after_entry
+from botko_engine.exit_order_coordinator import ExitOrderCoordinator
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -58,19 +59,20 @@ _runtime_status: dict[str, Any] = {
     "fills_inserted": 0, "movements_inserted": 0,
     "protection_open_positions": 0, "protection_protected_positions": 0,
     "protection_exit_signals": 0, "protection_last_update_ms": None,
-    "protection_error": None,
+    "protection_error": None, "protection_exit_order_status": "DISABLED",
     "pending_order_intents": 0, "last_order_intent_reconcile_ms": None,
     "order_intent_reconcile_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
 _position_protection: PositionProtectionService | None = None
+_exit_order_coordinator: ExitOrderCoordinator | None = None
 _strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _order_service, _strategy, _position_protection
+    global _order_service, _strategy, _position_protection, _exit_order_coordinator
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
         _order_service = OrderService(
@@ -79,6 +81,10 @@ async def lifespan(app: FastAPI):
         )
     if _store is not None:
         _position_protection = PositionProtectionService(PositionManager(_store), ExitManager(), _store)
+    if _order_service is not None and _position_protection is not None:
+        _exit_order_coordinator = ExitOrderCoordinator(
+            protection_service=_position_protection, order_service=_order_service,
+        )
     if _client is not None:
         # Each strategy owns its configuration; load APEX settings from persistent storage.
         apex_settings = Apex612Settings()
@@ -340,8 +346,17 @@ async def position_protection_loop() -> None:
                 if reconciliation.status == "BLOCKED":
                     blocked_count += 1
                     continue
-                if reconciliation.status in {"EXIT_SIGNAL_PENDING"}:
+                if reconciliation.status == "EXIT_SIGNAL_PENDING":
                     exit_count += 1
+                    if (_exit_order_coordinator is not None
+                            and os.getenv("BOTKO_PROTECTIVE_EXIT_ENABLED", "0").strip() == "1"):
+                        exit_result = await asyncio.to_thread(
+                            _exit_order_coordinator.execute_pending_exit,
+                            instrument=pair, strategy_id=strategy_id,
+                        )
+                        _runtime_status["protection_exit_order_status"] = exit_result.status
+                    else:
+                        _runtime_status["protection_exit_order_status"] = "DISABLED"
                     continue
 
                 entry_ts = await asyncio.to_thread(
@@ -378,6 +393,15 @@ async def position_protection_loop() -> None:
                         protected_count += 1
                     elif result.status == "EXIT_SIGNAL":
                         exit_count += 1
+                        if (_exit_order_coordinator is not None
+                                and os.getenv("BOTKO_PROTECTIVE_EXIT_ENABLED", "0").strip() == "1"):
+                            exit_result = await asyncio.to_thread(
+                                _exit_order_coordinator.execute_pending_exit,
+                                instrument=pair, strategy_id=strategy_id,
+                            )
+                            _runtime_status["protection_exit_order_status"] = exit_result.status
+                        else:
+                            _runtime_status["protection_exit_order_status"] = "DISABLED"
                         break
                     elif result.status in {"BLOCKED", "UNPROTECTED"}:
                         blocked_count += 1
@@ -439,6 +463,7 @@ def snapshot() -> dict[str, Any]:
         "protection_open_positions": _runtime_status.get("protection_open_positions", 0),
         "protection_protected_positions": _runtime_status.get("protection_protected_positions", 0),
         "protection_exit_signals": _runtime_status.get("protection_exit_signals", 0),
+        "protection_exit_order_status": _runtime_status.get("protection_exit_order_status", "DISABLED"),
         "protection_last_update_ms": _runtime_status.get("protection_last_update_ms"),
         "protection_error": _runtime_status.get("protection_error"),
     }
