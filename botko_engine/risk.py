@@ -30,7 +30,7 @@ class RiskLimits:
 
     max_order_usdc: Decimal = Decimal("100")
     max_position_usdc: Decimal = Decimal("250")
-    max_total_exposure_usdc: Decimal = Decimal("500")
+    max_total_exposure_usdc: Decimal = Decimal("1000")
     max_open_positions: int = 4
     risk_per_trade_pct: Decimal = Decimal("1")
     usdc_reserve_pct: Decimal = Decimal("1")
