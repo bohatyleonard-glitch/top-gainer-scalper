@@ -601,6 +601,10 @@ async def strategy_execution_loop() -> None:
                 _runtime_status["strategy_execution_error"] = None
             else:
                 _runtime_status["strategy_execution_mode"] = "MONITOR_ONLY"
+                _runtime_status["strategy_signals"] = []
+                _runtime_status["strategy_execution_error"] = (
+                    "OKX DEMO account is not connected; no current strategy evaluation is available."
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
