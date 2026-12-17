@@ -71,6 +71,20 @@ class TopLiquidityScannerTests(unittest.TestCase):
         ).scan()
         self.assertEqual([row["instrument"] for row in result], ["CCC-USDC", "BBB-USDC"])
 
+    def test_excludes_pairs_with_excessive_bid_ask_spread(self):
+        client = FakeOKX(
+            {"AAA-USDC", "BBB-USDC"},
+            {"code": "0", "data": [
+                self.ticker("AAA-USDC", "500", bid="1", ask="1.005"),
+                self.ticker("BBB-USDC", "900", bid="1", ask="1.05"),
+            ]},
+        )
+        result = TopLiquidityScanner(
+            client, max_spread_pct=Decimal("1.0"), now_ms=lambda: self.now,
+        ).scan()
+        self.assertEqual([row["instrument"] for row in result], ["AAA-USDC"])
+        self.assertLessEqual(result[0]["spread_pct"], Decimal("1.0"))
+
     def test_empty_allowlist_does_not_fetch_tickers(self):
         client = FakeOKX(set(), {"code": "0", "data": []})
         self.assertEqual(TopLiquidityScanner(client).scan(), [])
