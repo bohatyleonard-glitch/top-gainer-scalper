@@ -294,6 +294,10 @@ class Apex612Strategy:
         elif crossed:
             if coin in self.active_positions:
                 block = "Token už je nakúpený"
+            elif self.last_sell_candle.get(coin) == candle_ts:
+                # A confirmed candle that caused a SELL cannot also authorize
+                # a fresh BUY later when the wall-clock cooldown expires.
+                block = "Čakám na novú potvrdenú sviečku po predaji"
             elif self.last_buy_candle.get(coin) == candle_ts:
                 block = "Čakám na nový RSI BUY signál po predaji"
             elif s.require_fresh_buy_after_exit and self.awaiting_fresh_buy.get(coin, False):
