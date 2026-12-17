@@ -114,5 +114,18 @@ class StrategyStatePersistenceTests(unittest.TestCase):
             self.assertGreater(restarted.last_trade_time["ETH"], 0)
 
 
+    def test_strategy_state_isolated_by_strategy_and_asset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_strategy_state("APEX_612_RSI_3ZONES", "sol", {"awaiting_fresh_buy": True}, 1000)
+            store.save_strategy_state("OTHER_STRATEGY", "SOL", {"awaiting_fresh_buy": False}, 2000)
+            store.save_strategy_state("APEX_612_RSI_3ZONES", "eth", {"awaiting_fresh_buy": False}, 3000)
+
+            states = store.load_strategy_states("APEX_612_RSI_3ZONES")
+            self.assertEqual(set(states), {"SOL", "ETH"})
+            self.assertTrue(states["SOL"]["awaiting_fresh_buy"])
+            self.assertFalse(states["ETH"]["awaiting_fresh_buy"])
+
+
 if __name__ == "__main__":
     unittest.main()
