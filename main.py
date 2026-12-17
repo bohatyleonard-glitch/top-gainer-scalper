@@ -52,7 +52,7 @@ _runtime_status: dict[str, Any] = {
     "last_accounting_sync_ms": None, "accounting_error": None,
     "fills_inserted": 0, "movements_inserted": 0,
     "last_order_recovery_ms": None, "order_recovery_error": None,
-    "unresolved_order": None,
+    "unresolved_order": None, "archive_recovery_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
@@ -129,6 +129,11 @@ try:
         if not _store.get_engine_settings():
             _store.save_engine_settings(defaults, int(time.time() * 1000))
         _accounting_service = AccountingService(_client, _store)
+        try:
+            _accounting_service.rebuild_monthly_archives()
+        except Exception as archive_exc:
+            # Archive repair must never make the authoritative SQLite ledger unavailable.
+            _runtime_status["archive_recovery_error"] = type(archive_exc).__name__
     except Exception as store_exc:
         _store_error = type(store_exc).__name__
 except Exception as exc:
