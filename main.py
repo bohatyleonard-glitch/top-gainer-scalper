@@ -466,7 +466,7 @@ def download_tax_archive(month: str, _: str = Depends(require_dashboard_auth)):
     if _accounting_service is None:
         raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
     try:
-        content = _accounting_service.export_tax_csv(month)
+        content = _accounting_service.read_tax_archive(month)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     filename = f"botko_okx_{month}.csv"
@@ -499,7 +499,7 @@ def download_movement_archive(month: str, _: str = Depends(require_dashboard_aut
     if _accounting_service is None:
         raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
     try:
-        content = _accounting_service.export_movements_csv(month)
+        content = _accounting_service.read_movement_archive(month)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     filename = f"botko_movements_{month}.csv"
