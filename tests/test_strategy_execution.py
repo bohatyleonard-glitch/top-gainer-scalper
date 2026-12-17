@@ -28,6 +28,8 @@ class FakePositions:
         return self.strategy_position
     def get_strategy_positions(self, strategy_id):
         return [self.strategy_position] if self.strategy_position.is_open else []
+    def get_strategy_position_entry_timestamp_ms(self, strategy_id, instrument):
+        return 1_700_000_000_000
 
 
 class FakeOKX:
@@ -95,6 +97,29 @@ class StrategyExecutionTests(unittest.TestCase):
         self.assertEqual(kwargs["size"], "1")
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertIn("1700000000000", kwargs["signal_id"])
+
+    def test_reconciled_buy_fill_initializes_protection_immediately(self):
+        signal = {
+            "buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+            "signal_candle_confirmed": True, "buy_zone": "BUY1 (35)",
+        }
+        open_position = SimpleNamespace(
+            instrument="AAA-USDC", base_currency="AAA",
+            quantity=Decimal("1"), is_open=True,
+        )
+        coordinator, orders, _, manager, doubles = self.make(
+            signal, strategy_position=open_position,
+        )
+        protection, _ = doubles
+        protection.store.get_exit_state.return_value = None
+        protection.initialize_for_position.return_value = SimpleNamespace(
+            status="RESTORED", reason="Initial stop persisted",
+        )
+        result = coordinator._submit_buy("AAA-USDC", signal)
+        self.assertEqual(result["protection_status"], "RESTORED")
+        protection.initialize_for_position.assert_called_once()
+        kwargs = protection.initialize_for_position.call_args.kwargs
+        self.assertEqual(kwargs["entry_timestamp_ms"], 1_700_000_000_000)
 
     def test_unconfirmed_signal_never_submits(self):
         signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
