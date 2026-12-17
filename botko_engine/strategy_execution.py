@@ -153,7 +153,7 @@ class StrategyExecutionCoordinator:
             raise ExecutionBlocked("Position protection and exit coordinator are required before BUY")
         price = self._fresh_price(instrument, "buy")
         candle_payload = self._initial_candle_payload(instrument, "15m")
-        candle_type = getattr(self.strategy.settings, "candle_type", "normal")
+        candle_type = getattr(getattr(self.strategy, "settings", None), "candle_type", "normal")
         exit_settings = self.protection.exits.settings
         initial_stop = self.protection.exits.initial_stop_price(
             entry_price=price, candle_payload=candle_payload,
@@ -245,7 +245,7 @@ class StrategyExecutionCoordinator:
                 entry_timestamp_ms=entry_ts, interval_ms=900_000,
                 updated_at_ms=self.now_ms(),
                 candle_payload=self._initial_candle_payload(instrument, "15m"),
-                candle_type=getattr(self.strategy.settings, "candle_type", "normal"),
+                candle_type=getattr(getattr(self.strategy, "settings", None), "candle_type", "normal"),
             )
             if initialized.status not in {"RESTORED", "EXIT_SIGNAL_PENDING"}:
                 raise ExecutionBlocked("Initial protective stop could not be persisted")
