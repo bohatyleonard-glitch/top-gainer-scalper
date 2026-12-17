@@ -46,8 +46,10 @@ class RiskLimits:
             raise ValueError("max_order_usdc cannot exceed max_position_usdc")
         if self.max_position_usdc > self.max_total_exposure_usdc:
             raise ValueError("max_position_usdc cannot exceed max_total_exposure_usdc")
-        if isinstance(self.max_open_positions, bool) or int(self.max_open_positions) < 1:
-            raise ValueError("max_open_positions must be at least 1")
+        if (isinstance(self.max_open_positions, bool)
+                or int(self.max_open_positions) < 1
+                or int(self.max_open_positions) > 10):
+            raise ValueError("max_open_positions must be between 1 and 10")
         object.__setattr__(self, "max_open_positions", int(self.max_open_positions))
         if self.risk_per_trade_pct > 100 or self.usdc_reserve_pct >= 100:
             raise ValueError("Risk percentages are outside their valid range")
