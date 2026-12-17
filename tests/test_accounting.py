@@ -242,6 +242,37 @@ class AccountingTests(unittest.TestCase):
             service.sync_order.assert_called_once_with("BTC-USDC", "o1")
 
 
+    def test_recent_fills_sync_splits_saturated_time_window(self):
+        calls = []
+        full_page = [{
+            "instId": "BTC-USDC", "ordId": "o-dense", "billId": f"b{i}", "tradeId": f"t{i}"
+        } for i in range(100)]
+        left_row = {"instId": "BTC-USDC", "ordId": "o-left", "billId": "left", "tradeId": "tl"}
+        right_row = {"instId": "ETH-USDC", "ordId": "o-right", "billId": "right", "tradeId": "tr"}
+
+        def pages(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return {"data": full_page}
+            if len(calls) == 2:
+                return {"data": [left_row]}
+            return {"data": [right_row]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Mock()
+            client.get_fills_history_page.side_effect = pages
+            service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
+            service.sync_order = Mock(return_value={"fills_inserted": 1})
+            result = service.sync_recent_fills(days_back=1, max_pages=1)
+
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["fills_seen"], 2)
+        self.assertEqual(result["orders_seen"], 2)
+        self.assertEqual(service.sync_order.call_count, 2)
+        self.assertTrue(all("begin" in call and "end" in call for call in calls))
+        self.assertEqual(int(calls[1]["end"]) + 1, int(calls[2]["begin"]))
+
+
     def test_fifo_multiple_buys_partial_sell_and_restart_replay(self):
         rows = [
             {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
