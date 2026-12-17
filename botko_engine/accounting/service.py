@@ -722,6 +722,7 @@ class AccountingService:
         local_scanned: set[tuple[str, str, str]] = set()
         local_remaining: set[tuple[str, str, str]] = set()
         local_outside: set[tuple[str, str, str]] = set()
+        local_other_archive: set[tuple[str, str, str]] = set()
         local_unknown: set[tuple[str, str, str]] = set()
         for key, group in local_groups.items():
             timestamps = []
@@ -734,13 +735,16 @@ class AccountingService:
                     pass
             if not timestamps:
                 local_unknown.add(key)
-            elif any(requested_begin_ms <= value <= requested_end_ms for value in timestamps):
-                if any(requested_begin_ms <= value <= scanned_end_ms for value in timestamps):
-                    local_scanned.add(key)
-                else:
-                    local_remaining.add(key)
-            else:
+            elif not any(archive_floor_ms <= value <= now_ms for value in timestamps):
                 local_outside.add(key)
+            elif any(requested_begin_ms <= value <= scanned_end_ms for value in timestamps):
+                local_scanned.add(key)
+            elif any(max(requested_begin_ms, scanned_end_ms + 1) <= value <= requested_end_ms for value in timestamps):
+                local_remaining.add(key)
+            else:
+                # A continuation request may start after earlier chunks already
+                # scanned; these fills are in the archive but outside this chunk.
+                local_other_archive.add(key)
 
         bill_keys = set(bill_groups)
         matched = bill_keys & local_groups.keys()
@@ -774,6 +778,7 @@ class AccountingService:
             "local_trade_groups_in_scanned_window": len(local_scanned),
             "local_trade_groups_remaining_unscanned": len(local_remaining),
             "local_trade_groups_outside_archive_window": len(local_outside),
+            "local_trade_groups_in_other_scanned_chunks": len(local_other_archive),
             "local_trade_groups_with_unknown_time": len(local_unknown),
             "matched_trade_groups": len(matched),
             "okx_groups_without_local_fill": len(bill_only),
