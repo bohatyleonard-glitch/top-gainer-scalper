@@ -716,7 +716,9 @@ def snapshot() -> dict[str, Any]:
     ))
     auto_enabled = (
         auto_requested and _accounting_ready()
-        and _position_protection is not None and _exit_order_coordinator is not None
+        and _strategy is not None and _strategy_executor is not None
+        and _order_service is not None and _position_protection is not None
+        and _exit_order_coordinator is not None
     )
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
