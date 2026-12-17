@@ -11,6 +11,7 @@ import threading
 import time
 import json
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 import requests
