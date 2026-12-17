@@ -10,7 +10,7 @@ def row(ts, high="101", low="99", confirm="1"):
 class ConfirmedCandleReplayTests(unittest.TestCase):
     def test_skips_candle_containing_fill_and_returns_later_confirmed_candles_oldest_first(self):
         payload = {"code": "0", "data": [
-            row(1_800_000), row(900_000), row(0), row(2_700_000, confirm="0")
+            row(1_800_000), row(900_000), row(100_000), row(2_700_000, confirm="0")
         ]}
         candles = confirmed_candles_after_entry(
             payload, entry_timestamp_ms=1_000_000, interval_ms=900_000,
