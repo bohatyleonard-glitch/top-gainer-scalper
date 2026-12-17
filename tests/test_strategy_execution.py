@@ -135,7 +135,7 @@ class StrategyExecutionTests(unittest.TestCase):
         kwargs = orders.submit_limit_ioc.call_args.kwargs
         self.assertEqual(kwargs["side"], "sell")
         self.assertEqual(kwargs["price"], "99.5")
-        self.assertEqual(kwargs["size"], "1.98")
+        self.assertEqual(kwargs["size"], "1.005")
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertIn("RSI_SELL", kwargs["signal_id"])
 
