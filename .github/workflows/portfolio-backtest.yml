@@ -104,7 +104,7 @@ jobs:
               raise SystemExit("backtest-trigger.json must contain exactly: " + ", ".join(sorted(required)))
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               for key, value in config.items():
-                  env.write(f"BACKTEST_{key.upper()}={value}\\n")
+                  env.write(f"BACKTEST_{key.upper()}={value}\n")
           PY
       - name: Load parameters from manual dispatch inputs
         if: github.event_name == 'workflow_dispatch'
@@ -152,7 +152,7 @@ jobs:
             --max-order "$BACKTEST_MAX_ORDER" \
             --max-position "$BACKTEST_MAX_POSITION" \
             --max-exposure "$BACKTEST_MAX_EXPOSURE" \
-            --max-open-positions "$BACKTEST_MAX_POSITIONS" \
+            --max-open-positions "$BACKTEST_MAX_OPEN_POSITIONS" \
             --risk-per-trade "$BACKTEST_RISK_PER_TRADE" \
             --usdc-reserve "$BACKTEST_USDC_RESERVE" \
             --fee-per-side "$BACKTEST_FEE_PER_SIDE" \
