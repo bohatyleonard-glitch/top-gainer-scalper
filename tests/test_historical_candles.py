@@ -59,8 +59,8 @@ class HistoricalCandleTests(unittest.TestCase):
 
     def test_excludes_unconfirmed_rows_from_backtest_history(self):
         client = FakeHistoryClient([
-            {"code": "0", "data": [candle(3000, "0"), candle(1800000)]},
-            {"code": "0", "data": [candle(900000), candle(0)]},
+            {"code": "0", "data": [candle(2700000, "0"), candle(1800000)]},
+            {"code": "0", "data": [candle(900000), candle(1)]},
         ])
         with patch("botko_engine.exchanges.okx_client.time.sleep"):
             result = client.fetch_historical_candles(
