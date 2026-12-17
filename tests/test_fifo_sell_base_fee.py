@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 
@@ -22,8 +23,8 @@ class FIFOSellBaseFeeTests(unittest.TestCase):
 
         result = calculate_fifo_realized_pnl(rows)["BTC-USDC:sell-1"]
 
-        self.assertEqual(result["cost_basis_usdc"], "100")
-        self.assertEqual(result["realized_pnl_usdc"], "18.80")
+        self.assertEqual(Decimal(result["cost_basis_usdc"]), Decimal("100"))
+        self.assertEqual(Decimal(result["realized_pnl_usdc"]), Decimal("18.80"))
         self.assertEqual(result["status"], "CONFIRMED")
 
 
