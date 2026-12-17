@@ -27,6 +27,8 @@ class ExitSettings:
     stop_loss_enabled: bool = True
     break_even_enabled: bool = True
     trailing_enabled: bool = True
+    candle_sl_enabled: bool = False
+    candle_sl_lookback: int = 2
 
     def __post_init__(self):
         for name in (
@@ -42,6 +44,11 @@ class ExitSettings:
             raise ValueError("Break-even reserve must be below its activation threshold")
         if self.trailing_gap_pct >= self.trailing_activation_pct:
             raise ValueError("Trailing gap must be below its activation threshold")
+        if isinstance(self.candle_sl_lookback, bool) or not 1 <= int(self.candle_sl_lookback) <= 3:
+            raise ValueError("Candle wick SL lookback must be between 1 and 3")
+        if not isinstance(self.candle_sl_enabled, bool):
+            raise ValueError("candle_sl_enabled must be boolean")
+        object.__setattr__(self, "candle_sl_lookback", int(self.candle_sl_lookback))
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,63 @@ class ExitManager:
 
     def __init__(self, settings: ExitSettings | None = None):
         self.settings = settings or ExitSettings()
+
+    def initial_stop_price(
+        self, *, entry_price, candle_payload: dict | None = None,
+        entry_timestamp_ms: int, candle_type: str = "normal",
+    ) -> Decimal:
+        """Reproduce APEX's optional lowest-wick stop, falling back to percentage SL."""
+        entry = _decimal(entry_price, "entry_price")
+        settings = self.settings
+        if settings.candle_sl_enabled:
+            rows = candle_payload.get("data") if isinstance(candle_payload, dict) and str(
+                candle_payload.get("code")
+            ) == "0" else None
+            confirmed = []
+            if isinstance(rows, list):
+                for row in reversed(rows):
+                    if not isinstance(row, (list, tuple)) or len(row) < 9:
+                        continue
+                    try:
+                        ts = int(str(row[0]))
+                        low = _decimal(row[3], "candle low")
+                        open_price = _decimal(row[1], "candle open")
+                        high = _decimal(row[2], "candle high")
+                        close = _decimal(row[4], "candle close")
+                    except (ValueError, TypeError):
+                        continue
+                    if (str(ts) != str(row[0]) or ts > entry_timestamp_ms
+                            or str(row[8]) != "1" or high < max(open_price, low, close)
+                            or low > min(open_price, high, close)):
+                        continue
+                    confirmed.append({
+                        "timestamp_ms": ts, "open": open_price, "high": high,
+                        "low": low, "close": close,
+                    })
+            if len(confirmed) >= settings.candle_sl_lookback:
+                if str(candle_type or "normal").lower() in {"heikin_ashi", "heikin-ashi", "ha"}:
+                    ha_lows = []
+                    previous_open = None
+                    previous_close = None
+                    for candle in confirmed:
+                        ha_close = (candle["open"] + candle["high"] + candle["low"] + candle["close"]) / Decimal("4")
+                        ha_open = (
+                            (candle["open"] + candle["close"]) / Decimal("2")
+                            if previous_open is None else
+                            (previous_open + previous_close) / Decimal("2")
+                        )
+                        ha_lows.append(min(candle["low"], ha_open, ha_close))
+                        previous_open, previous_close = ha_open, ha_close
+                    lowest_wick = min(ha_lows[-settings.candle_sl_lookback:])
+                else:
+                    lowest_wick = min(
+                        candle["low"] for candle in confirmed[-settings.candle_sl_lookback:]
+                    )
+                if Decimal("0") < lowest_wick < entry:
+                    return lowest_wick
+        if settings.stop_loss_enabled:
+            return entry * (Decimal("1") - settings.stop_loss_pct / Decimal("100"))
+        return Decimal("0")
 
     def evaluate(
         self,
