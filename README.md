@@ -46,7 +46,7 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The latest verified GitHub Actions run on the development branch passed **285 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
+The latest verified GitHub Actions run on the development branch passed **295 automated unit tests** before the portfolio CLI and ranking-order refinements. Re-check the latest CI run for the final count. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
 
 Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
 
@@ -61,10 +61,19 @@ Run with OKX EEA DEMO credentials configured (the script reads historical candle
 python scripts/backtest_apex.py --instrument SOL-USDC --since 2026-10-01
 ```
 
-Optional inputs: `--until`, `--balance`, `--order-size`, `--fee-per-side` and `--slippage-per-side`. Defaults are 1,000 USDC simulated balance, 100 USDC per entry, 0.1% fee per side and 0.05% adverse slippage per side. The current backtester is single-instrument and fixed-notional; it is not a portfolio-level simulation of all TOP 20 pairs or proof of future profitability. Results must be checked across multiple market regimes and against actual OKX fee settings before drawing conclusions.
+Optional inputs: `--until`, `--balance`, `--order-size`, `--fee-per-side` and `--slippage-per-side`. Defaults are 1,000 USDC simulated balance, 100 USDC per entry, 0.1% fee per side and 0.05% adverse slippage per side.
+
+The synchronized multi-instrument simulator `ApexPortfolioBacktest` shares one USDC cash balance across all selected instruments. It applies the configured order cap, per-instrument cap, total portfolio exposure, 1–10 concurrent-position limit, risk-per-trade percentage and USDC reserve. It requires the same complete, confirmed 15m timestamps for every pair, uses the account-enabled EEA SPOT/USDC allowlist, loads each pair's OKX lot/minimum-size rules, and executes confirmed signals no earlier than the next candle open. Simultaneous BUY signals use the caller's instrument order as the deterministic priority (pass the scanner-ranked order).
+
+Run it with a comma-separated list of pairs:
+```bash
+python scripts/backtest_portfolio.py --instruments SOL-USDC,SUI-USDC,DOGE-USDC,ADA-USDC,AVAX-USDC --since 2026-10-01
+```
+
+The portfolio CLI uses saved dashboard risk/strategy/exit settings when available. It accepts overrides such as `--balance`, `--max-order`, `--max-position`, `--max-exposure`, `--max-open-positions`, `--risk-per-trade`, `--usdc-reserve`, `--fee-per-side` and `--slippage-per-side`. It reads historical candles and instrument rules only; it never submits orders. Both backtest modes are historical simulations, not proof or guarantees of future profitability. Results must be checked across multiple market regimes and fee/slippage assumptions before drawing conclusions.
 
 ## Required next phase before any automated DEMO trading
-1. Run APEX/Botko parity on recorded OKX candle fixtures, then evaluate the single-pair backtest across multiple market regimes and extend it to a portfolio-level TOP 20 simulation. Use the actual OKX fee schedule and realistic slippage assumptions. No profitability claim is justified until those checks are complete.
+1. Run APEX/Botko parity on recorded OKX candle fixtures and execute the single-pair and portfolio backtests across multiple market regimes. Compare fee assumptions with the actual OKX account fee schedule and test realistic slippage. No profitability claim is justified until those checks are complete.
 2. Run a supervised OKX EEA DEMO integration test covering account allowlist, IOC acknowledgements, partial fills, zero fills, timeout/unknown POST, and restart recovery.
 3. Verify that every BUY/SELL fill, fee currency, net base quantity, `ordId`, `clOrdId` and `tradeId` is reflected correctly in SQLite and the exported CSV.
 4. Validate monthly tax CSV against real OKX DEMO exports and the intended Blockpit import format.
