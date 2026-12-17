@@ -132,6 +132,15 @@ class StrategyExecutionCoordinator:
             raise ExecutionBlocked("USDC equity cannot be established from cash and confirmed Botko positions")
         return available, equity, len(positions), exposure, pair_exposure
 
+    def _initial_candle_payload(self, instrument: str, timeframe: str):
+        if self.protection is None or not self.protection.exits.settings.candle_sl_enabled:
+            return None
+        try:
+            return self.okx.get_candles(instrument, timeframe, 50)
+        except Exception:
+            # The APEX source falls back to percentage SL when wick history is unavailable.
+            return None
+
     def _submit_buy(self, instrument: str, signal: dict) -> dict:
         signal_ts = str(signal.get("signal_candle_ts") or "")
         if not signal_ts.isdigit() or int(signal_ts) <= 0:
@@ -186,6 +195,8 @@ class StrategyExecutionCoordinator:
                             instrument, strategy_id=self.STRATEGY_ID,
                             entry_timestamp_ms=entry_ts, interval_ms=900_000,
                             updated_at_ms=self.now_ms(),
+                            candle_payload=self._initial_candle_payload(instrument, "15m"),
+                            candle_type=getattr(self.strategy.settings, "candle_type", "normal"),
                         )
                     )
                     submitted["protection_status"] = protected.status
@@ -220,6 +231,8 @@ class StrategyExecutionCoordinator:
                 instrument, strategy_id=self.STRATEGY_ID,
                 entry_timestamp_ms=entry_ts, interval_ms=900_000,
                 updated_at_ms=self.now_ms(),
+                candle_payload=self._initial_candle_payload(instrument, "15m"),
+                candle_type=getattr(self.strategy.settings, "candle_type", "normal"),
             )
             if initialized.status not in {"RESTORED", "EXIT_SIGNAL_PENDING"}:
                 raise ExecutionBlocked("Initial protective stop could not be persisted")
