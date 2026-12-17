@@ -204,10 +204,18 @@ class AccountingService:
             timestamp = int(row.get("timestamp_ms") or 0)
             dt = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc)
             date_text = dt.strftime("%d.%m.%Y %H:%M:%S")
+            rebate = Decimal(row.get("rebate") or "0")
+            rebate_currency = str(row.get("rebate_currency") or "").upper()
+            base_rebate = rebate if rebate_currency == base.upper() else Decimal("0")
+            quote_rebate = rebate if rebate_currency == quote.upper() else Decimal("0")
             if side == "BUY":
-                out_asset, out_amount, in_asset, in_amount = quote, gross, base, qty
+                # Keep fees in Blockpit's dedicated fee columns. A rebate is
+                # an additional inflow/discount, so fold it into the relevant side.
+                out_asset, out_amount = quote, gross - quote_rebate
+                in_asset, in_amount = base, qty + base_rebate
             else:
-                out_asset, out_amount, in_asset, in_amount = base, qty, quote, gross
+                out_asset, out_amount = base, qty - base_rebate
+                in_asset, in_amount = quote, gross + quote_rebate
             writer.writerow({
                 "Date (UTC)": date_text, "Integration Name": "OKX", "Label": "Trade",
                 "Outgoing Asset": out_asset, "Outgoing Amount": format(out_amount, "f"),
