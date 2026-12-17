@@ -159,11 +159,37 @@ class StrategyExecutionCoordinator:
             raise ExecutionBlocked(decision.reason)
         zone = str(signal.get("buy_zone") or "BUY").replace(" ", "_")
         signal_id = f"{self.STRATEGY_ID}:{instrument}:BUY:{signal_ts}:{zone}"
-        return self.orders.submit_limit_ioc(
+        submitted = self.orders.submit_limit_ioc(
             instrument=instrument, side="buy", size=_fmt(decision.quantity),
             price=_fmt(price), strategy_id=self.STRATEGY_ID,
             signal_candle_ts=signal_ts, signal_id=signal_id,
         )
+        # When accounting already confirms a fill, persist the initial stop
+        # immediately in this same execution pass rather than waiting for the
+        # periodic protection loop. Pending accounting is recovered by that loop.
+        if submitted.get("intent_status") == "RECONCILED" and self.protection is not None:
+            opened = self.positions.get_strategy_position(self.STRATEGY_ID, instrument)
+            if opened.is_open:
+                entry_ts = self.positions.get_strategy_position_entry_timestamp_ms(
+                    self.STRATEGY_ID, instrument,
+                )
+                if entry_ts is None:
+                    submitted["protection_error"] = "Confirmed BUY has no opening fill timestamp"
+                else:
+                    state = self.protection.store.get_exit_state(self.STRATEGY_ID, instrument)
+                    protected = (
+                        self.protection.reconcile(instrument, strategy_id=self.STRATEGY_ID)
+                        if state is not None else
+                        self.protection.initialize_for_position(
+                            instrument, strategy_id=self.STRATEGY_ID,
+                            entry_timestamp_ms=entry_ts, interval_ms=900_000,
+                            updated_at_ms=self.now_ms(),
+                        )
+                    )
+                    submitted["protection_status"] = protected.status
+                    if protected.status not in {"RESTORED", "EXIT_SIGNAL_PENDING"}:
+                        submitted["protection_error"] = protected.reason
+        return submitted
 
     def _submit_sell(self, instrument: str, signal: dict) -> dict:
         signal_ts = str(signal.get("signal_candle_ts") or "")
