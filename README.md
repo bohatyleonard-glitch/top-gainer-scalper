@@ -11,7 +11,7 @@ This build is a development integration package based on Botko Engine v1.0 and t
 
 ## Important differences / not yet ported
 - This is the **RSI signal layer only**. APEX's position lifecycle and exit monitor (stop-loss, candle-wick stop, TTP/lock/trailing, position sizing, parallel trade limits, partial-fill recovery and sell execution) have not yet been connected to Botko's order/accounting lifecycle.
-- The supplied APEX 6.12 file does not contain a working HMA calculation in the strategy evaluator. HMA is therefore not silently invented or enabled here.
+- The original APEX 6.12 source contains an optional HMA 65 rising-slope BUY filter. Botko now includes the same optional HMA trend filter (configurable period 2–200); it remains disabled by default, matching the original source default.
 - APEX UI settings persistence, scanner loop, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
 - The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
