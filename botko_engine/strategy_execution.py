@@ -42,7 +42,7 @@ class StrategyExecutionCoordinator:
     def __init__(
         self, *, strategy, order_service, okx_client, position_manager,
         risk_manager: RiskManager, protection_service=None, exit_order_coordinator=None,
-        stop_loss_pct=Decimal("2.55"), now_ms=None, max_ticker_age_ms: int = 10_000,
+        now_ms=None, max_ticker_age_ms: int = 10_000,
     ):
         if isinstance(max_ticker_age_ms, bool) or int(max_ticker_age_ms) <= 0:
             raise ValueError("max_ticker_age_ms must be positive")
@@ -53,9 +53,6 @@ class StrategyExecutionCoordinator:
         self.risk = risk_manager
         self.protection = protection_service
         self.exit_orders = exit_order_coordinator
-        self.stop_loss_pct = _positive(stop_loss_pct, "stop_loss_pct")
-        if self.stop_loss_pct >= 100:
-            raise ValueError("stop_loss_pct must be below 100")
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.max_ticker_age_ms = int(max_ticker_age_ms)
 
