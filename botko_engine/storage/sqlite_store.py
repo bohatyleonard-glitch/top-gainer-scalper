@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS strategy_state (
     PRIMARY KEY(strategy_name, asset)
 );
 CREATE INDEX IF NOT EXISTS idx_strategy_state_updated ON strategy_state(updated_at_ms);
+CREATE TABLE IF NOT EXISTS order_intents (
+    client_order_id TEXT PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
+    instrument TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')),
+    status TEXT NOT NULL CHECK(status IN ('PENDING','UNKNOWN','RESOLVED','REJECTED')),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    order_id TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status, updated_at_ms);
 """
 
 class SQLiteStore:
@@ -323,6 +336,50 @@ class SQLiteStore:
                     )
                     inserted += cursor.rowcount == 1
         return inserted
+
+    def create_order_intent(self, *, client_order_id: str, instrument: str, side: str, created_at_ms: int) -> None:
+        """Persist a DEMO order intent before POST so unknown outcomes survive restarts."""
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO order_intents
+                    (client_order_id,account_mode,exchange,instrument,side,status,created_at_ms,updated_at_ms)
+                    VALUES(?, 'DEMO', 'OKX', ?, ?, 'PENDING', ?, ?)""",
+                    (client_order_id, instrument, side.lower(), int(created_at_ms), int(created_at_ms)),
+                )
+
+    def update_order_intent(self, client_order_id: str, *, status: str, updated_at_ms: int,
+                             order_id: str = "", error_code: str = "") -> None:
+        allowed = {"PENDING", "UNKNOWN", "RESOLVED", "REJECTED"}
+        if status not in allowed:
+            raise ValueError("Invalid order intent status")
+        with closing(self.connect()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    """UPDATE order_intents SET status=?, updated_at_ms=?, order_id=?, error_code=?
+                    WHERE client_order_id=? AND account_mode='DEMO' AND exchange='OKX'""",
+                    (status, int(updated_at_ms), str(order_id), str(error_code), client_order_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Unknown DEMO order intent")
+
+    def get_unresolved_order_intent(self) -> dict | None:
+        """Return the oldest ambiguous order; never permit a new POST until it is reconciled."""
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                """SELECT * FROM order_intents
+                WHERE account_mode='DEMO' AND exchange='OKX' AND status IN ('PENDING','UNKNOWN')
+                ORDER BY created_at_ms LIMIT 1"""
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_order_intent(self, client_order_id: str) -> dict | None:
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM order_intents WHERE client_order_id=? AND account_mode='DEMO' AND exchange='OKX'",
+                (client_order_id,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def list_movements(self, start_ms: int | None = None, end_ms: int | None = None) -> list[dict]:
         query = "SELECT * FROM movements WHERE 1=1"
