@@ -53,6 +53,7 @@ _runtime_status: dict[str, Any] = {
     "accounting_sync_state": "starting", "accounting_credentials_ready": False,
     "accounting_last_attempt_ms": None, "accounting_last_success_ms": None,
     "accounting_last_duration_ms": None, "accounting_last_stage": "startup",
+    "accounting_pages_fetched": 0, "accounting_progress_updated_ms": None,
     "accounting_fills_seen": 0, "accounting_orders_seen": 0,
     "accounting_orders_reconciled": 0, "accounting_movements_seen": 0,
     "fills_inserted": 0, "movements_inserted": 0,
@@ -289,8 +290,21 @@ async def accounting_reconciliation_loop() -> None:
                 _runtime_status["accounting_sync_state"] = "running"
                 _runtime_status["accounting_last_attempt_ms"] = started_ms
                 _runtime_status["accounting_last_stage"] = "fills_history"
+                _runtime_status["accounting_pages_fetched"] = 0
+                _runtime_status["accounting_progress_updated_ms"] = started_ms
                 days = 90 if first_run else 7
-                fills = await asyncio.to_thread(_accounting_service.sync_recent_fills, days)
+
+                def report_fills_progress(progress: dict) -> None:
+                    _runtime_status["accounting_pages_fetched"] = int(progress.get("pages_fetched", 0))
+                    _runtime_status["accounting_fills_seen"] = int(progress.get("fills_seen", 0))
+                    _runtime_status["accounting_progress_updated_ms"] = int(time.time() * 1000)
+
+                fills = await asyncio.to_thread(
+                    _accounting_service.sync_recent_fills, days,
+                    max_total_pages=500, max_duration_seconds=300,
+                    progress_callback=report_fills_progress,
+                )
+                _runtime_status["accounting_pages_fetched"] = int(fills.get("pages_fetched", 0))
                 _runtime_status["accounting_fills_seen"] = int(fills.get("fills_seen", 0))
                 _runtime_status["accounting_orders_seen"] = int(fills.get("orders_seen", 0))
                 _runtime_status["accounting_orders_reconciled"] = int(fills.get("orders_reconciled", 0))
@@ -371,6 +385,8 @@ def snapshot() -> dict[str, Any]:
         "accounting_last_success_ms": _runtime_status.get("accounting_last_success_ms"),
         "accounting_last_duration_ms": _runtime_status.get("accounting_last_duration_ms"),
         "accounting_last_stage": _runtime_status.get("accounting_last_stage"),
+        "accounting_pages_fetched": _runtime_status.get("accounting_pages_fetched", 0),
+        "accounting_progress_updated_ms": _runtime_status.get("accounting_progress_updated_ms"),
         "accounting_fills_seen": _runtime_status.get("accounting_fills_seen", 0),
         "accounting_orders_seen": _runtime_status.get("accounting_orders_seen", 0),
         "accounting_orders_reconciled": _runtime_status.get("accounting_orders_reconciled", 0),
