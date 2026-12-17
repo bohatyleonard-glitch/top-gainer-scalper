@@ -169,7 +169,6 @@ async def lifespan(app: FastAPI):
                 position_manager=_position_manager, risk_manager=_risk_manager,
                 protection_service=_position_protection,
                 exit_order_coordinator=_exit_order_coordinator,
-                stop_loss_pct=_exit_manager.settings.stop_loss_pct,
             )
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
