@@ -11,6 +11,7 @@ from botko_engine.config import Settings
 from botko_engine.exchanges.okx_client import OKXClient
 from botko_engine.exit_manager import ExitSettings
 from botko_engine.portfolio_backtest import ApexPortfolioBacktest, PortfolioBacktestConfig
+from botko_engine.scanner import TopLiquidityScanner
 from botko_engine.storage.sqlite_store import SQLiteStore
 from botko_engine.strategy.apex_612 import Apex612Settings
 
@@ -27,7 +28,8 @@ def _utc_ms(value):
 
 def main():
     parser = argparse.ArgumentParser(description="Read-only APEX multi-pair SPOT/USDC portfolio backtest")
-    parser.add_argument("--instruments", required=True, help="Comma-separated OKX EEA account-enabled SPOT/USDC pairs")
+    parser.add_argument("--instruments", help="Comma-separated OKX EEA account-enabled SPOT/USDC pairs; defaults to the current scanner-ranked universe")
+    parser.add_argument("--top", type=int, default=20, help="Number of scanner-ranked pairs when --instruments is omitted (1-100)")
     parser.add_argument("--since", required=True, type=_utc_ms, help="UTC ISO date/time")
     parser.add_argument("--until", type=_utc_ms, help="UTC ISO date/time; defaults to now")
     parser.add_argument("--balance", help="Initial simulated USDC balance; defaults to saved dashboard capital")
@@ -41,18 +43,25 @@ def main():
     parser.add_argument("--slippage-per-side", default="0.05", help="Adverse slippage percentage per side (default 0.05)")
     args = parser.parse_args()
 
-    instruments = tuple(dict.fromkeys(x.strip().upper() for x in args.instruments.split(",") if x.strip()))
-    if not instruments or len(instruments) > 100:
-        parser.error("Provide between 1 and 100 unique instruments")
-    if any(x.count("-") != 1 or not x.endswith("-USDC") for x in instruments):
-        parser.error("Only SPOT instruments quoted in USDC are accepted")
-
     settings = Settings.from_env()
     client = OKXClient(settings)  # DEMO credentials/config required; market data calls remain read-only.
-    allowed = client.get_account_allowed_usdc_spot_pairs()
-    rejected = [p for p in instruments if p not in allowed]
-    if rejected:
-        parser.error("Not enabled for this OKX EEA DEMO account as SPOT/USDC: " + ", ".join(rejected))
+    if args.instruments:
+        instruments = tuple(dict.fromkeys(x.strip().upper() for x in args.instruments.split(",") if x.strip()))
+        if not instruments or len(instruments) > 100:
+            parser.error("Provide between 1 and 100 unique instruments")
+        if any(x.count("-") != 1 or not x.endswith("-USDC") for x in instruments):
+            parser.error("Only SPOT instruments quoted in USDC are accepted")
+        allowed = client.get_account_allowed_usdc_spot_pairs()
+        rejected = [p for p in instruments if p not in allowed]
+        if rejected:
+            parser.error("Not enabled for this OKX EEA DEMO account as SPOT/USDC: " + ", ".join(rejected))
+    else:
+        if not 1 <= args.top <= 100:
+            parser.error("--top must be between 1 and 100")
+        ranked = TopLiquidityScanner(client, limit=args.top).scan()
+        instruments = tuple(row["instrument"] for row in ranked)
+        if not instruments:
+            parser.error("The scanner returned no eligible EEA SPOT/USDC pairs")
 
     store = SQLiteStore(settings.database_path)
     saved_strategy = store.get_strategy_config("apex_612_rsi")
