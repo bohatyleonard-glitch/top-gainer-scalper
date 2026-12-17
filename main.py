@@ -60,7 +60,7 @@ _strategy: Apex612Strategy | None = None
 async def lifespan(app: FastAPI):
     global _order_service, _strategy
     if _client is not None and _store is not None and _accounting_service is not None:
-        max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
+        max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "1000"))
         _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order, state_store=_store)
     if _client is not None:
         # APEX 6.12 signal logic is connected, but signal execution remains deliberately disabled.
@@ -117,7 +117,7 @@ try:
         _store = SQLiteStore(_settings.database_path)
         defaults = {
             "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
-            "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+            "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "1000"),
             "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
             "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
             "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
@@ -234,7 +234,7 @@ async def accounting_reconciliation_loop() -> None:
 def current_risk_settings() -> dict[str, str]:
     defaults = {
         "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
-        "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+        "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "1000"),
         "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
         "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
         "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
