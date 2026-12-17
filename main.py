@@ -115,6 +115,15 @@ try:
     # BOTKO_DB_PATH=/var/data/botko_engine.sqlite3 and mount a persistent disk.
     try:
         _store = SQLiteStore(_settings.database_path)
+        defaults = {
+            "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
+            "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+            "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
+            "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
+            "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+        }
+        if not _store.get_engine_settings():
+            _store.save_engine_settings(defaults, int(time.time() * 1000))
         _accounting_service = AccountingService(_client, _store)
     except Exception as store_exc:
         _store_error = type(store_exc).__name__
@@ -126,6 +135,14 @@ class OrderReconcileRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     client_order_id: str = Field(min_length=1, max_length=32)
     confirmation: str = Field(min_length=8, max_length=80)
+
+
+class RiskSettingsRequest(BaseModel):
+    capital_usdc: str = Field(min_length=1, max_length=40)
+    max_order_usdc: str = Field(min_length=1, max_length=40)
+    max_position_usdc: str = Field(min_length=1, max_length=40)
+    max_exposure_usdc: str = Field(min_length=1, max_length=40)
+    max_open_positions: int = Field(ge=1, le=50)
 
 
 class StrategyEvalRequest(BaseModel):
@@ -214,6 +231,20 @@ async def accounting_reconciliation_loop() -> None:
         await asyncio.sleep(900)
 
 
+def current_risk_settings() -> dict[str, str]:
+    defaults = {
+        "capital_usdc": os.getenv("BOTKO_CAPITAL_USDC", "1000"),
+        "max_order_usdc": os.getenv("BOTKO_MAX_ORDER_USDC", "100"),
+        "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
+        "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
+        "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+    }
+    if _store is None:
+        return defaults
+    saved = _store.get_engine_settings()
+    return {**defaults, **saved}
+
+
 def snapshot() -> dict[str, Any]:
     """Return the latest background engine snapshot without triggering API calls."""
     has_credentials = bool(_client and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)))
@@ -248,6 +279,7 @@ def snapshot() -> dict[str, Any]:
         "accounting_error": _runtime_status.get("accounting_error"),
         "fills_inserted": _runtime_status.get("fills_inserted", 0),
         "movements_inserted": _runtime_status.get("movements_inserted", 0),
+        "risk_settings": current_risk_settings(),
     }
 
 
@@ -270,6 +302,40 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Vyhodnotenie stratégie zlyhalo ({type(exc).__name__}).") from exc
+
+
+@app.get("/api/settings/risk")
+def get_risk_settings(_: str = Depends(require_dashboard_auth)):
+    return JSONResponse(current_risk_settings(), headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/settings/risk")
+def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_dashboard_auth)):
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Persistentné úložisko nie je pripravené.")
+    try:
+        values = {
+            "capital_usdc": Decimal(payload.capital_usdc),
+            "max_order_usdc": Decimal(payload.max_order_usdc),
+            "max_position_usdc": Decimal(payload.max_position_usdc),
+            "max_exposure_usdc": Decimal(payload.max_exposure_usdc),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Limity musia byť platné desatinné čísla.") from exc
+    if any((not value.is_finite() or value <= 0) for value in values.values()):
+        raise HTTPException(status_code=400, detail="Všetky USDC limity musia byť kladné konečné čísla.")
+    capital = values["capital_usdc"]
+    if values["max_order_usdc"] > values["max_position_usdc"]:
+        raise HTTPException(status_code=400, detail="Limit objednávky nesmie byť vyšší ako limit jednej pozície.")
+    if values["max_position_usdc"] > values["max_exposure_usdc"]:
+        raise HTTPException(status_code=400, detail="Limit jednej pozície nesmie byť vyšší ako celková expozícia.")
+    if values["max_exposure_usdc"] > capital:
+        raise HTTPException(status_code=400, detail="Celková expozícia nesmie prekročiť pridelený kapitál.")
+    settings = {key: format(value, "f") for key, value in values.items()}
+    settings["max_open_positions"] = str(payload.max_open_positions)
+    _store.save_engine_settings(settings, int(time.time() * 1000))
+    return JSONResponse({"status": "saved", "risk_settings": settings},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
