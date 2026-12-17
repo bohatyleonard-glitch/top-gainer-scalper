@@ -315,7 +315,8 @@ class OKXClient:
 
     def get_fills_history_page(
         self, *, instrument: str | None = None, order_id: str | None = None,
-        after: str | None = None, begin: str | None = None, limit: int = 100,
+        after: str | None = None, begin: str | None = None, end: str | None = None,
+        limit: int = 100,
     ) -> dict:
         """Fetch one OKX SPOT fills-history page (maximum 100 records)."""
         if not 1 <= int(limit) <= 100:
@@ -329,6 +330,8 @@ class OKXClient:
             params["after"] = after
         if begin:
             params["begin"] = begin
+        if end:
+            params["end"] = end
         return self._request("GET", "/api/v5/trade/fills-history", params=params, private=True)
 
     def get_fills_history(
