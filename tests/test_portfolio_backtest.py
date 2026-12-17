@@ -91,7 +91,8 @@ class PortfolioBacktestTests(unittest.TestCase):
             class ClockStrategy:
                 def evaluate(self, instrument, timeframe):
                     candle_ts = int(reader(instrument, timeframe, 300)["data"][0][0])
-                    observed["evaluation_clock"] = clock()
+                    if "fill_clock" in observed and "post_fill_evaluation_clock" not in observed:
+                        observed["post_fill_evaluation_clock"] = clock()
                     return {
                         "signal_candle_ts": str(candle_ts),
                         "signal_candle_confirmed": True,
@@ -122,7 +123,7 @@ class PortfolioBacktestTests(unittest.TestCase):
         fill_open_ms = int(rows[100][0])
         self.assertEqual(observed["fill_clock"], fill_open_ms / 1000.0)
         self.assertEqual(
-            observed["evaluation_clock"],
+            observed["post_fill_evaluation_clock"],
             (fill_open_ms + 900_000) / 1000.0,
         )
 
