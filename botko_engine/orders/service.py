@@ -163,8 +163,11 @@ class OrderService:
         min_notional = Decimal(str(rules.get("minNotional") or "0"))
         if quote_value < min_notional:
             raise ValueError(f"Objem objednávky je pod minimálnou hodnotou {min_notional} USDC.")
-        if quote_value > self.max_quote_per_order:
-            raise ValueError(f"Objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
+        # The configured quote cap limits new BUY exposure. Applying it to
+        # SELL could prevent a protective exit from reducing or closing a larger
+        # position, so SELL remains bounded by confirmed inventory and balance.
+        if side == "buy" and quote_value > self.max_quote_per_order:
+            raise ValueError(f"BUY objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
 
         # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
         base, _quote = instrument.split("-", 1)
