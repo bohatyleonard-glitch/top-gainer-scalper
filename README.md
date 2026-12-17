@@ -46,7 +46,7 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The latest verified GitHub Actions run on the development branch passed **275 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
+The latest verified GitHub Actions run on the development branch passed **285 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
 
 Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
 
