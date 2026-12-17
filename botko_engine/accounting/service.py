@@ -313,7 +313,7 @@ class AccountingService:
         return "\ufeff" + output.getvalue()
 
     def recent_account_bills_diagnostics(self, *, max_pages: int = 100) -> dict:
-        """Read-only audit of OKX account bills (last 7 days), matched to retained fills."""
+        """Read-only reconciliation of recent OKX account bills against retained fills."""
         if self.okx is None or not hasattr(self.okx, "get_account_bills_recent_page"):
             raise OKXError("OKX recent account bills endpoint is not available on this client")
         collected: list[dict] = []
@@ -335,11 +335,16 @@ class AccountingService:
         else:
             raise OKXError("OKX recent account bills exceeded pagination safety limit")
 
+        def bill_key(row: dict) -> tuple[str, str, str] | None:
+            instrument = str(row.get("instId") or "").upper()
+            order_id = str(row.get("ordId") or "")
+            trade_id = str(row.get("tradeId") or "")
+            return (instrument, order_id, trade_id) if instrument and order_id and trade_id else None
+
         by_currency: dict[str, dict] = {}
         by_type_subtype: dict[str, int] = {}
         bill_ids: set[str] = set()
-        order_ids: set[str] = set()
-        trade_ids: set[str] = set()
+        bill_groups: dict[tuple[str, str, str], list[dict]] = {}
         for row in collected:
             ccy = str(row.get("ccy") or "").upper()
             if ccy:
@@ -349,14 +354,13 @@ class AccountingService:
                     item["_balance_change"] = item.get("_balance_change", Decimal("0")) + Decimal(str(row.get("balChg") or "0"))
                 except (InvalidOperation, TypeError, ValueError):
                     item["balance_change_parse_errors"] = item.get("balance_change_parse_errors", 0) + 1
-            key = f'{str(row.get("type") or "")}:{str(row.get("subType") or "")}'
-            by_type_subtype[key] = by_type_subtype.get(key, 0) + 1
+            subtype_key = f'{str(row.get("type") or "")}:{str(row.get("subType") or "")}'
+            by_type_subtype[subtype_key] = by_type_subtype.get(subtype_key, 0) + 1
             if row.get("billId"):
                 bill_ids.add(str(row["billId"]))
-            if row.get("ordId"):
-                order_ids.add(str(row["ordId"]))
-            if row.get("tradeId"):
-                trade_ids.add(str(row["tradeId"]))
+            key = bill_key(row)
+            if key and str(row.get("type") or "") == "2":
+                bill_groups.setdefault(key, []).append(row)
 
         for item in by_currency.values():
             total = item.pop("_balance_change", None)
@@ -364,11 +368,36 @@ class AccountingService:
                 item["balance_change_sum"] = str(total)
 
         local_rows = self.store.list_accounting_discovery_fills() if self.store is not None else []
-        matched_bill = matched_order = matched_trade = 0
+        local_key_counts: dict[tuple[str, str, str], int] = {}
+        local_bill_ids: set[str] = set()
         for row in local_rows:
-            matched_bill += int(bool(row.get("billId") and str(row.get("billId")) in bill_ids))
-            matched_order += int(bool(row.get("ordId") and str(row.get("ordId")) in order_ids))
-            matched_trade += int(bool(row.get("tradeId") and str(row.get("tradeId")) in trade_ids))
+            instrument = str(row.get("_botko_instrument") or row.get("instId") or "").upper()
+            order_id = str(row.get("_botko_order_id") or row.get("ordId") or "")
+            trade_id = str(row.get("tradeId") or "")
+            if instrument and order_id and trade_id:
+                key = (instrument, order_id, trade_id)
+                local_key_counts[key] = local_key_counts.get(key, 0) + 1
+            if row.get("billId"):
+                local_bill_ids.add(str(row["billId"]))
+
+        bill_keys = set(bill_groups)
+        bill_order_ids = {key[1] for key in bill_keys}
+        bill_trade_ids = {key[2] for key in bill_keys}
+        local_keys = set(local_key_counts)
+        matched_keys = bill_keys & local_keys
+        bill_only = sorted(bill_keys - local_keys)
+        local_only = sorted(local_keys - bill_keys)
+        group_sizes: dict[str, int] = {}
+        for rows in bill_groups.values():
+            label = str(len(rows))
+            group_sizes[label] = group_sizes.get(label, 0) + 1
+
+        def key_sample(keys: list[tuple[str, str, str]], limit: int = 50) -> list[dict]:
+            return [
+                {"instId": key[0], "ordId": key[1], "tradeId": key[2]}
+                for key in keys[:limit]
+            ]
+
         timestamps = [int(row.get("ts") or 0) for row in collected if str(row.get("ts") or "").isdigit()]
         return {
             "mode": "DEMO",
@@ -381,15 +410,35 @@ class AccountingService:
             "by_type_subtype": dict(sorted(by_type_subtype.items())),
             "matched_local_fills": {
                 "local_fill_rows": len(local_rows),
-                "matched_bill_id_rows": matched_bill,
-                "matched_order_id_rows": matched_order,
-                "matched_trade_id_rows": matched_trade,
+                "matched_bill_id_rows": sum(1 for row in local_rows if row.get("billId") and str(row.get("billId")) in bill_ids),
+                "matched_order_id_rows": sum(1 for row in local_rows if row.get("ordId") and str(row.get("ordId")) in bill_order_ids),
+                "matched_trade_id_rows": sum(1 for row in local_rows if row.get("tradeId") and str(row.get("tradeId")) in bill_trade_ids),
+                "matched_order_id_rows_legacy": sum(1 for row in local_rows if row.get("ordId") and str(row.get("ordId")) in bill_order_ids),
+                "matched_trade_id_rows_legacy": sum(1 for row in local_rows if row.get("tradeId") and str(row.get("tradeId")) in bill_trade_ids),
+                "matched_compound_trade_keys": len(matched_keys),
+                "local_compound_trade_keys": len(local_keys),
+                "local_rows_with_duplicate_compound_key": sum(1 for count in local_key_counts.values() if count > 1),
+                "matched_bill_id_values": len(local_bill_ids & bill_ids),
+            },
+            "trade_reconciliation": {
+                "okx_trade_groups": len(bill_keys),
+                "local_trade_groups": len(local_keys),
+                "matched_trade_groups": len(matched_keys),
+                "okx_groups_without_local_fill": len(bill_only),
+                "local_groups_without_okx_bill": len(local_only),
+                "okx_bill_rows_per_trade_group": dict(sorted(group_sizes.items())),
+                "groups_with_two_bill_rows": sum(1 for rows in bill_groups.values() if len(rows) == 2),
+                "groups_with_one_bill_row": sum(1 for rows in bill_groups.values() if len(rows) == 1),
+                "groups_with_more_than_two_bill_rows": sum(1 for rows in bill_groups.values() if len(rows) > 2),
+                "okx_groups_without_local_fill_examples": key_sample(bill_only),
+                "local_groups_without_okx_bill_examples": key_sample(local_only),
+                "note": "Groups use the compound key instId + ordId + tradeId. Two bill rows are a structural observation, not proof of matching quantities or fees. Missing groups can reflect the different 7-day bills and retained-fill history windows.",
             },
             "sample_rows": [
-                {key: row.get(key) for key in ("billId", "ts", "ccy", "balChg", "type", "subType", "instId", "ordId", "tradeId", "notes", "from", "to")}
+                {key: row.get(key) for key in ("billId", "ts", "ccy", "balChg", "type", "subType", "instId", "ordId", "tradeId", "sz", "px", "fee", "feeCcy", "notes")}
                 for row in collected[:30]
             ],
-            "note": "Read-only diagnostic. Account balance changes are not automatically treated as deposits, acquisitions, or FIFO cost basis.",
+            "note": "Read-only diagnostic. No bills are inserted as fills, and account balance changes are not automatically treated as deposits, acquisitions, or FIFO cost basis.",
         }
 
     def account_bills_diagnostics(self) -> dict:
