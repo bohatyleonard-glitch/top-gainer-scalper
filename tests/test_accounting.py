@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from botko_engine.accounting import AccountingService, normalize_okx_fill
 from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
