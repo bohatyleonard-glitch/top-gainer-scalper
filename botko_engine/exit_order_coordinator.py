@@ -142,7 +142,29 @@ class ExitOrderCoordinator:
 
         order_kwargs = {"instrument":pair,"side":"sell","size":format(requested_size,"f"),"price":format(execution_price,"f")}
         if strategy_id:
-            order_kwargs["strategy_id"] = strategy_id
+            state = self.orders.store.get_exit_state(strategy_id, pair)
+            if not state or not bool(state.get("exit_pending")):
+                return ExitOrderResult(
+                    pair, "BLOCKED",
+                    "Persisted strategy exit state is missing; protective SELL blocked",
+                    remaining_position=position.quantity,
+                )
+            exit_candle_ts = state.get("last_candle_ts")
+            if isinstance(exit_candle_ts, bool) or not isinstance(exit_candle_ts, int) or exit_candle_ts <= 0:
+                return ExitOrderResult(
+                    pair, "BLOCKED",
+                    "Persisted protective exit candle timestamp is invalid",
+                    remaining_position=position.quantity,
+                )
+            # Quantity is part of the idempotency key: a reconciled partial fill
+            # changes the remaining inventory and permits one new bounded step.
+            # An unchanged position cannot blindly repeat the same exit request.
+            signal_id = f"{strategy_id}:{pair}:PROTECTIVE_EXIT:{exit_candle_ts}:{position.quantity}"
+            order_kwargs.update({
+                "strategy_id": strategy_id,
+                "signal_candle_ts": str(exit_candle_ts),
+                "signal_id": signal_id,
+            })
         submitted = self.orders.submit_limit_ioc(**order_kwargs)
         refreshed = self.protection.positions.get_strategy_position(strategy_id,pair) if strategy_id else self.protection.positions.get_position(pair)
         remaining = refreshed.quantity if refreshed.is_open else Decimal("0")
