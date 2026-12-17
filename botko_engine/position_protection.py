@@ -77,6 +77,7 @@ class PositionProtectionService:
     def initialize_for_position(
         self, instrument: str, *, strategy_id: str, entry_timestamp_ms: int,
         interval_ms: int = 900_000, updated_at_ms: int,
+        candle_payload: dict | None = None, candle_type: str = "normal",
     ) -> ProtectionResult:
         """Persist the initial stop immediately after a confirmed BUY fill.
 
@@ -106,11 +107,11 @@ class PositionProtectionService:
         if existing is not None:
             return self.reconcile(pair, strategy_id=key)
 
-        settings = self.exits.settings
-        initial_stop = (
-            position.average_entry_price
-            * (Decimal("1") - settings.stop_loss_pct / Decimal("100"))
-            if settings.stop_loss_enabled else Decimal("0")
+        initial_stop = self.exits.initial_stop_price(
+            entry_price=position.average_entry_price,
+            candle_payload=candle_payload,
+            entry_timestamp_ms=entry_timestamp_ms,
+            candle_type=candle_type,
         )
         previous_candle_open = ((entry_timestamp_ms - 1) // interval_ms) * interval_ms
         if previous_candle_open <= 0:
