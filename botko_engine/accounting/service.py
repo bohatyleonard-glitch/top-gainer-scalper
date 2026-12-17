@@ -389,26 +389,45 @@ class AccountingService:
         return {"seen": len(rows), "inserted": inserted}
 
     def sync_recent_fills(self, days_back: int = 90, *, max_pages: int = 100) -> dict:
-        """Discover recent account SPOT fills, then reconcile each USDC order against order detail + fills."""
+        """Discover recent SPOT fills using bounded time windows, then reconcile each USDC order.
+
+        OKX limits each fills-history response to 100 rows. Dense accounts can exceed
+        a single global page budget, so split saturated time windows rather than
+        silently truncating history or increasing an unbounded page loop.
+        """
+        if not 1 <= int(max_pages) <= 1000:
+            raise ValueError("max_pages must be between 1 and 1000")
         start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
-        after = None
-        rows: list[dict] = []
-        complete = False
-        for _ in range(max_pages):
-            page = self.okx.get_fills_history_page(after=after, begin=str(start_ms), limit=100)
-            batch = page.get("data") or []
-            if not isinstance(batch, list):
-                raise OKXError("OKX fills-history returned invalid data")
-            rows.extend(row for row in batch if isinstance(row, dict))
-            if len(batch) < 100:
-                complete = True
-                break
-            next_after = str(batch[-1].get("billId") or "")
-            if not next_after or next_after == after:
-                raise OKXError("OKX fills-history pagination did not advance; no incomplete page is treated as complete")
-            after = next_after
-        if not complete:
-            raise OKXError("OKX fills-history exceeded pagination safety limit")
+        end_ms = int(time.time() * 1000)
+
+        def fetch_window(window_start: int, window_end: int, depth: int = 0) -> list[dict]:
+            after = None
+            collected: list[dict] = []
+            for _ in range(max_pages):
+                page = self.okx.get_fills_history_page(
+                    after=after, begin=str(window_start), end=str(window_end), limit=100,
+                )
+                batch = page.get("data") or []
+                if not isinstance(batch, list):
+                    raise OKXError("OKX fills-history returned invalid data")
+                collected.extend(row for row in batch if isinstance(row, dict))
+                if len(batch) < 100:
+                    return collected
+                next_after = str(batch[-1].get("billId") or "")
+                if not next_after or next_after == after:
+                    raise OKXError("OKX fills-history pagination did not advance; no incomplete page is treated as complete")
+                after = next_after
+
+            # A full page budget means this interval is too dense. Split it into
+            # disjoint inclusive millisecond ranges and fetch both completely.
+            if window_end - window_start <= 1 or depth >= 32:
+                raise OKXError("OKX fills-history exceeded pagination safety limit in the smallest time window")
+            midpoint = (window_start + window_end) // 2
+            left = fetch_window(window_start, midpoint, depth + 1)
+            right = fetch_window(midpoint + 1, window_end, depth + 1)
+            return left + right
+
+        rows = fetch_window(start_ms, end_ms)
         orders = {}
         for row in rows:
             instrument = str(row.get("instId") or "").upper()
