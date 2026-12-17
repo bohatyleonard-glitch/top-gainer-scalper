@@ -91,6 +91,16 @@ class OrderService:
             self.state_store.update_order_intent(client_order_id, status=status, order_id=order_id,
                                                  error_code=error_code, updated_at_ms=int(time.time() * 1000))
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+        if self.state_store is not None:
+            saved_limits = self.state_store.get_engine_settings()
+            if saved_limits.get("max_order_usdc"):
+                try:
+                    configured_limit = Decimal(saved_limits["max_order_usdc"])
+                except Exception as exc:
+                    raise ValueError("Uložený limit objednávky nie je platné číslo.") from exc
+                if not configured_limit.is_finite() or configured_limit <= 0:
+                    raise ValueError("Uložený limit objednávky musí byť kladné konečné číslo.")
+                self.max_quote_per_order = configured_limit
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         side = str(side or "").lower()
         if side not in {"buy", "sell"}:
