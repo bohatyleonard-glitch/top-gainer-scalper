@@ -126,6 +126,65 @@ class PositionProtectionService:
         self.store.save_exit_state(state, updated_at_ms=updated_at_ms)
         return self.reconcile(pair, strategy_id=key)
 
+    def mark_exit_pending(
+        self, instrument: str, *, strategy_id: str, signal_candle_ts: int,
+        reason: str, updated_at_ms: int,
+    ) -> ProtectionResult:
+        """Persist an RSI/strategy exit so it survives candle changes and restarts."""
+        pair = str(instrument or "").strip().upper()
+        key = str(strategy_id or "").strip()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only USDC-quoted SPOT instruments are supported")
+        if isinstance(signal_candle_ts, bool) or not isinstance(signal_candle_ts, int) or signal_candle_ts <= 0:
+            raise ValueError("Invalid strategy exit candle timestamp")
+        if isinstance(updated_at_ms, bool) or not isinstance(updated_at_ms, int) or updated_at_ms <= 0:
+            raise ValueError("Invalid strategy exit update timestamp")
+        position = self._position(pair, key)
+        if not position.is_open or position.quantity <= 0:
+            return ProtectionResult(pair, "FLAT", "No confirmed strategy inventory to exit", position, None)
+        record = self.store.get_exit_state(key, pair)
+        if record is None:
+            return ProtectionResult(
+                pair, "INITIALIZATION_REQUIRED",
+                "Protective state must be initialized before a strategy exit is persisted",
+                position, None,
+            )
+        state = ExitState.from_record(record)
+        if state.instrument != pair or state.strategy_id != key or state.entry_price != position.average_entry_price:
+            return ProtectionResult(
+                pair, "BLOCKED", "Persisted protection does not match the strategy fill ledger",
+                position, None,
+            )
+        if state.exit_pending:
+            pending = ExitDecision(
+                pair, "EXIT", True, state.exit_reason or "Exit remains pending",
+                state.active_stop_price, state,
+            )
+            return ProtectionResult(pair, "EXIT_SIGNAL_PENDING", pending.reason, position, pending)
+        if signal_candle_ts < state.last_candle_ts:
+            return ProtectionResult(
+                pair, "BLOCKED", "Strategy exit signal is older than persisted protection state",
+                position, None,
+            )
+        pending_state = ExitState(
+            instrument=state.instrument,
+            entry_price=state.entry_price,
+            peak_price=state.peak_price,
+            active_stop_price=state.active_stop_price,
+            break_even_activated=state.break_even_activated,
+            trailing_activated=state.trailing_activated,
+            last_candle_ts=signal_candle_ts,
+            exit_pending=True,
+            exit_reason=str(reason or "Strategy exit signal")[:240],
+            strategy_id=key,
+            exit_attempts=0,
+            last_exit_attempt_ms=0,
+        )
+        self.store.save_exit_state(pending_state, updated_at_ms=updated_at_ms)
+        return self.reconcile(pair, strategy_id=key)
+
     def process_confirmed_candle(
         self, *, instrument: str, candle: dict, updated_at_ms: int,
         strategy_id: str | None = None,
