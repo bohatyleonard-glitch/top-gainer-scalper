@@ -34,6 +34,36 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(result["matched_local_fills"]["matched_trade_id_rows"], 1)
         self.assertEqual(client.get_account_bills_recent_page.call_args.kwargs, {"after": None, "limit": 100})
 
+    def test_recent_account_bills_reconciles_by_instrument_order_and_trade(self):
+        client = Mock()
+        client.get_account_bills_recent_page.return_value = {"data": [
+            {"billId": "buy-base", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.01",
+             "type": "2", "subType": "1", "instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1"},
+            {"billId": "buy-quote", "ts": "1797000000000", "ccy": "USDC", "balChg": "-600",
+             "type": "2", "subType": "2", "instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1"},
+            {"billId": "other-instrument", "ts": "1797000001000", "ccy": "ETH", "balChg": "1",
+             "type": "2", "subType": "1", "instId": "ETH-USDC", "ordId": "order-2", "tradeId": "trade-1"},
+        ]}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = [
+            {"instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1", "billId": "buy-base"},
+            {"instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1", "billId": "buy-base"},
+            {"instId": "BTC-USDC", "ordId": "order-missing", "tradeId": "trade-missing"},
+        ]
+
+        result = AccountingService(client, store).recent_account_bills_diagnostics()
+        reconciliation = result["trade_reconciliation"]
+        matches = result["matched_local_fills"]
+        self.assertEqual(reconciliation["okx_trade_groups"], 2)
+        self.assertEqual(reconciliation["local_trade_groups"], 2)
+        self.assertEqual(reconciliation["matched_trade_groups"], 1)
+        self.assertEqual(reconciliation["okx_groups_without_local_fill"], 1)
+        self.assertEqual(reconciliation["local_groups_without_okx_bill"], 1)
+        self.assertEqual(reconciliation["okx_bill_rows_per_trade_group"], {"1": 1, "2": 1})
+        self.assertEqual(reconciliation["groups_with_two_bill_rows"], 1)
+        self.assertEqual(matches["local_rows_with_duplicate_compound_key"], 1)
+        self.assertEqual(matches["matched_compound_trade_keys"], 1)
+
     def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()
         btc_rows = [{"billId": f"btc-{i}", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"} for i in range(100)]
