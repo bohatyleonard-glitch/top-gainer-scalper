@@ -76,8 +76,6 @@ jobs:
       OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
     steps:
       - name: Check out development branch
-        env:
-          BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
         uses: actions/checkout@v4
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -143,6 +141,8 @@ jobs:
             exit 1
           fi
       - name: Run read-only TOP portfolio backtest
+        env:
+          BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
         shell: bash
         run: |
           set -o pipefail
