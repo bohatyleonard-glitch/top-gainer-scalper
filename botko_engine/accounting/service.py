@@ -224,8 +224,8 @@ class AccountingService:
                 "Rebate": row.get("rebate", "0"), "Rebate_Currency": row.get("rebate_currency", ""),
                 "Accounting_Status": "CONFIRMED_OKX_FILL",
                 "FIFO_Cost_Basis_USDC": fifo.get(f"{instrument.upper()}:{row.get('trade_id') or ''}", {}).get("cost_basis_usdc", ""),
-                "Realized_PnL_USDC": fifo.get(str(row.get("trade_id") or ""), {}).get("realized_pnl_usdc", ""),
-                "PnL_Status": fifo.get(str(row.get("trade_id") or ""), {}).get("status", "NOT_CALCULATED"),
+                "Realized_PnL_USDC": fifo.get(f"{instrument.upper()}:{row.get('trade_id') or ''}", {}).get("realized_pnl_usdc", ""),
+                "PnL_Status": fifo.get(f"{instrument.upper()}:{row.get('trade_id') or ''}", {}).get("status", "NOT_CALCULATED"),
             })
         return "\ufeff" + output.getvalue()
 
