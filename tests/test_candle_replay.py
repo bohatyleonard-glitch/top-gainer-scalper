@@ -56,7 +56,7 @@ class ConfirmedCandleReplayTests(unittest.TestCase):
 
     def test_no_candle_after_entry_returns_empty(self):
         candles = confirmed_candles_after_entry(
-            {"code": "0", "data": [row(0)]},
+            {"code": "0", "data": [row(100_000)]},
             entry_timestamp_ms=900_000, interval_ms=900_000,
         )
         self.assertEqual(candles, [])
