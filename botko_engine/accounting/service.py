@@ -588,42 +588,61 @@ class AccountingService:
         return path.read_text(encoding="utf-8")
 
 
-    def _fetch_asset_history(self, kind: str, days_back: int) -> list[dict]:
+    def _fetch_asset_history(self, kind: str, days_back: int) -> dict:
+        """Fetch asset history and retain diagnostics before applying business filters."""
         start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
         after = None
         collected: list[dict] = []
+        pages = 0
         for _ in range(100):
             response = self.okx.get_asset_history_page(kind, after=after, limit=100)
-            rows = response.get("data") or []
-            if not isinstance(rows, list):
+            pages += 1
+            batch = response.get("data") or []
+            if not isinstance(batch, list):
                 raise OKXError(f"OKX {kind} history returned invalid data")
-            collected.extend(row for row in rows if isinstance(row, dict))
-            if len(rows) < 100:
+            collected.extend(row for row in batch if isinstance(row, dict))
+            if len(batch) < 100:
                 break
-            oldest = int(rows[-1].get("ts") or 0)
+            oldest = int(batch[-1].get("ts") or 0)
             if oldest and oldest < start_ms:
                 break
-            next_after = str(rows[-1].get("ts") or "")
+            next_after = str(batch[-1].get("ts") or "")
             if not next_after or next_after == after:
                 raise OKXError(f"OKX {kind} history pagination did not advance; no rows were committed")
             after = next_after
         else:
             raise OKXError(f"OKX {kind} history exceeded pagination safety limit")
-        unique = {}
+        state_counts: dict[str, int] = {}
+        unique: dict[str, dict] = {}
+        in_window = 0
         for row in collected:
             ts = int(row.get("ts") or 0)
             if not ts or ts < start_ms:
                 continue
+            in_window += 1
+            # Status distribution is limited to the requested time window;
+            # raw_rows still reports every row received from the paginated API.
+            state = str(row.get("state", "missing"))
+            state_counts[state] = state_counts.get(state, 0) + 1
             ident = str(row.get("depId") or row.get("wdId") or row.get("id") or row.get("txId") or "")
             if ident:
                 unique[ident] = row
-        return list(unique.values())
+        return {
+            "rows": list(unique.values()), "raw_rows": len(collected),
+            "pages": pages, "state_counts": state_counts,
+            "in_window_rows": in_window, "unique_rows": len(unique),
+            "window_start_ms": start_ms,
+        }
 
     def sync_account_movements(self, days_back: int = 90) -> dict:
         """Synchronize completed deposits/withdrawals and internal transfers, idempotently."""
-        deposits = self._fetch_asset_history("deposit", days_back)
-        withdrawals = self._fetch_asset_history("withdrawal", days_back)
+        deposit_result = self._fetch_asset_history("deposit", days_back)
+        withdrawal_result = self._fetch_asset_history("withdrawal", days_back)
+        deposits = deposit_result["rows"]
+        withdrawals = withdrawal_result["rows"]
         rows: list[dict] = []
+        eligible_deposits = 0
+        eligible_withdrawals = 0
         for item in deposits:
             state = str(item.get("state", ""))
             if state not in {"1", "2"}:
@@ -636,6 +655,7 @@ class AccountingService:
             timestamp_ms = int(item.get("ts") or 0)
             if not asset or timestamp_ms <= 0:
                 raise OKXError("OKX deposit history row is missing asset or timestamp")
+            eligible_deposits += 1
             rows.append({
                 "movement_id": movement_id,
                 "movement_type": "INTERNAL_TRANSFER_IN" if str(item.get("type", "")) == "3" else "DEPOSIT",
@@ -656,6 +676,7 @@ class AccountingService:
             timestamp_ms = int(item.get("ts") or 0)
             if not asset or timestamp_ms <= 0:
                 raise OKXError("OKX withdrawal history row is missing asset or timestamp")
+            eligible_withdrawals += 1
             rows.append({
                 "movement_id": movement_id,
                 "movement_type": "INTERNAL_TRANSFER_OUT" if str(item.get("type", "")) == "3" else "WITHDRAWAL",
@@ -669,7 +690,23 @@ class AccountingService:
         months = {datetime.fromtimestamp(int(row["timestamp_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m") for row in rows if row.get("timestamp_ms")}
         for month in months:
             self.archive_movements_month(month)
-        return {"seen": len(rows), "inserted": inserted}
+        return {
+            "seen": len(rows), "inserted": inserted,
+            "deposits_raw_seen": deposit_result["raw_rows"],
+            "withdrawals_raw_seen": withdrawal_result["raw_rows"],
+            "deposits_pages": deposit_result["pages"],
+            "withdrawals_pages": withdrawal_result["pages"],
+            "deposits_state_counts": deposit_result["state_counts"],
+            "withdrawals_state_counts": withdrawal_result["state_counts"],
+            "deposits_in_window": deposit_result["in_window_rows"],
+            "withdrawals_in_window": withdrawal_result["in_window_rows"],
+            "deposits_unique": deposit_result["unique_rows"],
+            "withdrawals_unique": withdrawal_result["unique_rows"],
+            "deposits_eligible": eligible_deposits,
+            "withdrawals_eligible": eligible_withdrawals,
+            "window_start_ms": min(deposit_result["window_start_ms"], withdrawal_result["window_start_ms"]),
+            "window_days": max(1, int(days_back)),
+        }
 
     def sync_recent_fills(
         self, days_back: int = 90, *, max_pages: int = 100,
