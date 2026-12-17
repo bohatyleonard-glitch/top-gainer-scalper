@@ -36,6 +36,8 @@ class Apex612Settings:
     rsi_15m_filter_enabled: bool = True
     fib_filter_enabled: bool = False
     fib_pivot_len: int = 2
+    hma_enabled: bool = False
+    hma_period: int = 65
     fib_selected_level: str = "0.786"
 
     def validate(self) -> None:
@@ -49,6 +51,8 @@ class Apex612Settings:
             raise ValueError("Nepodporovaný RSI smoothing.")
         if not 1 <= int(self.fib_pivot_len) <= 10:
             raise ValueError("Fibonacci pivot length musí byť v rozsahu 1 až 10.")
+        if not 2 <= int(self.hma_period) <= 200:
+            raise ValueError("HMA period musí byť v rozsahu 2 až 200.")
         if str(self.fib_selected_level) not in {"0.50", "0.618", "0.786", "1.272"}:
             raise ValueError("Nepodporovaná Fibonacci nákupná hladina.")
 
@@ -138,6 +142,33 @@ def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smoo
         acc = alpha * value + (1.0 - alpha) * acc
         out[idx] = acc
     return out
+
+
+def _wma_series(values: list[float], period: int) -> list[float | None]:
+    period = max(1, int(period))
+    out: list[float | None] = [None] * len(values)
+    denominator = period * (period + 1) / 2.0
+    for i in range(period - 1, len(values)):
+        window = values[i - period + 1:i + 1]
+        out[i] = sum((j + 1) * value for j, value in enumerate(window)) / denominator
+    return out
+
+
+def compute_hma_series(closes: list[float], period: int = 65) -> list[float | None]:
+    """Compute TradingView-style Hull MA using WMA(2*WMA(n/2)-WMA(n), sqrt(n))."""
+    period = max(2, int(period))
+    half = max(1, period // 2)
+    root = max(1, int(math.sqrt(period)))
+    wma_half = _wma_series(closes, half)
+    wma_full = _wma_series(closes, period)
+    diff = [
+        (2.0 * wma_half[i] - wma_full[i])
+        if wma_half[i] is not None and wma_full[i] is not None else 0.0
+        for i in range(len(closes))
+    ]
+    raw = _wma_series(diff, root)
+    first_valid = period + root - 2
+    return [value if i >= first_valid else None for i, value in enumerate(raw)]
 
 
 class Apex612Strategy:
@@ -365,6 +396,18 @@ class Apex612Strategy:
                 if live15 is None or live15 < matched[1]:
                     buy, block = False, f"15M RSI {live15 if live15 is not None else 'N/A'} < {matched[1]:.0f}"
 
+        hma_values = compute_hma_series(closes, s.hma_period) if s.hma_enabled else []
+        valid_hma = [value for value in hma_values if value is not None]
+        hma_current = valid_hma[-1] if valid_hma else None
+        hma_previous = valid_hma[-2] if len(valid_hma) >= 2 else None
+        if buy and s.hma_enabled:
+            if hma_previous is None or hma_current is None:
+                buy = False
+                block = f"HMA {s.hma_period}: nedostatok dát"
+            elif hma_current <= hma_previous:
+                buy = False
+                block = f"HMA {s.hma_period} klesá alebo je rovná – BUY zablokovaný"
+
         fib_result = None
         if buy and s.fib_filter_enabled:
             fib_candles = (
@@ -420,6 +463,11 @@ class Apex612Strategy:
             "rsi_previous": prev,
             "fib_filter_enabled": bool(s.fib_filter_enabled),
             "fib_selected_level": s.fib_selected_level if s.fib_filter_enabled else None,
+            "hma_filter_enabled": bool(s.hma_enabled),
+            "hma_period": int(s.hma_period),
+            "hma_value": hma_current,
+            "hma_previous": hma_previous,
+            "hma_rising": (hma_current > hma_previous) if hma_current is not None and hma_previous is not None else None,
             "fib_level_price": fib_result.level_price if fib_result else None,
             "fib_filter_allowed": fib_result.allowed if fib_result else None,
             "timeframe": tf,
