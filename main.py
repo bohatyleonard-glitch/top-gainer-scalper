@@ -576,8 +576,6 @@ def accounting_bills_diagnostics(_: str = Depends(require_dashboard_auth)):
     if _accounting_service is None:
         raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
     try:
-        result = asyncio.run(asyncio.to_thread(_accounting_service.account_bills_diagnostics))
-    except RuntimeError:
         result = _accounting_service.account_bills_diagnostics()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"OKX bills history failed: {exc}") from exc
