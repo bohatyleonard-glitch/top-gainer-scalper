@@ -48,6 +48,7 @@ from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.positions import PositionManager
 from botko_engine.exit_manager import ExitManager
 from botko_engine.position_protection import PositionProtectionService
+from botko_engine.candle_replay import confirmed_candles_after_entry
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -301,10 +302,14 @@ async def accounting_reconciliation_loop() -> None:
 
 
 async def position_protection_loop() -> None:
-    """Restore and advance local exit protection from DEMO fills and confirmed 15m candles.
+    """Replay confirmed 15m candles for APEX-owned DEMO inventory only.
 
-    This loop is monitoring-only. EXIT_SIGNAL is reported but never submitted.
+    The candle containing the opening fill is skipped, and missing candle
+    history blocks protection rather than silently skipping a possible stop.
+    This loop remains monitoring-only; it does not submit SELL orders.
     """
+    strategy_id = "apex_612_rsi"
+    interval_ms = 15 * 60 * 1000
     while True:
         try:
             if (_position_protection is None or _client is None or _store is None
@@ -312,52 +317,76 @@ async def position_protection_loop() -> None:
                 await asyncio.sleep(30)
                 continue
 
-            positions = await asyncio.to_thread(_position_protection.positions.get_positions)
+            positions = await asyncio.to_thread(
+                _position_protection.positions.get_strategy_positions, strategy_id
+            )
             open_count = 0
             protected_count = 0
             exit_count = 0
+            blocked_count = 0
 
             for position in positions:
-                await asyncio.to_thread(_position_protection.reconcile, position.instrument)
                 if not position.is_open:
                     continue
-
                 open_count += 1
+                pair = position.instrument
                 await asyncio.to_thread(
-                    _client.require_account_allowed_usdc_spot_pair, position.instrument
+                    _client.require_account_allowed_usdc_spot_pair, pair
                 )
-                payload = await asyncio.to_thread(
-                    _client.get_candles, position.instrument, "15m", 3
+
+                reconciliation = await asyncio.to_thread(
+                    _position_protection.reconcile, pair, strategy_id=strategy_id
                 )
-                rows = payload.get("data") or []
-                confirmed = next(
-                    (row for row in rows
-                     if isinstance(row, (list, tuple)) and len(row) > 8
-                     and str(row[8]) == "1"),
-                    None,
-                )
-                if confirmed is None:
+                if reconciliation.status == "BLOCKED":
+                    blocked_count += 1
                     continue
-                candle = {
-                    "timestamp_ms": int(confirmed[0]),
-                    "high": str(confirmed[2]),
-                    "low": str(confirmed[3]),
-                    "confirmed": True,
-                }
-                result = await asyncio.to_thread(
-                    _position_protection.process_confirmed_candle,
-                    instrument=position.instrument,
-                    candle=candle,
-                    updated_at_ms=int(time.time() * 1000),
-                )
-                if result.status in {"PROTECTED", "NO_NEW_CANDLE"}:
-                    protected_count += 1
-                if result.status == "EXIT_SIGNAL":
+                if reconciliation.status in {"EXIT_SIGNAL_PENDING"}:
                     exit_count += 1
+                    continue
+
+                entry_ts = await asyncio.to_thread(
+                    _position_protection.positions.get_strategy_position_entry_timestamp_ms,
+                    strategy_id, pair,
+                )
+                if entry_ts is None:
+                    blocked_count += 1
+                    continue
+
+                state = await asyncio.to_thread(_store.get_exit_state, strategy_id, pair)
+                last_processed_ts = int(state["last_candle_ts"]) if state else None
+                payload = await asyncio.to_thread(
+                    _client.get_candles, pair, "15m", 300
+                )
+                candles = confirmed_candles_after_entry(
+                    payload,
+                    entry_timestamp_ms=entry_ts,
+                    last_processed_timestamp_ms=last_processed_ts,
+                    interval_ms=interval_ms,
+                )
+
+                if not candles and reconciliation.status == "RESTORED":
+                    protected_count += 1
+                for candle in candles:
+                    result = await asyncio.to_thread(
+                        _position_protection.process_confirmed_candle,
+                        instrument=pair,
+                        candle=candle,
+                        updated_at_ms=int(time.time() * 1000),
+                        strategy_id=strategy_id,
+                    )
+                    if result.status in {"PROTECTED", "NO_NEW_CANDLE"}:
+                        protected_count += 1
+                    elif result.status == "EXIT_SIGNAL":
+                        exit_count += 1
+                        break
+                    elif result.status in {"BLOCKED", "UNPROTECTED"}:
+                        blocked_count += 1
+                        break
 
             _runtime_status["protection_open_positions"] = open_count
             _runtime_status["protection_protected_positions"] = protected_count
             _runtime_status["protection_exit_signals"] = exit_count
+            _runtime_status["protection_blocked_positions"] = blocked_count
             _runtime_status["protection_last_update_ms"] = int(time.time() * 1000)
             _runtime_status["protection_error"] = None
         except asyncio.CancelledError:
