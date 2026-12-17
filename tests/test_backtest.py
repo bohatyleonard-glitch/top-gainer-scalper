@@ -11,7 +11,7 @@ def candles(count=105, *, low_by_index=None):
     for i in range(count):
         low = (low_by_index or {}).get(i, "99")
         rows.append([
-            str(start + i * 900_000), "100", "101", low, "100",
+            str(start + i * 900_000), "100", "100.2", low, "100",
             "10", "1000", "1000", "1",
         ])
     return rows
