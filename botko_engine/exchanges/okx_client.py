@@ -271,6 +271,95 @@ class OKXClient:
             raise ValueError("Candle limit must be between 1 and 300.")
         return self._request("GET", "/api/v5/market/candles", params={"instId": instrument, "bar": bar, "limit": int(limit)})
 
+    def get_history_candles(
+        self, instrument: str, bar: str = "15m", limit: int = 300,
+        after: int | None = None,
+    ) -> dict:
+        """Read one page of historical EEA SPOT/USDC candles (newest-first)."""
+        instrument = self.require_account_allowed_usdc_spot_pair(instrument)
+        if isinstance(limit, bool) or not 1 <= int(limit) <= 300:
+            raise ValueError("Historical candle page size must be between 1 and 300.")
+        params = {"instId": instrument, "bar": str(bar), "limit": int(limit)}
+        if after is not None:
+            if isinstance(after, bool) or int(after) <= 0:
+                raise ValueError("Historical candle cursor must be a positive timestamp.")
+            params["after"] = str(int(after))
+        return self._request(
+            "GET", "/api/v5/market/history-candles", params=params,
+        )
+
+    def fetch_historical_candles(
+        self, instrument: str, *, bar: str = "15m",
+        since_ms: int, until_ms: int | None = None,
+        page_size: int = 300, max_pages: int = 200,
+        max_candles: int = 50_000,
+    ) -> list[list[str]]:
+        """Fetch a complete confirmed history window, oldest-first, or fail closed."""
+        now_ms = int(time.time() * 1000)
+        if isinstance(since_ms, bool) or not isinstance(since_ms, int) or since_ms <= 0:
+            raise ValueError("since_ms must be a positive integer timestamp.")
+        end_ms = now_ms if until_ms is None else until_ms
+        if isinstance(end_ms, bool) or not isinstance(end_ms, int) or end_ms <= since_ms:
+            raise ValueError("until_ms must be an integer later than since_ms.")
+        if end_ms > now_ms + 5_000:
+            raise ValueError("Historical candle end time cannot be in the future.")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 500:
+            raise ValueError("max_pages must be between 1 and 500.")
+        if isinstance(max_candles, bool) or not 1 <= int(max_candles) <= 100_000:
+            raise ValueError("max_candles must be between 1 and 100000.")
+
+        collected = {}
+        cursor = None
+        reached_start = False
+        for page_number in range(int(max_pages)):
+            payload = self.get_history_candles(
+                instrument, bar=bar, limit=page_size, after=cursor,
+            )
+            if not isinstance(payload, dict) or str(payload.get("code")) != "0":
+                raise OKXError("OKX historical candle request failed.")
+            rows = payload.get("data")
+            if not isinstance(rows, list):
+                raise OKXError("OKX historical candle response has invalid data.")
+            if not rows:
+                break
+
+            timestamps = []
+            for row in rows:
+                if not isinstance(row, (list, tuple)) or len(row) < 9:
+                    raise OKXError("OKX historical candle row is malformed.")
+                try:
+                    ts = int(str(row[0]))
+                    o, h, low, close = (Decimal(str(row[i])) for i in (1, 2, 3, 4))
+                except (InvalidOperation, TypeError, ValueError) as exc:
+                    raise OKXError("OKX historical candle contains invalid OHLC values.") from exc
+                if (ts <= 0 or str(ts) != str(row[0]) or
+                        any(not value.is_finite() or value <= 0 for value in (o, h, low, close)) or
+                        h < max(o, low, close) or low > min(o, h, close) or
+                        str(row[8]) not in {"0", "1"}):
+                    raise OKXError("OKX historical candle failed timestamp/OHLC validation.")
+                timestamps.append(ts)
+                if since_ms <= ts <= end_ms and str(row[8]) == "1":
+                    collected[ts] = [str(value) for value in row]
+            oldest = min(timestamps)
+            if oldest <= since_ms:
+                reached_start = True
+                break
+            if cursor is not None and oldest >= cursor:
+                raise OKXError("OKX historical candle pagination did not move backwards.")
+            cursor = oldest
+            if len(collected) > max_candles:
+                raise OKXError("Historical candle window exceeds configured safety limit.")
+            if len(rows) < int(page_size):
+                break
+            time.sleep(0.11)
+
+        if not reached_start:
+            raise OKXError("OKX did not return the complete requested historical candle window.")
+        result = [collected[ts] for ts in sorted(collected)]
+        if not result:
+            raise OKXError("OKX returned no confirmed candles for the requested window.")
+        return result
+
     def get_account_config(self) -> dict:
         """Read account configuration, including the configured SPOT fee currency mode.
 
