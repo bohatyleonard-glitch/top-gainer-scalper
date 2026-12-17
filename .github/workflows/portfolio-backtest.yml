@@ -1,6 +1,11 @@
 name: Botko portfolio backtest (read-only)
 
 on:
+  push:
+    branches:
+      - "botko/apex-rsi-audit"
+    paths:
+      - "backtest-trigger.json"
   workflow_dispatch:
     inputs:
       since:
@@ -70,17 +75,6 @@ jobs:
       OKX_SECRET: ${{ secrets.OKX_SECRET }}
       OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
       BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
-      BACKTEST_SINCE: ${{ inputs.since }}
-      BACKTEST_TOP: ${{ inputs.top }}
-      BACKTEST_BALANCE: ${{ inputs.balance }}
-      BACKTEST_MAX_ORDER: ${{ inputs.max_order }}
-      BACKTEST_MAX_POSITION: ${{ inputs.max_position }}
-      BACKTEST_MAX_EXPOSURE: ${{ inputs.max_exposure }}
-      BACKTEST_MAX_POSITIONS: ${{ inputs.max_open_positions }}
-      BACKTEST_RISK: ${{ inputs.risk_per_trade }}
-      BACKTEST_RESERVE: ${{ inputs.usdc_reserve }}
-      BACKTEST_FEE: ${{ inputs.fee_per_side }}
-      BACKTEST_SLIPPAGE: ${{ inputs.slippage_per_side }}
     steps:
       - name: Check out development branch
         uses: actions/checkout@v4
@@ -92,6 +86,54 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+      - name: Load parameters from the branch trigger file
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          config = json.loads(Path("backtest-trigger.json").read_text(encoding="utf-8"))
+          required = {
+              "since", "top", "balance", "max_order", "max_position",
+              "max_exposure", "max_open_positions", "risk_per_trade",
+              "usdc_reserve", "fee_per_side", "slippage_per_side",
+          }
+          if set(config) != required:
+              raise SystemExit("backtest-trigger.json must contain exactly: " + ", ".join(sorted(required)))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for key, value in config.items():
+                  env.write(f"BACKTEST_{key.upper()}={value}\\n")
+          PY
+      - name: Load parameters from manual dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_SINCE: ${{ inputs.since }}
+          INPUT_TOP: ${{ inputs.top }}
+          INPUT_BALANCE: ${{ inputs.balance }}
+          INPUT_MAX_ORDER: ${{ inputs.max_order }}
+          INPUT_MAX_POSITION: ${{ inputs.max_position }}
+          INPUT_MAX_EXPOSURE: ${{ inputs.max_exposure }}
+          INPUT_MAX_OPEN_POSITIONS: ${{ inputs.max_open_positions }}
+          INPUT_RISK_PER_TRADE: ${{ inputs.risk_per_trade }}
+          INPUT_USDC_RESERVE: ${{ inputs.usdc_reserve }}
+          INPUT_FEE_PER_SIDE: ${{ inputs.fee_per_side }}
+          INPUT_SLIPPAGE_PER_SIDE: ${{ inputs.slippage_per_side }}
+        run: |
+          {
+            echo "BACKTEST_SINCE=$INPUT_SINCE"
+            echo "BACKTEST_TOP=$INPUT_TOP"
+            echo "BACKTEST_BALANCE=$INPUT_BALANCE"
+            echo "BACKTEST_MAX_ORDER=$INPUT_MAX_ORDER"
+            echo "BACKTEST_MAX_POSITION=$INPUT_MAX_POSITION"
+            echo "BACKTEST_MAX_EXPOSURE=$INPUT_MAX_EXPOSURE"
+            echo "BACKTEST_MAX_OPEN_POSITIONS=$INPUT_MAX_OPEN_POSITIONS"
+            echo "BACKTEST_RISK_PER_TRADE=$INPUT_RISK_PER_TRADE"
+            echo "BACKTEST_USDC_RESERVE=$INPUT_USDC_RESERVE"
+            echo "BACKTEST_FEE_PER_SIDE=$INPUT_FEE_PER_SIDE"
+            echo "BACKTEST_SLIPPAGE_PER_SIDE=$INPUT_SLIPPAGE_PER_SIDE"
+          } >> "$GITHUB_ENV"
       - name: Validate DEMO credentials are configured
         shell: bash
         run: |
@@ -111,10 +153,10 @@ jobs:
             --max-position "$BACKTEST_MAX_POSITION" \
             --max-exposure "$BACKTEST_MAX_EXPOSURE" \
             --max-open-positions "$BACKTEST_MAX_POSITIONS" \
-            --risk-per-trade "$BACKTEST_RISK" \
-            --usdc-reserve "$BACKTEST_RESERVE" \
-            --fee-per-side "$BACKTEST_FEE" \
-            --slippage-per-side "$BACKTEST_SLIPPAGE" \
+            --risk-per-trade "$BACKTEST_RISK_PER_TRADE" \
+            --usdc-reserve "$BACKTEST_USDC_RESERVE" \
+            --fee-per-side "$BACKTEST_FEE_PER_SIDE" \
+            --slippage-per-side "$BACKTEST_SLIPPAGE_PER_SIDE" \
             2>&1 | tee portfolio-backtest-report.txt
       - name: Upload backtest report
         if: always()
