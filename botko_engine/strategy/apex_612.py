@@ -458,6 +458,7 @@ class Apex612Strategy:
             "block_reason": block,
             "signal_note": note,
             "signal_candle_ts": candle_ts,
+            "signal_candle_confirmed": bool(eval_candles and len(eval_candles[-1]) > 8 and str(eval_candles[-1][8]) == "1"),
             "price": signal_price,
             "rsi": curr,
             "rsi_previous": prev,
