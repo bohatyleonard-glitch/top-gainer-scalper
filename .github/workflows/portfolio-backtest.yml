@@ -6,6 +6,7 @@ on:
       - "botko/apex-rsi-audit"
     paths:
       - "backtest-trigger.json"
+      - ".github/workflows/portfolio-backtest.yml"
   workflow_dispatch:
     inputs:
       since:
