@@ -285,7 +285,7 @@ class AccountingTests(unittest.TestCase):
             {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
              "price":"120","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
         ]
-        result = calculate_fifo_realized_pnl(rows)["s1"]
+        result = calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]
         self.assertEqual(result["status"], "INVENTORY_SHORTFALL")
         self.assertEqual(result["realized_pnl_usdc"], "")
 
