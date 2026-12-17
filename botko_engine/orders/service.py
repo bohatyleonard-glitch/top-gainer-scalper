@@ -93,6 +93,54 @@ class OrderService:
         if self.state_store is not None:
             self.state_store.update_order_intent(client_order_id, status=status, order_id=order_id,
                                                  error_code=error_code, updated_at_ms=int(time.time() * 1000))
+    def _validate_portfolio_risk(self, instrument: str, proposed_quote: Decimal) -> None:
+        """Fail closed on Botko-owned open exposure before adding another BUY."""
+        if self.state_store is None:
+            return
+        settings = self.state_store.get_engine_settings()
+        if not settings:
+            return
+        required = ("capital_usdc", "max_position_usdc", "max_exposure_usdc", "max_open_positions")
+        if any(key not in settings for key in required):
+            raise ValueError("Rizikové limity nie sú kompletne uložené; nová BUY objednávka je zablokovaná.")
+        try:
+            capital = _d(settings["capital_usdc"], "capital_usdc")
+            max_position = _d(settings["max_position_usdc"], "max_position_usdc")
+            max_exposure = _d(settings["max_exposure_usdc"], "max_exposure_usdc")
+            max_open_positions = int(settings["max_open_positions"])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Uložené portfóliové limity nie sú platné.") from exc
+        if not 1 <= max_open_positions <= 50 or max_position > max_exposure or max_exposure > capital:
+            raise ValueError("Uložené portfóliové limity porušujú bezpečnostné vzťahy.")
+
+        quantities = self.state_store.list_botko_position_balances()
+        position_values: dict[str, Decimal] = {}
+        for pair, quantity_text in quantities.items():
+            quantity = _d(quantity_text, "net_base_qty")
+            ticker = self.okx.get_ticker(pair)
+            rows = ticker.get("data") or []
+            if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != pair:
+                raise ValueError(f"Nie je možné overiť aktuálnu cenu otvorenej pozície {pair}; BUY je zablokovaný.")
+            last_price = _d(rows[0].get("last"), f"{pair}.last")
+            position_values[pair] = quantity * last_price
+
+        current_total = sum(position_values.values(), Decimal("0"))
+        current_position = position_values.get(instrument, Decimal("0"))
+        if current_position + proposed_quote > max_position:
+            raise ValueError(
+                f"BUY prekročí limit jednej pozície {max_position} USDC "
+                f"(aktuálne {current_position}, nová objednávka {proposed_quote})."
+            )
+        if instrument not in position_values and len(position_values) >= max_open_positions:
+            raise ValueError(f"Dosiahnutý maximálny počet otvorených pozícií: {max_open_positions}.")
+        if current_total + proposed_quote > max_exposure:
+            raise ValueError(
+                f"BUY prekročí celkovú expozíciu {max_exposure} USDC "
+                f"(aktuálne {current_total}, nová objednávka {proposed_quote})."
+            )
+        if current_total + proposed_quote > capital:
+            raise ValueError("BUY by prekročil pridelený kapitál Botka.")
+
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         if self.state_store is not None:
             saved_limits = self.state_store.get_engine_settings()
@@ -123,6 +171,8 @@ class OrderService:
             raise ValueError(f"Objem objednávky je pod minimálnou hodnotou {min_notional} USDC.")
         if quote_value > self.max_quote_per_order:
             raise ValueError(f"Objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
+        if side == "buy":
+            self._validate_portfolio_risk(instrument, quote_value)
 
         # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
         base, _quote = instrument.split("-", 1)
