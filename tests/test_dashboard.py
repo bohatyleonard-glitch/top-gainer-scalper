@@ -22,6 +22,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("BOTKO ENGINE", response.text)
         self.assertIn("DEMO ONLY", response.text)
+        self.assertIn('id="hma_enabled"', response.text)
+        self.assertIn('id="hma_period"', response.text)
 
     def test_health_is_public_and_minimal(self):
         response = self.client.get("/health")
