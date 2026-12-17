@@ -369,7 +369,9 @@ async def scanner_loop() -> None:
 
 
 def _accounting_ready() -> bool:
-    """Fail closed until recent fill/movement sync and order-intent reconciliation succeed."""
+    """Fail closed until the account, fill/movement sync and order intents are reconciled."""
+    if not _runtime_status.get("account_connected"):
+        return False
     last_sync = _runtime_status.get("last_accounting_sync_ms")
     if isinstance(last_sync, bool) or not isinstance(last_sync, int) or last_sync <= 0:
         return False
