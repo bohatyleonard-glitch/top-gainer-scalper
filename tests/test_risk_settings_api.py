@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import main
+from pydantic import ValidationError
 from botko_engine.risk import RiskLimits, RiskManager
 
 
@@ -55,7 +56,9 @@ class RiskSettingsApiTests(unittest.TestCase):
         self.assertEqual(fetched["settings"]["max_open_positions"], 10)
         self.assertEqual(orders.max_quote_per_order, manager.limits.max_order_usdc)
 
-    def test_api_rejects_unsupported_order_sizes_and_more_than_ten_positions(self):
+    def test_api_rejects_order_size_above_limit_and_more_than_ten_positions(self):
+        with self.assertRaises(ValidationError):
+            main.RiskSettingsRequest(max_order_usdc="5001")
         with self.assertRaises(ValidationError):
             main.RiskSettingsRequest(max_open_positions=11)
 
