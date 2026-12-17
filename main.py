@@ -1192,10 +1192,47 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 </div>
 <div class="actions"><button id="saveExitSettings" onclick="saveExitSettings()">ULOŽIŤ OCHRANNÉ NASTAVENIA</button><span class="notice" id="exitSettingsMessage" role="status">Uložené hodnoty sa obnovia po reštarte Botka.</span></div>
 </section>
+<section class="section">
+<div class="section-head"><h3>RISK MANAGER · PORTFÓLIOVÉ LIMITY</h3><span class="tag" id="riskSettingsSaved">NAČÍTAVAM…</span></div>
+<p class="notice">Tieto limity chránia nové objednávky. Predvolené hodnoty rešpektujú rozpočet 1 000 USDC a najviac 4 otvorené pozície. Zníženie limitu nezatvorí existujúce pozície; iba zablokuje ďalšie BUY, ak je nový limit už prekročený.</p>
+<div class="settings-grid">
+<label class="field">Max. jedna objednávka (USDC)<input id="max_order_usdc" type="number" min="0.01" max="10000" step="0.01"></label>
+<label class="field">Max. jedna pozícia (USDC)<input id="max_position_usdc" type="number" min="0.01" max="50000" step="0.01"></label>
+<label class="field">Celkový rozpočet Botko (USDC)<input id="max_total_exposure_usdc" type="number" min="0.01" max="100000" step="0.01"></label>
+<label class="field">Max. paralelných pozícií<input id="max_open_positions" type="number" min="1" max="20" step="1"></label>
+<label class="field">Riziko na obchod (% equity)<input id="risk_per_trade_pct" type="number" min="0" max="10" step="0.1"></label>
+<label class="field">USDC rezerva (%)<input id="usdc_reserve_pct" type="number" min="0" max="49.9" step="0.1"></label>
+</div>
+<div class="actions"><button id="saveRiskSettings" onclick="saveRiskSettings()">ULOŽIŤ RISK LIMITY</button><span class="notice" id="riskSettingsMessage" role="status">Limity sa uložia do SQLite a použijú pri ďalšom vyhodnotení.</span></div>
+</section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
+async function loadRiskSettings(){
+ const status=document.getElementById('riskSettingsSaved');
+ try{
+  const r=await fetch('/api/risk/settings',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json(); const s=d.settings;
+  Object.keys(s).forEach(k=>{const el=document.getElementById(k);if(el)el.value=s[k];});
+  status.textContent=d.saved?'ULOŽENÉ V SQLITE':'PREDVOLENÉ HODNOTY';
+ }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('riskSettingsMessage').textContent='Risk limity sa nepodarilo načítať.';}
+}
+async function saveRiskSettings(){
+ const ids=['max_order_usdc','max_position_usdc','max_total_exposure_usdc','max_open_positions','risk_per_trade_pct','usdc_reserve_pct'];
+ const payload={}; ids.forEach(k=>{payload[k]=Number(document.getElementById(k).value);});
+ const msg=document.getElementById('riskSettingsMessage'); const btn=document.getElementById('saveRiskSettings');
+ btn.disabled=true;msg.textContent='Ukladám risk limity…';
+ try{
+  const r=await fetch('/api/risk/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||'Uloženie zlyhalo.');
+  msg.textContent=d.note||'Risk limity boli uložené do SQLite.';
+  document.getElementById('riskSettingsSaved').textContent='ULOŽENÉ V SQLITE';
+ }catch(e){msg.textContent=e.message||'Risk limity sa nepodarilo uložiť.';}
+ finally{btn.disabled=false;}
+}
 async function loadExitSettings(){
  const status=document.getElementById('exitSettingsSaved');
  try{
@@ -1282,6 +1319,7 @@ async function saveApexSettings(){
 refreshStatus();
 loadApexSettings();
 loadExitSettings();
+loadRiskSettings();
 setInterval(refreshStatus,30000);
 </script></body></html>"""
 
