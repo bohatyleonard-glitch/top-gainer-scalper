@@ -49,6 +49,10 @@ class PortfolioBacktestTests(unittest.TestCase):
                         "buy": signals.get((instrument, ts, "BUY"), False) and not self.active,
                         "sell": signals.get((instrument, ts, "SELL"), False) and self.active,
                     }
+                def mark_buy(self, instrument, candle_ts=""):
+                    self.active = True
+                def mark_sell(self, instrument, candle_ts=""):
+                    self.active = False
             return PerPair(reader, clock)
         defaults = dict(initial_balance_usdc=Decimal("1000"),
                         max_order_usdc=Decimal("100"), max_position_usdc=Decimal("100"),
