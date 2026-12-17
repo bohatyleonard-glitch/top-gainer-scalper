@@ -341,6 +341,8 @@ class OKXClient:
                 timestamps.append(ts)
                 if since_ms <= ts <= end_ms and str(row[8]) == "1":
                     collected[ts] = [str(value) for value in row]
+            if timestamps != sorted(timestamps, reverse=True) or len(set(timestamps)) != len(timestamps):
+                raise OKXError("OKX historical candle page is not strictly newest-first.")
             oldest = min(timestamps)
             if oldest <= since_ms:
                 reached_start = True
