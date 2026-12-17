@@ -181,8 +181,8 @@ class StrategyExecutionCoordinator:
         )
         if not decision.approved:
             raise ExecutionBlocked(decision.reason)
-        zone = str(signal.get("buy_zone") or "BUY").replace(" ", "_")
-        signal_id = f"{self.STRATEGY_ID}:{instrument}:BUY:{signal_ts}:{zone}"
+        # One durable BUY intent per instrument and confirmed candle, regardless of zone.
+        signal_id = f"{self.STRATEGY_ID}:{instrument}:BUY:{signal_ts}"
         submitted = self.orders.submit_limit_ioc(
             instrument=instrument, side="buy", size=_fmt(decision.quantity),
             price=_fmt(price), strategy_id=self.STRATEGY_ID,
