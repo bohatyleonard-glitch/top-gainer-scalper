@@ -210,6 +210,29 @@ async def engine_monitor_loop() -> None:
         await asyncio.sleep(30)
 
 
+def unresolved_order_status(store) -> dict[str, Any] | None:
+    """Read unresolved intent for the dashboard without letting a storage error escape."""
+    if store is None:
+        return None
+    try:
+        pending = store.get_unresolved_order_intent()
+    except Exception as exc:
+        return {
+            "resolved": False,
+            "status": "UNKNOWN",
+            "storage_error": type(exc).__name__,
+        }
+    if not pending:
+        return None
+    return {
+        "client_order_id": pending.get("client_order_id"),
+        "instrument": pending.get("instrument"),
+        "side": pending.get("side"),
+        "status": pending.get("status"),
+        "resolved": False,
+    }
+
+
 async def order_recovery_loop() -> None:
     """Poll persisted uncertain DEMO orders and reconcile them without submitting new orders."""
     while True:
@@ -219,13 +242,7 @@ async def order_recovery_loop() -> None:
                 pending = _store.get_unresolved_order_intent()
                 if pending:
                     result = await asyncio.to_thread(_order_service.reconcile_pending_order)
-                    _runtime_status["unresolved_order"] = None if result and result.get("resolved") else {
-                        "client_order_id": pending.get("client_order_id"),
-                        "instrument": pending.get("instrument"),
-                        "side": pending.get("side"),
-                        "status": pending.get("status"),
-                        "resolved": False,
-                    }
+                    _runtime_status["unresolved_order"] = None if result and result.get("resolved") else unresolved_order_status(_store)
                 else:
                     _runtime_status["unresolved_order"] = None
                 _runtime_status["order_recovery_error"] = None
@@ -234,15 +251,8 @@ async def order_recovery_loop() -> None:
             raise
         except Exception as exc:
             _runtime_status["order_recovery_error"] = type(exc).__name__
-            if _store is not None:
-                pending = _store.get_unresolved_order_intent()
-                _runtime_status["unresolved_order"] = ({
-                    "client_order_id": pending.get("client_order_id"),
-                    "instrument": pending.get("instrument"),
-                    "side": pending.get("side"),
-                    "status": pending.get("status"),
-                    "resolved": False,
-                } if pending else None)
+            _runtime_status["unresolved_order"] = unresolved_order_status(_store)
+            _runtime_status["last_order_recovery_ms"] = int(time.time() * 1000)
         await asyncio.sleep(30)
 
 
