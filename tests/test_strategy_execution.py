@@ -98,6 +98,19 @@ class StrategyExecutionTests(unittest.TestCase):
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertIn("1700000000000", kwargs["signal_id"])
 
+    def test_buy_is_blocked_if_protection_coordinator_is_missing(self):
+        signal = {
+            "buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
+            "signal_candle_confirmed": True,
+        }
+        coordinator, orders, _, _, _ = self.make(signal)
+        coordinator.protection = None
+        coordinator.exit_orders = None
+        result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
+        self.assertEqual(result[0]["action"], "BLOCKED")
+        self.assertIn("protection", result[0]["error"].lower())
+        orders.submit_limit_ioc.assert_not_called()
+
     def test_reconciled_buy_fill_initializes_protection_immediately(self):
         signal = {
             "buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
