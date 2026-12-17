@@ -1051,7 +1051,7 @@ async function refreshStatus(){
   accountingStatus.textContent=d.accounting_ready?'FILL-Y A ORDER INTENTY SYNCHRONIZOVANÉ':'ČAKÁM NA ÚPLNÚ SYNCHRONIZÁCIU';
   accountingStatus.style.color=d.accounting_ready?'var(--green)':'var(--amber)';
   document.getElementById('executionMode').textContent=d.strategy_execution_mode||'MONITOR ONLY';
-  const signalBox=document.getElementById('strategySignals'); signalBox.innerHTML='';
+  const signalBox=document.getElementById('strategySignals'); signalBox.innerHTML=''; signalBox.className='signal-list';
   if(d.strategy_signals&&d.strategy_signals.length){d.strategy_signals.forEach(s=>{const row=document.createElement('div');row.className='signal-row';const left=document.createElement('div');const name=document.createElement('strong');name.textContent=s.instrument||'—';const meta=document.createElement('div');meta.className='signal-meta';meta.textContent=(s.signal||'WAIT')+(s.rsi!==undefined&&s.rsi!==null?' · RSI '+Number(s.rsi).toFixed(2):'')+(s.buy_zone?' · '+s.buy_zone:'');left.append(name,meta);const right=document.createElement('div');right.textContent=s.error?'BLOCKED':(s.action||'MONITOR');row.append(left,right);signalBox.appendChild(row)});document.getElementById('executionUpdated').textContent='Posledná kontrola: '+(d.strategy_execution_last_update_ms?new Date(d.strategy_execution_last_update_ms).toLocaleTimeString('sk-SK'):'—')+(d.strategy_execution_error?' · '+d.strategy_execution_error:'');}
   else {signalBox.className='signal-list hint';signalBox.textContent=d.strategy_execution_error||'Čakám na aktuálne údaje scanneru a OKX účtu.';document.getElementById('executionUpdated').textContent='Vyhodnotenie zatiaľ neprebehlo.';}
   msg.textContent=d.message;
