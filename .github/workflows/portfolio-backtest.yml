@@ -1,0 +1,169 @@
+name: Botko portfolio backtest (read-only)
+
+on:
+  push:
+    branches:
+      - "botko/apex-rsi-audit"
+    paths:
+      - "backtest-trigger.json"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Start date in UTC (YYYY-MM-DD)"
+        required: true
+        default: "2026-10-01"
+        type: string
+      top:
+        description: "Number of scanner-ranked eligible USDC SPOT pairs"
+        required: true
+        default: 20
+        type: number
+      balance:
+        description: "Initial simulated USDC capital"
+        required: true
+        default: "1000"
+        type: string
+      max_order:
+        description: "Maximum simulated BUY order (USDC)"
+        required: true
+        default: "100"
+        type: string
+      max_position:
+        description: "Maximum exposure per instrument (USDC)"
+        required: true
+        default: "250"
+        type: string
+      max_exposure:
+        description: "Maximum total portfolio exposure (USDC)"
+        required: true
+        default: "1000"
+        type: string
+      max_open_positions:
+        description: "Maximum simultaneous positions (1-10)"
+        required: true
+        default: 4
+        type: number
+      risk_per_trade:
+        description: "Risk per trade (percent of equity)"
+        required: true
+        default: "1"
+        type: string
+      usdc_reserve:
+        description: "USDC cash reserve (percent)"
+        required: true
+        default: "1"
+        type: string
+      fee_per_side:
+        description: "Fee per side (percent)"
+        required: true
+        default: "0.1"
+        type: string
+      slippage_per_side:
+        description: "Adverse slippage per side (percent)"
+        required: true
+        default: "0.05"
+        type: string
+
+jobs:
+  portfolio-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BOTKO_MODE: DEMO
+      OKX_DEMO_BASE_URL: https://eea.okx.com
+      OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
+      OKX_SECRET: ${{ secrets.OKX_SECRET }}
+      OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
+    steps:
+      - name: Check out development branch
+        env:
+          BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Load parameters from the branch trigger file
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          config = json.loads(Path("backtest-trigger.json").read_text(encoding="utf-8"))
+          required = {
+              "since", "top", "balance", "max_order", "max_position",
+              "max_exposure", "max_open_positions", "risk_per_trade",
+              "usdc_reserve", "fee_per_side", "slippage_per_side",
+          }
+          if set(config) != required:
+              raise SystemExit("backtest-trigger.json must contain exactly: " + ", ".join(sorted(required)))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for key, value in config.items():
+                  env.write(f"BACKTEST_{key.upper()}={value}\n")
+          PY
+      - name: Load parameters from manual dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_SINCE: ${{ inputs.since }}
+          INPUT_TOP: ${{ inputs.top }}
+          INPUT_BALANCE: ${{ inputs.balance }}
+          INPUT_MAX_ORDER: ${{ inputs.max_order }}
+          INPUT_MAX_POSITION: ${{ inputs.max_position }}
+          INPUT_MAX_EXPOSURE: ${{ inputs.max_exposure }}
+          INPUT_MAX_OPEN_POSITIONS: ${{ inputs.max_open_positions }}
+          INPUT_RISK_PER_TRADE: ${{ inputs.risk_per_trade }}
+          INPUT_USDC_RESERVE: ${{ inputs.usdc_reserve }}
+          INPUT_FEE_PER_SIDE: ${{ inputs.fee_per_side }}
+          INPUT_SLIPPAGE_PER_SIDE: ${{ inputs.slippage_per_side }}
+        run: |
+          {
+            echo "BACKTEST_SINCE=$INPUT_SINCE"
+            echo "BACKTEST_TOP=$INPUT_TOP"
+            echo "BACKTEST_BALANCE=$INPUT_BALANCE"
+            echo "BACKTEST_MAX_ORDER=$INPUT_MAX_ORDER"
+            echo "BACKTEST_MAX_POSITION=$INPUT_MAX_POSITION"
+            echo "BACKTEST_MAX_EXPOSURE=$INPUT_MAX_EXPOSURE"
+            echo "BACKTEST_MAX_OPEN_POSITIONS=$INPUT_MAX_OPEN_POSITIONS"
+            echo "BACKTEST_RISK_PER_TRADE=$INPUT_RISK_PER_TRADE"
+            echo "BACKTEST_USDC_RESERVE=$INPUT_USDC_RESERVE"
+            echo "BACKTEST_FEE_PER_SIDE=$INPUT_FEE_PER_SIDE"
+            echo "BACKTEST_SLIPPAGE_PER_SIDE=$INPUT_SLIPPAGE_PER_SIDE"
+          } >> "$GITHUB_ENV"
+      - name: Validate DEMO credentials are configured
+        shell: bash
+        run: |
+          if [[ -z "$OKX_API_KEY" || -z "$OKX_SECRET" || -z "$OKX_PASSPHRASE" ]]; then
+            echo "Missing GitHub Actions secrets: OKX_API_KEY, OKX_SECRET, OKX_PASSPHRASE."
+            exit 1
+          fi
+      - name: Run read-only TOP portfolio backtest
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/backtest_portfolio.py \
+            --top "$BACKTEST_TOP" \
+            --since "$BACKTEST_SINCE" \
+            --balance "$BACKTEST_BALANCE" \
+            --max-order "$BACKTEST_MAX_ORDER" \
+            --max-position "$BACKTEST_MAX_POSITION" \
+            --max-exposure "$BACKTEST_MAX_EXPOSURE" \
+            --max-open-positions "$BACKTEST_MAX_OPEN_POSITIONS" \
+            --risk-per-trade "$BACKTEST_RISK_PER_TRADE" \
+            --usdc-reserve "$BACKTEST_USDC_RESERVE" \
+            --fee-per-side "$BACKTEST_FEE_PER_SIDE" \
+            --slippage-per-side "$BACKTEST_SLIPPAGE_PER_SIDE" \
+            2>&1 | tee portfolio-backtest-report.txt
+      - name: Upload backtest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: botko-portfolio-backtest-report
+          path: portfolio-backtest-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
