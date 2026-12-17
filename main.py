@@ -50,6 +50,7 @@ from botko_engine.exit_manager import ExitManager
 from botko_engine.position_protection import PositionProtectionService
 from botko_engine.candle_replay import confirmed_candles_after_entry
 from botko_engine.exit_order_coordinator import ExitOrderCoordinator
+from botko_engine.scanner import TopLiquidityScanner
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -62,17 +63,19 @@ _runtime_status: dict[str, Any] = {
     "protection_error": None, "protection_exit_order_status": "DISABLED",
     "pending_order_intents": 0, "last_order_intent_reconcile_ms": None,
     "order_intent_reconcile_error": None,
+    "scanner_pairs": [], "scanner_last_update_ms": None, "scanner_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
 _position_protection: PositionProtectionService | None = None
 _exit_order_coordinator: ExitOrderCoordinator | None = None
+_scanner: TopLiquidityScanner | None = None
 _strategy_lock = threading.RLock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _order_service, _strategy, _position_protection, _exit_order_coordinator
+    global _order_service, _strategy, _position_protection, _exit_order_coordinator, _scanner
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
         _order_service = OrderService(
@@ -86,6 +89,7 @@ async def lifespan(app: FastAPI):
             protection_service=_position_protection, order_service=_order_service,
         )
     if _client is not None:
+        _scanner = TopLiquidityScanner(_client, limit=20)
         # Each strategy owns its configuration; load APEX settings from persistent storage.
         apex_settings = Apex612Settings()
         if _store is not None:
@@ -118,13 +122,15 @@ async def lifespan(app: FastAPI):
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     protection_task = asyncio.create_task(position_protection_loop())
+    scanner_task = asyncio.create_task(scanner_loop())
     try:
         yield
     finally:
         task.cancel()
         accounting_task.cancel()
         protection_task.cancel()
-        await asyncio.gather(task, accounting_task, protection_task, return_exceptions=True)
+        scanner_task.cancel()
+        await asyncio.gather(task, accounting_task, protection_task, scanner_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
 
@@ -307,6 +313,27 @@ async def accounting_reconciliation_loop() -> None:
         await asyncio.sleep(900)
 
 
+async def scanner_loop() -> None:
+    """Refresh the read-only TOP 20 liquidity list from account-enabled EEA SPOT/USDC pairs."""
+    while True:
+        try:
+            if _scanner is not None and _runtime_status.get("account_connected"):
+                rows = await asyncio.to_thread(_scanner.scan)
+                _runtime_status["scanner_pairs"] = [
+                    {**row, "quote_volume_24h_usdc": str(row["quote_volume_24h_usdc"]),
+                     "last_price": str(row["last_price"]), "bid_price": str(row["bid_price"]),
+                     "ask_price": str(row["ask_price"])}
+                    for row in rows
+                ]
+                _runtime_status["scanner_last_update_ms"] = int(time.time() * 1000)
+                _runtime_status["scanner_error"] = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["scanner_error"] = f"{type(exc).__name__}: {exc}"
+        await asyncio.sleep(60)
+
+
 async def position_protection_loop() -> None:
     """Replay confirmed 15m candles for APEX-owned DEMO inventory only.
 
@@ -452,6 +479,9 @@ def snapshot() -> dict[str, Any]:
         "available_usdc": _runtime_status.get("available_usdc"),
         "pairs_count": _runtime_status.get("pairs_count"),
         "pairs": list(_runtime_status.get("pairs") or []),
+        "scanner_top20": list(_runtime_status.get("scanner_pairs") or []),
+        "scanner_last_update_ms": _runtime_status.get("scanner_last_update_ms"),
+        "scanner_error": _runtime_status.get("scanner_error"),
         "message": message,
         "accounting_storage_ready": _store is not None,
         "last_cycle_ms": _runtime_status.get("last_cycle_ms"),
@@ -583,6 +613,17 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Vyhodnotenie stratégie zlyhalo ({type(exc).__name__}).") from exc
+
+
+@app.get("/api/scanner/top20")
+def api_scanner_top20(_: str = Depends(require_dashboard_auth)):
+    return JSONResponse(
+        {"mode": "DEMO", "ranking": "OKX 24h quote volume",
+         "updated_at_ms": _runtime_status.get("scanner_last_update_ms"),
+         "error": _runtime_status.get("scanner_error"),
+         "pairs": list(_runtime_status.get("scanner_pairs") or [])},
+        headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
+    )
 
 
 @app.get("/api/status")
