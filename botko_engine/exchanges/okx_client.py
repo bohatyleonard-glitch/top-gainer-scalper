@@ -257,6 +257,10 @@ class OKXClient:
             )
         return normalized
 
+    def get_spot_tickers(self) -> dict:
+        """Return public OKX SPOT tickers for liquidity ranking; caller applies account allowlist."""
+        return self._request("GET", "/api/v5/market/tickers", params={"instType": "SPOT"})
+
     def get_ticker(self, instrument: str) -> dict:
         instrument = self.require_allowed_usdc_spot_pair(instrument)
         return self._request("GET", "/api/v5/market/ticker", params={"instId": instrument})
