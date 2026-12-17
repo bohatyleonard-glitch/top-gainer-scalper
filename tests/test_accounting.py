@@ -422,5 +422,65 @@ class AccountingTests(unittest.TestCase):
         self.assertIn("100,19.9,CONFIRMED", csv_text)
 
 
+    def test_orders_allow_reused_okx_client_order_id_across_distinct_ordids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "db.sqlite3"))
+            common = {
+                "account_mode": "DEMO", "exchange": "OKX", "instrument": "DOGE-USDC",
+                "client_order_id": "REUSED-CLIENT-ID", "side": "buy", "status": "filled",
+                "acc_fill_sz": "10", "avg_px": "0.1",
+            }
+            store.upsert_order({**common, "order_id": "okx-order-1"})
+            store.upsert_order({**common, "order_id": "okx-order-2"})
+            from contextlib import closing
+            with closing(store.connect()) as conn:
+                rows = conn.execute(
+                    "SELECT order_id, client_order_id FROM orders ORDER BY order_id"
+                ).fetchall()
+                unique_indexes = conn.execute("PRAGMA index_list(orders)").fetchall()
+            self.assertEqual([row["order_id"] for row in rows], ["okx-order-1", "okx-order-2"])
+            self.assertEqual([row["client_order_id"] for row in rows],
+                             ["REUSED-CLIENT-ID", "REUSED-CLIENT-ID"])
+            for index in unique_indexes:
+                if index[2]:
+                    columns = [row[2] for row in conn.execute(
+                        f"PRAGMA index_info('{index[1]}')"
+                    ).fetchall()]
+                    self.assertNotEqual(columns, ["exchange", "account_mode", "client_order_id"])
+
+    def test_legacy_orders_unique_client_id_constraint_is_migrated(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy.sqlite3")
+            conn = sqlite3.connect(path)
+            conn.executescript("""
+                CREATE TABLE orders (
+                    id INTEGER PRIMARY KEY,
+                    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+                    exchange TEXT NOT NULL, instrument TEXT NOT NULL, order_id TEXT NOT NULL,
+                    client_order_id TEXT NOT NULL DEFAULT '',
+                    side TEXT NOT NULL CHECK(side IN ('buy','sell')), status TEXT NOT NULL,
+                    created_at_ms INTEGER, updated_at_ms INTEGER,
+                    acc_fill_sz TEXT NOT NULL DEFAULT '0', avg_px TEXT NOT NULL DEFAULT '0',
+                    fee TEXT NOT NULL DEFAULT '0', fee_currency TEXT NOT NULL DEFAULT '',
+                    last_synced_at_ms INTEGER,
+                    UNIQUE(exchange, account_mode, order_id),
+                    UNIQUE(exchange, account_mode, client_order_id)
+                );
+                INSERT INTO orders(account_mode,exchange,instrument,order_id,client_order_id,side,status)
+                VALUES('DEMO','OKX','DOGE-USDC','old-ord','REUSED-ID','buy','filled');
+            """)
+            conn.close()
+            store = SQLiteStore(path)
+            store.upsert_order({
+                "account_mode":"DEMO","exchange":"OKX","instrument":"DOGE-USDC",
+                "order_id":"new-ord","client_order_id":"REUSED-ID","side":"buy","status":"filled"
+            })
+            from contextlib import closing
+            with closing(store.connect()) as conn:
+                rows = conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall()
+            self.assertEqual([row["order_id"] for row in rows], ["new-ord", "old-ord"])
+
+
 if __name__ == "__main__":
     unittest.main()
