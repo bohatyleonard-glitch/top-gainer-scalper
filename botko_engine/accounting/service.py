@@ -600,21 +600,101 @@ class AccountingService:
         }
 
     def historical_account_bills_reconciliation(
-        self, *, days_back: int = 90, max_pages_per_window: int = 50,
-        max_total_pages: int = 500,
+        self, *, days_back: int = 90, start_ms: int | None = None,
+        end_ms: int | None = None, max_pages_per_window: int = 25,
+        max_total_pages: int = 50,
     ) -> dict:
-        """Read-only reconciliation of retained fills against all available SPOT trade bills in the archive window."""
+        """Read-only, resumable reconciliation of SPOT trade bills in bounded hourly windows."""
         if self.okx is None or not hasattr(self.okx, "get_account_bills_page"):
             raise OKXError("OKX account bills archive is not available on this client")
         if not 1 <= int(days_back) <= 90:
             raise ValueError("days_back must be between 1 and 90")
-        end_ms = int(time.time() * 1000)
-        begin_ms = end_ms - int(days_back) * 24 * 60 * 60 * 1000
-        bills, pages, windows = self._fetch_account_bills_range(
-            begin_ms=begin_ms, end_ms=end_ms, inst_type="SPOT", bill_type="2",
-            max_pages_per_window=max_pages_per_window,
-            max_total_pages=max_total_pages,
+        if (start_ms is None) != (end_ms is None):
+            raise ValueError("start_ms and end_ms must be supplied together")
+        now_ms = int(time.time() * 1000)
+        requested_end_ms = int(end_ms) if end_ms is not None else now_ms
+        requested_begin_ms = (
+            int(start_ms) if start_ms is not None
+            else requested_end_ms - int(days_back) * 24 * 60 * 60 * 1000
         )
+        archive_floor_ms = now_ms - 90 * 24 * 60 * 60 * 1000
+        if requested_begin_ms < archive_floor_ms or requested_end_ms > now_ms:
+            raise ValueError("The requested range must be within the last 90 days")
+        if requested_begin_ms < 0 or requested_end_ms < requested_begin_ms:
+            raise ValueError("Invalid historical bills timestamp range")
+        if not 1 <= int(max_pages_per_window) <= 100:
+            raise ValueError("max_pages_per_window must be between 1 and 100")
+        if not 1 <= int(max_total_pages) <= 200:
+            raise ValueError("max_total_pages must be between 1 and 200")
+
+        total_pages = 0
+        windows_scanned = 0
+        collected: list[dict] = []
+        next_start_ms = None
+        scanned_end_ms = requested_begin_ms - 1
+        hour_ms = 60 * 60 * 1000
+
+        class PageBudgetReached(Exception):
+            pass
+
+        def scan_window(window_begin: int, window_end: int) -> list[dict]:
+            nonlocal total_pages, windows_scanned
+            after = None
+            window_rows: list[dict] = []
+            for _ in range(int(max_pages_per_window)):
+                if total_pages >= int(max_total_pages):
+                    raise PageBudgetReached()
+                time.sleep(0.4)  # OKX archive endpoint is rate limited.
+                response = self.okx.get_account_bills_page(
+                    after=after, limit=100, begin=str(window_begin),
+                    end=str(window_end), inst_type="SPOT", bill_type="2",
+                )
+                total_pages += 1
+                batch = response.get("data") or []
+                if not isinstance(batch, list):
+                    raise OKXError("OKX account bills history returned invalid data")
+                window_rows.extend(row for row in batch if isinstance(row, dict))
+                if len(batch) < 100:
+                    windows_scanned += 1
+                    return window_rows
+                next_after = str(batch[-1].get("billId") or "")
+                if not next_after or next_after == after:
+                    raise OKXError("OKX account bills pagination did not advance")
+                after = next_after
+
+            # Split an unusually dense time slice; no rows from the parent scan
+            # are retained, so the child scans remain complete and deduplicated.
+            if window_begin >= window_end:
+                raise OKXError(
+                    "OKX account bills contain more than the per-window page limit at one timestamp"
+                )
+            midpoint = (window_begin + window_end) // 2
+            return (
+                scan_window(window_begin, midpoint)
+                + scan_window(midpoint + 1, window_end)
+            )
+
+        cursor = requested_begin_ms
+        while cursor <= requested_end_ms:
+            slice_end = min(cursor + hour_ms - 1, requested_end_ms)
+            try:
+                collected.extend(scan_window(cursor, slice_end))
+            except PageBudgetReached:
+                # The current hour is deliberately retried from its beginning on
+                # the next request; incomplete rows from it are never reported.
+                next_start_ms = cursor
+                break
+            scanned_end_ms = slice_end
+            cursor = slice_end + 1
+
+        unique_bills: dict[str, dict] = {}
+        for row in collected:
+            bill_id = str(row.get("billId") or "")
+            if not bill_id:
+                raise OKXError("OKX account bill row is missing billId")
+            unique_bills.setdefault(bill_id, row)
+        bills = list(unique_bills.values())
+        complete = next_start_ms is None
 
         def compound_key(row: dict) -> tuple[str, str, str] | None:
             instrument = str(row.get("instId") or row.get("_botko_instrument") or "").upper()
@@ -628,10 +708,9 @@ class AccountingService:
             currency = str(row.get("ccy") or "").upper()
             if currency:
                 by_currency[currency] = by_currency.get(currency, 0) + 1
-            if str(row.get("type") or "") == "2":
-                key = compound_key(row)
-                if key:
-                    bill_groups.setdefault(key, []).append(row)
+            key = compound_key(row)
+            if str(row.get("type") or "") == "2" and key:
+                bill_groups.setdefault(key, []).append(row)
 
         local_rows = self.store.list_accounting_discovery_fills() if self.store is not None else []
         local_groups: dict[tuple[str, str, str], list[dict]] = {}
@@ -640,9 +719,10 @@ class AccountingService:
             if key:
                 local_groups.setdefault(key, []).append(row)
 
-        local_in_window: set[tuple[str, str, str]] = set()
-        local_outside_window: set[tuple[str, str, str]] = set()
-        local_unknown_time: set[tuple[str, str, str]] = set()
+        local_scanned: set[tuple[str, str, str]] = set()
+        local_remaining: set[tuple[str, str, str]] = set()
+        local_outside: set[tuple[str, str, str]] = set()
+        local_unknown: set[tuple[str, str, str]] = set()
         for key, group in local_groups.items():
             timestamps = []
             for row in group:
@@ -653,18 +733,19 @@ class AccountingService:
                 except (TypeError, ValueError):
                     pass
             if not timestamps:
-                local_unknown_time.add(key)
-            elif any(begin_ms <= value <= end_ms for value in timestamps):
-                local_in_window.add(key)
+                local_unknown.add(key)
+            elif any(requested_begin_ms <= value <= requested_end_ms for value in timestamps):
+                if any(requested_begin_ms <= value <= scanned_end_ms for value in timestamps):
+                    local_scanned.add(key)
+                else:
+                    local_remaining.add(key)
             else:
-                local_outside_window.add(key)
+                local_outside.add(key)
 
         bill_keys = set(bill_groups)
         matched = bill_keys & local_groups.keys()
         bill_only = sorted(bill_keys - local_groups.keys())
-        local_only_in_window = sorted(local_in_window - bill_keys)
-        local_only_outside = sorted(local_outside_window - bill_keys)
-        local_only_unknown = sorted(local_unknown_time - bill_keys)
+        local_only_scanned = sorted(local_scanned - bill_keys)
 
         def examples(keys: list[tuple[str, str, str]], limit: int = 50) -> list[dict]:
             return [{"instId": key[0], "ordId": key[1], "tradeId": key[2]} for key in keys[:limit]]
@@ -676,28 +757,42 @@ class AccountingService:
         return {
             "mode": "DEMO",
             "source": "OKX /api/v5/account/bills-archive (SPOT trade bills, maximum last 3 months)",
-            "requested_days_back": int(days_back),
-            "window_start_ms": begin_ms,
-            "window_end_ms": end_ms,
-            "pages_fetched": pages,
-            "time_windows_scanned": windows,
+            "complete": complete,
+            "requested_days_back": int(days_back) if start_ms is None else None,
+            "requested_window_start_ms": requested_begin_ms,
+            "requested_window_end_ms": requested_end_ms,
+            "scanned_window_start_ms": requested_begin_ms,
+            "scanned_window_end_ms": scanned_end_ms if scanned_end_ms >= requested_begin_ms else None,
+            "next_start_ms": next_start_ms,
+            "pages_fetched": total_pages,
+            "time_windows_scanned": windows_scanned,
             "bill_rows": len(bills),
             "bill_trade_groups": len(bill_keys),
             "bill_rows_by_currency": dict(sorted(by_currency.items())),
             "local_fill_rows": len(local_rows),
             "local_trade_groups_total": len(local_groups),
-            "local_trade_groups_in_archive_window": len(local_in_window),
-            "local_trade_groups_outside_archive_window": len(local_outside_window),
-            "local_trade_groups_with_unknown_time": len(local_unknown_time),
+            "local_trade_groups_in_scanned_window": len(local_scanned),
+            "local_trade_groups_remaining_unscanned": len(local_remaining),
+            "local_trade_groups_outside_archive_window": len(local_outside),
+            "local_trade_groups_with_unknown_time": len(local_unknown),
             "matched_trade_groups": len(matched),
             "okx_groups_without_local_fill": len(bill_only),
-            "local_groups_in_window_without_okx_bill": len(local_only_in_window),
-            "local_groups_outside_window_without_okx_bill": len(local_only_outside),
-            "local_groups_unknown_time_without_okx_bill": len(local_only_unknown),
+            "local_groups_in_window_without_okx_bill": len(local_only_scanned),
+            "local_groups_outside_window_without_okx_bill": len(local_outside - bill_keys),
+            "local_groups_unknown_time_without_okx_bill": len(local_unknown - bill_keys),
             "okx_groups_without_local_fill_examples": examples(bill_only),
-            "local_groups_in_window_without_okx_bill_examples": examples(local_only_in_window),
-            "local_groups_outside_window_examples": examples(local_only_outside),
-            "note": "Compound-key comparison uses instId + ordId + tradeId. This endpoint covers at most the last 3 months; older local fills are classified separately and require OKX historical bills archive retrieval. Read-only: no ledger, FIFO, cost basis, or tax records are changed.",
+            "local_groups_in_window_without_okx_bill_examples": examples(local_only_scanned),
+            "note": (
+                "This is a read-only chunk. If complete is false, repeat the same endpoint "
+                "with start_ms=next_start_ms and the unchanged end_ms. The current unfinished "
+                "hour is retried from its beginning; no incomplete-hour rows are included. "
+                "No bills are inserted as fills and no ledger, FIFO, cost basis, or tax records "
+                "are changed."
+            ),
+            "bill_timestamp_range_ms": {
+                "earliest": min(timestamps) if timestamps else None,
+                "latest": max(timestamps) if timestamps else None,
+            },
         }
 
     def account_bills_diagnostics(self) -> dict:
