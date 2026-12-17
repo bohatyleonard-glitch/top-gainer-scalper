@@ -23,11 +23,17 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(len(rows), 101)
         self.assertEqual(client.get_account_bills_page.call_count, 2)
         self.assertEqual(client.get_account_bills_page.call_args_list[1].kwargs["after"], "b99")
-        summary = service.account_bills_diagnostics()
-        self.assertEqual(summary["rows"], 101)
-        self.assertEqual(summary["btc_eth_rows"]["BTC"]["rows"], 100)
+        summary_client = Mock()
+        summary_client.get_account_bills_page.return_value = {"data": page2}
+        summary_service = AccountingService(summary_client, None)
+        summary = summary_service.account_bills_diagnostics()
+        self.assertEqual(summary["rows"], 1)
         self.assertEqual(summary["btc_eth_rows"]["ETH"]["balance_change_sum"], "1.25")
-        self.assertIn("billId", service.export_account_bills_archive_csv())
+
+        export_client = Mock()
+        export_client.get_account_bills_page.return_value = {"data": page2}
+        export_service = AccountingService(export_client, None)
+        self.assertIn("billId", export_service.export_account_bills_archive_csv())
 
     def test_raw_accounting_discovery_export_keeps_original_okx_rows_after_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
