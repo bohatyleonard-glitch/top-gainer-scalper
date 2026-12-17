@@ -10,6 +10,9 @@ from decimal import Decimal
 from botko_engine.backtest import ApexBacktest, BacktestConfig
 from botko_engine.config import Settings
 from botko_engine.exchanges.okx_client import OKXClient
+from botko_engine.exit_manager import ExitSettings
+from botko_engine.storage.sqlite_store import SQLiteStore
+from botko_engine.strategy.apex_612 import Apex612Settings
 
 
 def _utc_ms(value: str) -> int:
@@ -34,6 +37,12 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = Settings.from_env()
+    store = SQLiteStore(settings.database_path)
+    saved_strategy = store.get_strategy_config("apex_612_rsi")
+    saved_exits = store.get_strategy_config("botko_exit_settings")
+    strategy_settings = Apex612Settings(**saved_strategy) if saved_strategy else Apex612Settings()
+    strategy_settings.validate()
+    exit_settings = ExitSettings(**saved_exits) if saved_exits else ExitSettings()
     client = OKXClient(settings)
     until_ms = args.until or int(datetime.now(timezone.utc).timestamp() * 1000)
     candles = client.fetch_historical_candles(
@@ -47,7 +56,8 @@ def main() -> int:
         slippage_per_side_pct=Decimal(args.slippage_per_side),
     )
     result = ApexBacktest(
-        instrument=args.instrument, config=config,
+        instrument=args.instrument, strategy_settings=strategy_settings,
+        exit_settings=exit_settings, config=config,
     ).run(candles)
 
     print(f"Instrument: {result.instrument}")
@@ -62,6 +72,8 @@ def main() -> int:
     print(f"Open simulated quantity: {result.open_position_quantity}")
     print(f"Unfilled final signal: {result.pending_action or 'none'}")
     print(f"Entries blocked by missing stop: {result.blocked_entries}")
+    print("Strategy settings: " + ("SQLite dashboard settings" if saved_strategy else "APEX defaults"))
+    print("Exit settings: " + ("SQLite dashboard settings" if saved_exits else "Botko defaults"))
     print(f"Assumptions: {config.fee_per_side_pct}% fee/side; {config.slippage_per_side_pct}% adverse slippage/side")
     for trade in result.trades:
         print(
