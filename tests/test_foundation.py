@@ -267,6 +267,19 @@ class FoundationTests(unittest.TestCase):
             if old_url is None: os.environ.pop("OKX_DEMO_BASE_URL", None)
             else: os.environ["OKX_DEMO_BASE_URL"] = old_url
 
+    def test_account_bills_archive_uses_private_demo_header_and_pagination(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        session = Mock()
+        response = Mock()
+        response.json.return_value = {"code": "0", "data": []}
+        session.request.return_value = response
+        client = OKXClient(settings, session=session)
+        client.get_account_bills_page(after="bill-123", limit=100)
+        args, kwargs = session.request.call_args
+        self.assertEqual(args[1], "https://eea.okx.com/api/v5/account/bills-archive?limit=100&after=bill-123")
+        self.assertEqual(kwargs["headers"]["x-simulated-trading"], "1")
+
+
     def test_asset_history_uses_private_demo_header(self):
         settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
         session = Mock()

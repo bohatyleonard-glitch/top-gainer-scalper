@@ -571,6 +571,34 @@ def export_accounting_discovery_csv(_: str = Depends(require_dashboard_auth)):
     )
 
 
+@app.get("/api/accounting-bills-diagnostics")
+def accounting_bills_diagnostics(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        result = _accounting_service.account_bills_diagnostics()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX bills history failed: {exc}") from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@app.get("/api/export-okx-account-bills-csv")
+def export_okx_account_bills_csv(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    try:
+        content = _accounting_service.export_account_bills_archive_csv()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX bills history failed: {exc}") from exc
+    return PlainTextResponse(
+        content, media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="botko_okx_account_bills_archive.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/export-tax-csv")
 def export_tax_csv(month: str | None = None, _: str = Depends(require_dashboard_auth)):
     if _accounting_service is None:

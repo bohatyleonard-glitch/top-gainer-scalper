@@ -11,6 +11,30 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class AccountingTests(unittest.TestCase):
+    def test_account_bills_archive_paginates_and_exports_balance_changes(self):
+        client = Mock()
+        page1 = [{"billId": "b3", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"}] * 100
+        page1 = [dict(row, billId=f"b{i}") for i, row in enumerate(page1)]
+        page2 = [{"billId": "b100", "ts": "1796000000000", "ccy": "ETH", "balChg": "1.25", "type": "1", "subType": "1"}]
+        client.get_account_bills_page.side_effect = [{"data": page1}, {"data": page2}]
+        service = AccountingService(client, None)
+
+        rows = service.fetch_account_bills_archive()
+        self.assertEqual(len(rows), 101)
+        self.assertEqual(client.get_account_bills_page.call_count, 2)
+        self.assertEqual(client.get_account_bills_page.call_args_list[1].kwargs["after"], "b99")
+        summary_client = Mock()
+        summary_client.get_account_bills_page.return_value = {"data": page2}
+        summary_service = AccountingService(summary_client, None)
+        summary = summary_service.account_bills_diagnostics()
+        self.assertEqual(summary["rows"], 1)
+        self.assertEqual(summary["btc_eth_rows"]["ETH"]["balance_change_sum"], "1.25")
+
+        export_client = Mock()
+        export_client.get_account_bills_page.return_value = {"data": page2}
+        export_service = AccountingService(export_client, None)
+        self.assertIn("billId", export_service.export_account_bills_archive_csv())
+
     def test_raw_accounting_discovery_export_keeps_original_okx_rows_after_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
