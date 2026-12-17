@@ -87,19 +87,23 @@ async def lifespan(app: FastAPI):
     global _position_manager, _risk_manager, _strategy_executor, _exit_manager
     if _store is not None:
         _position_manager = PositionManager(_store)
-    if _client is not None and _store is not None and _accounting_service is not None:
-        max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
-        _risk_manager = RiskManager(RiskLimits(
-            max_order_usdc=max_order,
+    saved_risk = _store.get_strategy_config("botko_risk_settings") if _store is not None else None
+    if saved_risk is not None:
+        risk_limits = RiskLimits(**saved_risk)
+    else:
+        risk_limits = RiskLimits(
+            max_order_usdc=Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100")),
             max_position_usdc=Decimal(os.getenv("BOTKO_MAX_POSITION_USDC", "250")),
             max_total_exposure_usdc=Decimal(os.getenv("BOTKO_MAX_TOTAL_EXPOSURE_USDC", "1000")),
             max_open_positions=int(os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4")),
             risk_per_trade_pct=Decimal(os.getenv("BOTKO_RISK_PER_TRADE_PCT", "1")),
             usdc_reserve_pct=Decimal(os.getenv("BOTKO_USDC_RESERVE_PCT", "1")),
-        ))
+        )
+    _risk_manager = RiskManager(risk_limits)
+    if _client is not None and _store is not None and _accounting_service is not None:
         _order_service = OrderService(
             _client, _accounting_service, position_manager=_position_manager,
-            max_quote_per_order=max_order,
+            max_quote_per_order=risk_limits.max_order_usdc,
         )
     saved_exit = _store.get_strategy_config("botko_exit_settings") if _store is not None else None
     if saved_exit is not None:
