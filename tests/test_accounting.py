@@ -301,5 +301,17 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(calculate_fifo_realized_pnl(rows)["s1"]["cost_basis_usdc"], "100")
 
 
+    def test_fifo_trade_ids_are_scoped_by_instrument(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"same","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"100","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+            {"instrument":"ETH-USDC","trade_id":"same","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"50","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+        ]
+        result = calculate_fifo_realized_pnl(rows)
+        self.assertEqual(result["BTC-USDC:same"]["cost_basis_usdc"], "100")
+        self.assertEqual(result["ETH-USDC:same"]["cost_basis_usdc"], "50")
+
+
 if __name__ == "__main__":
     unittest.main()
