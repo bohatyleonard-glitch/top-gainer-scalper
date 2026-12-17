@@ -7,6 +7,19 @@ from decimal import Decimal, InvalidOperation
 import time
 
 
+DEFAULT_EXCLUDED_SYMBOLS = frozenset({
+    "BTC-USDC", "ETH-USDC", "USDT-USDC", "DAI-USDC", "FDUSD-USDC",
+    "ZEC-USDC", "ENA-USDC", "LIT-USDC", "CT-USDC", "XMSTR-USDC",
+    "XSOXL-USDC", "XANT-USDC", "HYPE-USDC", "TAO-USDC", "XRP-USDC",
+    "XNVDA-USDC", "RENDER-USDC", "XVID-USDC", "PEPE-USDC", "XSKHY-USDC",
+})
+DEFAULT_INITIAL_SYMBOLS = (
+    "SOL-USDC", "SUI-USDC", "DOGE-USDC", "ADA-USDC", "AVAX-USDC",
+    "LINK-USDC", "TON-USDC", "NEAR-USDC", "APT-USDC", "TRX-USDC",
+    "LTC-USDC", "AAVE-USDC", "UNI-USDC", "POL-USDC", "TIA-USDC", "PUMP-USDC",
+)
+
+
 def _positive(value, field: str) -> Decimal:
     try:
         number = Decimal(str(value))
@@ -25,9 +38,11 @@ class TopLiquidityScanner:
         okx_client,
         *,
         limit: int = 20,
-        min_quote_volume_usdc: Decimal = Decimal("0"),
+        min_quote_volume_usdc: Decimal = Decimal("500000"),
         max_ticker_age_ms: int = 60_000,
         max_spread_pct: Decimal = Decimal("1.0"),
+        excluded_symbols=None,
+        initial_symbols=None,
         now_ms=None,
     ):
         if isinstance(limit, bool) or not 1 <= int(limit) <= 100:
@@ -45,6 +60,14 @@ class TopLiquidityScanner:
         self.limit = int(limit)
         self.minimum = minimum
         self.max_ticker_age_ms = int(max_ticker_age_ms)
+        self.excluded_symbols = frozenset(
+            str(item).strip().upper() for item in
+            (DEFAULT_EXCLUDED_SYMBOLS if excluded_symbols is None else excluded_symbols)
+        )
+        self.initial_symbols = tuple(
+            str(item).strip().upper() for item in
+            (DEFAULT_INITIAL_SYMBOLS if initial_symbols is None else initial_symbols)
+        )
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
 
     def scan(self) -> list[dict]:
@@ -69,7 +92,8 @@ class TopLiquidityScanner:
                 continue
             instrument = str(row.get("instId") or "").upper()
             if (instrument not in allowed or not instrument.endswith("-USDC")
-                    or instrument.count("-") != 1 or instrument in seen):
+                    or instrument.count("-") != 1 or instrument in seen
+                    or instrument in self.excluded_symbols):
                 continue
             try:
                 volume = _positive(row.get("volCcy24h"), "24h quote volume")
@@ -82,7 +106,7 @@ class TopLiquidityScanner:
                 age = now - timestamp
                 if age < -5_000 or age > self.max_ticker_age_ms:
                     continue
-                if volume < self.minimum or ask < bid:
+                if ask < bid:
                     continue
                 midpoint = (ask + bid) / Decimal("2")
                 spread_pct = (ask - bid) / midpoint * Decimal("100")
@@ -101,4 +125,18 @@ class TopLiquidityScanner:
                 "ticker_timestamp_ms": timestamp,
             })
         ranked.sort(key=lambda item: (-item["quote_volume_24h_usdc"], item["instrument"]))
-        return ranked[:self.limit]
+        qualified = [
+            item for item in ranked
+            if item["quote_volume_24h_usdc"] >= self.minimum
+        ]
+        if len(qualified) >= 5:
+            return qualified[:self.limit]
+
+        # APEX's fallback universe is retained only when the current account
+        # allowlist and fresh ticker/spread checks also approve the pair.
+        by_instrument = {item["instrument"]: item for item in ranked}
+        fallback = [
+            by_instrument[instrument] for instrument in self.initial_symbols
+            if instrument in by_instrument
+        ][:self.limit]
+        return fallback if fallback else qualified[:self.limit]
