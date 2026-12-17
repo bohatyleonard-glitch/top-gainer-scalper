@@ -10,9 +10,10 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - Strategy module has no access to the order service and cannot submit orders. `BOTKO_ORDER_EXECUTION_ENABLED` remains `0` by default.
 
 ## Important differences / not yet ported
-- This is the **RSI signal layer only**. APEX's position lifecycle and exit monitor (stop-loss, candle-wick stop, TTP/lock/trailing, position sizing, parallel trade limits, partial-fill recovery and sell execution) have not yet been connected to Botko's order/accounting lifecycle.
+- This is still a **non-autonomous development build**. APEX's RSI signal evaluator and read-only scanner are present, and position-protection monitoring is being replayed from confirmed candles. The complete autonomous BUY/SELL cycle, risk-manager integration (including the intended parallel-position and total-budget limits), and end-to-end strategy-to-order state synchronization are not yet connected or approved.
 - The original APEX 6.12 source contains an optional HMA 65 rising-slope BUY filter. Botko now includes the same optional HMA trend filter (configurable period 2–200); it remains disabled by default, matching the original source default.
-- APEX UI settings persistence, scanner loop, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
+- A read-only TOP 20 liquidity scanner ranks only instruments enabled for the connected OKX EEA DEMO account as SPOT/USDC, using fresh 24h quote-volume tickers. The list is shown in the Botko dashboard and refreshed periodically; it does not place orders.
+- APEX UI settings persistence, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
 - The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
 
