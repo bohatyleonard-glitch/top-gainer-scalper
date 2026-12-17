@@ -99,6 +99,19 @@ class ExitManagerTests(unittest.TestCase):
                 candle=self.candle(10, "100.3", "100"), state=first.state,
             )
 
+    def test_exit_state_cannot_be_reused_by_another_strategy(self):
+        first = ExitManager().evaluate(
+            instrument="BTC-USDC", entry_price="100", quantity="1",
+            candle=self.candle(1, "100.2", "100"),
+            strategy_id="apex_612_rsi",
+        )
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            ExitManager().evaluate(
+                instrument="BTC-USDC", entry_price="100", quantity="1",
+                candle=self.candle(2, "100.3", "100.1"),
+                state=first.state, strategy_id="fib_breakout",
+            )
+
     def test_state_cannot_be_reused_for_another_instrument(self):
         first = ExitManager().evaluate(
             instrument="BTC-USDC", entry_price="100", quantity="1",

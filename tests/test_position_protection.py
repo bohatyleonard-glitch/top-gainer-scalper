@@ -13,19 +13,30 @@ class MemoryStore:
     def __init__(self, fills=None):
         self.fills = fills or []
         self.exit_state = None
+        self.strategy_exit_states = {}
+        self.strategy_fills = {}
 
     def list_fills(self):
         return list(self.fills)
 
-    def get_exit_state(self, instrument):
-        if self.exit_state and self.exit_state["instrument"] == instrument:
-            return dict(self.exit_state)
+    def list_strategy_fills(self, strategy_id, instrument=None):
+        rows = list(self.strategy_fills.get(strategy_id, []))
+        return [row for row in rows if instrument is None or row["instrument"] == instrument]
+
+    def get_exit_state(self, strategy_id, instrument=None):
+        if instrument is None:
+            instrument, strategy_id = strategy_id, "__legacy__"
+        record = (self.exit_state if strategy_id == "__legacy__"
+                  else self.strategy_exit_states.get((strategy_id, instrument)))
+        if record and record["instrument"] == instrument:
+            return dict(record)
         return None
 
     def save_exit_state(self, state, updated_at_ms):
         if self.exit_state and state.last_candle_ts <= self.exit_state["last_candle_ts"]:
             raise ValueError("stale state")
-        self.exit_state = {
+        record = {
+            "strategy_id": state.strategy_id,
             "instrument": state.instrument,
             "entry_price": str(state.entry_price),
             "peak_price": str(state.peak_price),
@@ -37,12 +48,20 @@ class MemoryStore:
             "exit_pending": int(state.exit_pending),
             "exit_reason": state.exit_reason,
         }
+        if state.strategy_id == "__legacy__":
+            self.exit_state = record
+        else:
+            self.strategy_exit_states[(state.strategy_id, state.instrument)] = record
 
-    def delete_exit_state(self, instrument):
-        if self.exit_state and self.exit_state["instrument"] == instrument:
-            self.exit_state = None
-            return True
-        return False
+    def delete_exit_state(self, strategy_id, instrument=None):
+        if instrument is None:
+            instrument, strategy_id = strategy_id, "__legacy__"
+        if strategy_id == "__legacy__":
+            if self.exit_state and self.exit_state["instrument"] == instrument:
+                self.exit_state = None
+                return True
+            return False
+        return self.strategy_exit_states.pop((strategy_id, instrument), None) is not None
 
 
 def buy_fill(quantity="1", price="100"):
@@ -69,6 +88,31 @@ class PositionProtectionServiceTests(unittest.TestCase):
 
     def candle(self, ts, high, low):
         return {"timestamp_ms": ts, "high": str(high), "low": str(low), "confirmed": True}
+
+    def test_protective_state_isolated_for_two_strategies_on_same_pair(self):
+        service, store = self.service()
+        store.strategy_fills = {
+            "apex_612_rsi": [buy_fill("1", "100")],
+            "fib_breakout": [buy_fill("2", "200")],
+        }
+        apex = service.process_confirmed_candle(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+            candle=self.candle(1000, "101", "100.8"), updated_at_ms=1100,
+        )
+        fib = service.process_confirmed_candle(
+            instrument="BTC-USDC", strategy_id="fib_breakout",
+            candle=self.candle(1000, "201", "200.8"), updated_at_ms=1100,
+        )
+        self.assertEqual(apex.position.quantity, Decimal("1"))
+        self.assertEqual(fib.position.quantity, Decimal("2"))
+        self.assertEqual(
+            service.reconcile("BTC-USDC", strategy_id="apex_612_rsi").status,
+            "RESTORED",
+        )
+        self.assertEqual(
+            service.reconcile("BTC-USDC", strategy_id="fib_breakout").status,
+            "RESTORED",
+        )
 
     def test_initializes_protection_from_reconciled_open_position(self):
         service, store = self.service([buy_fill()])

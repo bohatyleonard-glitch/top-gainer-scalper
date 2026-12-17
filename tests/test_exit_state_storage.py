@@ -16,7 +16,7 @@ class ExitStateStorageTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def state(self, instrument="BTC-USDC", ts=123456):
+    def state(self, instrument="BTC-USDC", ts=123456, strategy_id="__legacy__"):
         return ExitState(
             instrument=instrument,
             entry_price=Decimal("100"),
@@ -27,6 +27,7 @@ class ExitStateStorageTests(unittest.TestCase):
             last_candle_ts=ts,
             exit_pending=True,
             exit_reason="Test protective exit",
+            strategy_id=strategy_id,
         )
 
     def test_saves_and_reloads_exit_state(self):
@@ -41,6 +42,24 @@ class ExitStateStorageTests(unittest.TestCase):
         self.assertEqual(loaded["last_candle_ts"], 123456)
         self.assertEqual(loaded["exit_pending"], 1)
         self.assertEqual(loaded["exit_reason"], "Test protective exit")
+
+    def test_exit_states_are_independent_per_strategy_for_same_pair(self):
+        apex = self.state(ts=123456, strategy_id="apex_612_rsi")
+        fib = self.state(ts=123456, strategy_id="fib_breakout")
+        self.store.save_exit_state(apex, updated_at_ms=123500)
+        self.store.save_exit_state(fib, updated_at_ms=123500)
+
+        self.assertEqual(
+            self.store.get_exit_state("apex_612_rsi", "BTC-USDC")["strategy_id"],
+            "apex_612_rsi",
+        )
+        self.assertEqual(
+            self.store.get_exit_state("fib_breakout", "BTC-USDC")["strategy_id"],
+            "fib_breakout",
+        )
+        self.assertTrue(self.store.delete_exit_state("apex_612_rsi", "BTC-USDC"))
+        self.assertIsNone(self.store.get_exit_state("apex_612_rsi", "BTC-USDC"))
+        self.assertIsNotNone(self.store.get_exit_state("fib_breakout", "BTC-USDC"))
 
     def test_upsert_replaces_older_state(self):
         self.store.save_exit_state(self.state(ts=123456), updated_at_ms=123500)
@@ -84,7 +103,16 @@ class ExitStateStorageTests(unittest.TestCase):
                     updated_at_ms INTEGER NOT NULL
                 )
             """)
+            conn.execute(
+                "INSERT INTO exit_states VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("BTC-USDC","DEMO","OKX","100","101","97.45",0,0,123456,123500),
+            )
         migrated = SQLiteStore(str(old_path))
+        with sqlite3.connect(old_path) as conn:
+            archived = conn.execute(
+                "SELECT instrument,entry_price FROM legacy_exit_states_v1"
+            ).fetchone()
+            self.assertEqual(archived, ("BTC-USDC","100"))
         migrated.save_exit_state(self.state(), updated_at_ms=123500)
         loaded = migrated.get_exit_state("BTC-USDC")
         self.assertEqual(loaded["exit_pending"], 1)
