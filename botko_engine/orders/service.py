@@ -74,6 +74,18 @@ class OrderService:
                 "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting,
                 "message": "Objednávka a účtovníctvo zosúladené." if complete else "Účtovníctvo ešte nie je úplné; ďalšie objednávky ostávajú zablokované."}
 
+    def reconcile_pending_order(self) -> dict | None:
+        """Automatically reconcile the oldest persisted uncertain order; never submits an order."""
+        if self.state_store is None:
+            return None
+        pending = self.state_store.get_unresolved_order_intent()
+        if not pending:
+            return None
+        return self.reconcile_by_client_id(
+            instrument=str(pending["instrument"]),
+            client_order_id=str(pending["client_order_id"]),
+        )
+
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
             unresolved = self.state_store.get_unresolved_order_intent() if self.state_store is not None else None
