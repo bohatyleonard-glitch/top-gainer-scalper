@@ -254,7 +254,7 @@ class AccountingTests(unittest.TestCase):
         first = calculate_fifo_realized_pnl(rows)
         replay = calculate_fifo_realized_pnl(list(rows))
         self.assertEqual(first, replay)
-        self.assertEqual(first["s1"]["cost_basis_usdc"], "201.0")
+        self.assertEqual(first["BTC-USDC:s1"]["cost_basis_usdc"], "201.0")
         self.assertEqual(first["s1"]["realized_pnl_usdc"], "68.1")
         self.assertEqual(first["s1"]["status"], "CONFIRMED")
 
