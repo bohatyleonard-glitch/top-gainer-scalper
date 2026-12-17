@@ -114,6 +114,30 @@ class PositionProtectionServiceTests(unittest.TestCase):
             "RESTORED",
         )
 
+    def test_initializes_strategy_stop_immediately_from_fill_timestamp(self):
+        store = MemoryStore()
+        store.strategy_fills = {
+            "apex_612_rsi": [{
+                "instrument": "BTC-USDC", "side": "buy", "quantity": "1",
+                "price": "100", "fee": "0", "fee_currency": "USDC",
+                "net_base_qty": "1", "rebate": "0", "rebate_currency": "",
+                "timestamp_ms": 1_700_000_000_123,
+            }]
+        }
+        service = PositionProtectionService(PositionManager(store), ExitManager(), store)
+        result = service.initialize_for_position(
+            "BTC-USDC", strategy_id="apex_612_rsi",
+            entry_timestamp_ms=1_700_000_000_123,
+            interval_ms=900_000, updated_at_ms=1_700_000_000_200,
+        )
+        self.assertEqual(result.status, "RESTORED")
+        state = store.strategy_exit_states[("apex_612_rsi", "BTC-USDC")]
+        self.assertEqual(Decimal(state["active_stop_price"]), Decimal("97.4500"))
+        self.assertEqual(
+            state["last_candle_ts"],
+            ((1_700_000_000_123 - 1) // 900_000) * 900_000,
+        )
+
     def test_initializes_protection_from_reconciled_open_position(self):
         service, store = self.service([buy_fill()])
         result = service.process_confirmed_candle(
