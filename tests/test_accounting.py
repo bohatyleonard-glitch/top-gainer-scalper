@@ -5,6 +5,7 @@ from decimal import Decimal
 from unittest.mock import Mock
 
 from botko_engine.accounting import AccountingService, normalize_okx_fill
+from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 from botko_engine.exchanges.okx_client import OKXError
 from botko_engine.storage.sqlite_store import SQLiteStore
 
@@ -239,6 +240,94 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(result["orders_seen"], 1)
             self.assertEqual(result["fills_inserted"], 2)
             service.sync_order.assert_called_once_with("BTC-USDC", "o1")
+
+
+    def test_fifo_multiple_buys_partial_sell_and_restart_replay(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"100","fee":"-1","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+            {"instrument":"BTC-USDC","trade_id":"b2","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"200","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
+            {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1.5","net_base_qty":"1.5",
+             "price":"180","fee":"-0.9","fee_currency":"USDC","rebate":"0","timestamp_ms":3},
+        ]
+        first = calculate_fifo_realized_pnl(rows)
+        replay = calculate_fifo_realized_pnl(list(rows))
+        self.assertEqual(first, replay)
+        self.assertEqual(first["BTC-USDC:s1"]["cost_basis_usdc"], "201.0")
+        self.assertEqual(first["BTC-USDC:s1"]["realized_pnl_usdc"], "68.1")
+        self.assertEqual(first["BTC-USDC:s1"]["status"], "CONFIRMED")
+
+    def test_fifo_base_fee_uses_net_base_quantity(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"0.99",
+             "price":"100","fee":"-0.01","fee_currency":"BTC","rebate":"0","timestamp_ms":1},
+            {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"0.99","net_base_qty":"0.99",
+             "price":"120","fee":"-0.1","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
+        ]
+        result = calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]
+        self.assertEqual(result["cost_basis_usdc"], "100")
+        self.assertEqual(result["realized_pnl_usdc"], "18.70")
+
+    def test_fifo_third_asset_fee_marks_pnl_incomplete(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"100","fee":"-0.01","fee_currency":"OKB","rebate":"0","timestamp_ms":1},
+            {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
+             "price":"120","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
+        ]
+        result = calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]
+        self.assertEqual(result["status"], "INCOMPLETE_THIRD_ASSET_FEE")
+        self.assertEqual(result["realized_pnl_usdc"], "")
+
+    def test_fifo_sell_without_known_inventory_is_not_given_fake_basis(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
+             "price":"120","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+        ]
+        result = calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]
+        self.assertEqual(result["status"], "INVENTORY_SHORTFALL")
+        self.assertEqual(result["realized_pnl_usdc"], "")
+
+    def test_fifo_same_timestamp_order_is_deterministic(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"b2","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"200","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+            {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"100","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+            {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
+             "price":"150","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
+        ]
+        self.assertEqual(calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]["cost_basis_usdc"], "100")
+
+
+    def test_fifo_trade_ids_are_scoped_by_instrument(self):
+        rows = [
+            {"instrument":"BTC-USDC","trade_id":"same","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"100","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+            {"instrument":"ETH-USDC","trade_id":"same","side":"buy","quantity":"1","net_base_qty":"1",
+             "price":"50","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":1},
+        ]
+        result = calculate_fifo_realized_pnl(rows)
+        self.assertEqual(result["BTC-USDC:same"]["cost_basis_usdc"], "100")
+        self.assertEqual(result["ETH-USDC:same"]["cost_basis_usdc"], "50")
+
+
+    def test_tax_csv_includes_instrument_scoped_fifo_realized_pnl(self):
+        rows = [{
+            "instrument": "BTC-USDC", "trade_id": "sell-1", "order_id": "order-1",
+            "client_order_id": "client-1", "side": "sell", "quantity": "1",
+            "net_base_qty": "1", "price": "120", "fee": "-0.1",
+            "fee_currency": "USDC", "rebate": "0", "rebate_currency": "",
+            "timestamp_ms": 1760000000000,
+        }]
+        fifo = {"BTC-USDC:sell-1": {
+            "cost_basis_usdc": "100", "realized_pnl_usdc": "19.9", "status": "CONFIRMED"
+        }}
+        service = AccountingService.__new__(AccountingService)
+        csv_text = service._tax_csv(rows, fifo)
+        self.assertIn("FIFO_Cost_Basis_USDC,Realized_PnL_USDC,PnL_Status", csv_text)
+        self.assertIn("100,19.9,CONFIRMED", csv_text)
 
 
 if __name__ == "__main__":
