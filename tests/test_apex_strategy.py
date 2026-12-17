@@ -222,6 +222,27 @@ class Apex612EvaluationTests(unittest.TestCase):
         self.assertFalse(result["buy"])
         self.assertFalse(result["sell"])
 
+    def test_malformed_ohlc_data_fails_closed_without_rsi_signal(self):
+        response = self.make_response()
+        response["data"][10][4] = "not-a-price"
+        strategy = self.make_strategy(response=response)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertEqual(result["signal"], "NO_DATA")
+        self.assertFalse(result["buy"])
+        self.assertFalse(result["sell"])
+
+    def test_duplicate_candle_timestamps_fail_closed(self):
+        response = self.make_response()
+        response["data"][10][0] = response["data"][11][0]
+        strategy = self.make_strategy(response=response)
+
+        result = strategy.evaluate(self.SYMBOL, "15m")
+
+        self.assertEqual(result["signal"], "NO_DATA")
+        self.assertFalse(result["buy"])
+
     def test_unconfirmed_history_is_not_used(self):
         response = self.make_response(confirmed=False)
         strategy = self.make_strategy(response=response)
