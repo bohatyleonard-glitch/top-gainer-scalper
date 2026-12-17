@@ -42,6 +42,26 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["trading_enabled"])
 
+    def test_status_exposes_accounting_sync_diagnostics_without_credentials(self):
+        response = self.client.get("/api/status", auth=self.auth)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertIn(payload["accounting_sync_state"], {
+            "starting", "running", "ok", "error", "unavailable", "waiting_credentials"
+        })
+        self.assertIn("accounting_credentials_ready", payload)
+        self.assertIsInstance(payload["accounting_credentials_ready"], bool)
+        for key in (
+            "accounting_last_attempt_ms", "accounting_last_success_ms",
+            "accounting_last_duration_ms", "accounting_last_stage",
+            "accounting_fills_seen", "accounting_orders_seen",
+            "accounting_orders_reconciled", "accounting_movements_seen",
+        ):
+            self.assertIn(key, payload)
+        self.assertNotIn("api_key", payload)
+        self.assertNotIn("secret", payload)
+        self.assertNotIn("passphrase", payload)
+
     def test_default_max_order_matches_one_thousand_usdc_baseline(self):
         old_store = main._store
         old_env = os.environ.pop("BOTKO_MAX_ORDER_USDC", None)
