@@ -148,7 +148,10 @@ class ApexPortfolioBacktest:
 
         for i in range(n):
             ts = int(data[pairs[0]][i][0])
-            clock["now"] = (ts + cfg.interval_ms) / 1000.0
+            # A simulated fill occurs at the candle open. Keep the strategy
+            # clock at that instant while recording BUY/SELL state; advance it
+            # to the confirmed close only before evaluating this candle's signal.
+            clock["now"] = ts / 1000.0
             op = {p: Decimal(data[p][i][1]) for p in pairs}
             hi = {p: Decimal(data[p][i][2]) for p in pairs}
             lo = {p: Decimal(data[p][i][3]) for p in pairs}
@@ -223,6 +226,8 @@ class ApexPortfolioBacktest:
                 strategies[p].mark_buy(p, str(signal_ts))
 
             pending = {}
+            # Signals are known only after this candle has closed.
+            clock["now"] = (ts + cfg.interval_ms) / 1000.0
             # Evaluate confirmed closes; any resulting action can fill only next bar.
             for p in pairs:
                 indexes[p] = i
