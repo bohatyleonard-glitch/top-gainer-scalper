@@ -635,8 +635,8 @@ def snapshot() -> dict[str, Any]:
         "strategy_execution_last_update_ms": _runtime_status.get("strategy_execution_last_update_ms"),
         "strategy_execution_error": _runtime_status.get("strategy_execution_error"),
         "strategy_signals": list(_runtime_status.get("strategy_signals") or []),
-        "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled else "MONITOR_ONLY",
-        "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled else "DISABLED",
+        "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled and _accounting_ready() else "MONITOR_ONLY",
+        "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled and _accounting_ready() else "DISABLED",
         "pending_order_intents": _runtime_status.get("pending_order_intents", 0),
         "last_order_intent_reconcile_ms": _runtime_status.get("last_order_intent_reconcile_ms"),
         "order_intent_reconcile_error": _runtime_status.get("order_intent_reconcile_error"),
@@ -984,7 +984,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <section class="grid">
 <div class="card"><div class="k">STRATÉGIA</div><div class="v">APEX 6.12</div><div class="hint">RSI 3 zóny · signály only · bez automatických objednávok</div></div>
 <div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Manuálny modul pripravený, zatiaľ uzamknutý</div></div>
-<div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
+<div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint" id="accountingStatus">Čakám na úplnú synchronizáciu</div></div>
 <div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" id="autoTradingValue" style="color:var(--amber)">MONITOR</div><div class="hint" id="autoTradingHint">Signály sa sledujú; objednávky sú vypnuté</div></div>
 </section>
 <section class="section">
@@ -1046,7 +1046,10 @@ async function refreshStatus(){
   const autoHint=document.getElementById('autoTradingHint');
   autoValue.textContent=d.strategy_execution==='AUTO_DEMO'?'AUTO DEMO':'MONITOR';
   autoValue.style.color=d.strategy_execution==='AUTO_DEMO'?'var(--green)':'var(--amber)';
-  autoHint.textContent=d.strategy_execution==='AUTO_DEMO'?'Automatický DEMO cyklus má povolené všetky tri bezpečnostné prepínače.':'Signály sa sledujú; automatické objednávky zostávajú vypnuté.';
+  autoHint.textContent=d.strategy_execution==='AUTO_DEMO'?'Automatický DEMO cyklus má povolené všetky tri bezpečnostné prepínače.':(d.strategy_execution_mode==='BLOCKED_ACCOUNTING_NOT_READY'?'Objednávky sú blokované do dokončenia synchronizácie účtovníctva.':'Signály sa sledujú; automatické objednávky zostávajú vypnuté.');
+  const accountingStatus=document.getElementById('accountingStatus');
+  accountingStatus.textContent=d.accounting_ready?'FILL-Y A ORDER INTENTY SYNCHRONIZOVANÉ':'ČAKÁM NA ÚPLNÚ SYNCHRONIZÁCIU';
+  accountingStatus.style.color=d.accounting_ready?'var(--green)':'var(--amber)';
   document.getElementById('executionMode').textContent=d.strategy_execution_mode||'MONITOR ONLY';
   const signalBox=document.getElementById('strategySignals'); signalBox.innerHTML='';
   if(d.strategy_signals&&d.strategy_signals.length){d.strategy_signals.forEach(s=>{const row=document.createElement('div');row.className='signal-row';const left=document.createElement('div');const name=document.createElement('strong');name.textContent=s.instrument||'—';const meta=document.createElement('div');meta.className='signal-meta';meta.textContent=(s.signal||'WAIT')+(s.rsi!==undefined&&s.rsi!==null?' · RSI '+Number(s.rsi).toFixed(2):'')+(s.buy_zone?' · '+s.buy_zone:'');left.append(name,meta);const right=document.createElement('div');right.textContent=s.error?'BLOCKED':(s.action||'MONITOR');row.append(left,right);signalBox.appendChild(row)});document.getElementById('executionUpdated').textContent='Posledná kontrola: '+(d.strategy_execution_last_update_ms?new Date(d.strategy_execution_last_update_ms).toLocaleTimeString('sk-SK'):'—')+(d.strategy_execution_error?' · '+d.strategy_execution_error:'');}
