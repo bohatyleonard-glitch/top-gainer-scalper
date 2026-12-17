@@ -268,6 +268,7 @@ class Apex612EvaluationTests(unittest.TestCase):
         response = self.make_response(newest_confirmed=False)
         # Give the still-forming newest candle a deliberately different price.
         response["data"][0][4] = "9999"
+        response["data"][0][2] = "10000"
         strategy = self.make_strategy(response=response)
         self.set_rsi_values(strategy, 36.0, 37.0)
 
