@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI):
     global _order_service, _strategy
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "100"))
-        _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order)
+        _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order, state_store=_store)
     if _client is not None:
         # APEX 6.12 signal logic is connected, but signal execution remains deliberately disabled.
         _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), Apex612Settings(), state_store=_store)
