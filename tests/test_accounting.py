@@ -15,7 +15,7 @@ class AccountingTests(unittest.TestCase):
         client = Mock()
         page1 = [{"billId": "b3", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"}] * 100
         page1 = [dict(row, billId=f"b{i}") for i, row in enumerate(page1)]
-        page2 = [{"billId": "b1", "ts": "1796000000000", "ccy": "ETH", "balChg": "1.25", "type": "1", "subType": "1"}]
+        page2 = [{"billId": "b100", "ts": "1796000000000", "ccy": "ETH", "balChg": "1.25", "type": "1", "subType": "1"}]
         client.get_account_bills_page.side_effect = [{"data": page1}, {"data": page2}]
         service = AccountingService(client, None)
 
