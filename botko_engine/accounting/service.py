@@ -403,11 +403,12 @@ class AccountingService:
             raise ValueError("max_duration_seconds must be between 1 and 3600")
         started = time.monotonic()
         pages_fetched = 0
+        fills_rows_fetched = 0
         start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
         end_ms = int(time.time() * 1000)
 
         def fetch_window(window_start: int, window_end: int, depth: int = 0) -> list[dict]:
-            nonlocal pages_fetched
+            nonlocal pages_fetched, fills_rows_fetched
             after = None
             collected: list[dict] = []
             for _ in range(max_pages):
@@ -420,11 +421,12 @@ class AccountingService:
                 )
                 pages_fetched += 1
                 batch = page.get("data") or []
+                fills_rows_fetched += len(batch) if isinstance(batch, list) else 0
                 if not isinstance(batch, list):
                     raise OKXError("OKX fills-history returned invalid data")
                 collected.extend(row for row in batch if isinstance(row, dict))
                 if progress_callback is not None:
-                    progress_callback({"pages_fetched": pages_fetched, "fills_seen": len(collected),
+                    progress_callback({"pages_fetched": pages_fetched, "fills_seen": fills_rows_fetched,
                                        "elapsed_seconds": round(time.monotonic() - started, 2)})
                 if len(batch) < 100:
                     return collected
