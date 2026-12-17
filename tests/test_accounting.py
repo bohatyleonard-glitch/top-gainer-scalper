@@ -256,7 +256,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(first, replay)
         self.assertEqual(first["BTC-USDC:s1"]["cost_basis_usdc"], "201.0")
         self.assertEqual(first["BTC-USDC:s1"]["realized_pnl_usdc"], "68.1")
-        self.assertEqual(first["s1"]["status"], "CONFIRMED")
+        self.assertEqual(first["BTC-USDC:s1"]["status"], "CONFIRMED")
 
     def test_fifo_base_fee_uses_net_base_quantity(self):
         rows = [
@@ -276,7 +276,7 @@ class AccountingTests(unittest.TestCase):
             {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
              "price":"120","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
         ]
-        result = calculate_fifo_realized_pnl(rows)["s1"]
+        result = calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]
         self.assertEqual(result["status"], "INCOMPLETE_THIRD_ASSET_FEE")
         self.assertEqual(result["realized_pnl_usdc"], "")
 
@@ -298,7 +298,7 @@ class AccountingTests(unittest.TestCase):
             {"instrument":"BTC-USDC","trade_id":"s1","side":"sell","quantity":"1","net_base_qty":"1",
              "price":"150","fee":"0","fee_currency":"USDC","rebate":"0","timestamp_ms":2},
         ]
-        self.assertEqual(calculate_fifo_realized_pnl(rows)["s1"]["cost_basis_usdc"], "100")
+        self.assertEqual(calculate_fifo_realized_pnl(rows)["BTC-USDC:s1"]["cost_basis_usdc"], "100")
 
 
     def test_fifo_trade_ids_are_scoped_by_instrument(self):
