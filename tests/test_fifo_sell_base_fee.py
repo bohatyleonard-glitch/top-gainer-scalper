@@ -26,6 +26,9 @@ class FIFOSellBaseFeeTests(unittest.TestCase):
         self.assertEqual(Decimal(result["cost_basis_usdc"]), Decimal("100"))
         self.assertEqual(Decimal(result["realized_pnl_usdc"]), Decimal("18.80"))
         self.assertEqual(result["status"], "CONFIRMED")
+        self.assertEqual(result["matched_cost_basis_known"], "true")
+        self.assertEqual(result["full_cost_basis_known"], "true")
+        self.assertEqual(result["cost_basis_known"], "true")
 
 
     def test_fifo_reports_partial_match_and_exact_inventory_shortfall(self):
@@ -51,6 +54,9 @@ class FIFOSellBaseFeeTests(unittest.TestCase):
         self.assertEqual(Decimal(result["matched_base_qty"]), Decimal("0.5"))
         self.assertEqual(Decimal(result["shortfall_base_qty"]), Decimal("0.25"))
         self.assertEqual(result["account_mode"], "DEMO")
+        self.assertEqual(result["matched_cost_basis_known"], "true")
+        self.assertEqual(result["full_cost_basis_known"], "false")
+        self.assertEqual(result["cost_basis_known"], "false")
 
 
 if __name__ == "__main__":
