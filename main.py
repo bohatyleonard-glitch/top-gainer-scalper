@@ -131,6 +131,7 @@ async def lifespan(app: FastAPI):
     if _client is not None:
         _scanner = TopLiquidityScanner(
             _client, limit=20,
+            min_quote_volume_usdc=Decimal(os.getenv("BOTKO_SCANNER_MIN_24H_VOLUME_USDC", "500000")),
             max_spread_pct=Decimal(os.getenv("BOTKO_SCANNER_MAX_SPREAD_PCT", "1.0")),
         )
         # Each strategy owns its configuration; load APEX settings from persistent storage.
