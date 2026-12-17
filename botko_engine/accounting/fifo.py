@@ -68,7 +68,8 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
                 "remaining": net_qty,
                 "cost": cost if known else None,
             })
-            results[trade_id] = {"cost_basis_usdc": format(cost, "f") if known else "",
+            result_key = f"{instrument}:{trade_id}"
+            results[result_key] = {"cost_basis_usdc": format(cost, "f") if known else "",
                                  "realized_pnl_usdc": "", "status": "ACQUISITION_RECORDED" if known else "INCOMPLETE_THIRD_ASSET_FEE"}
             continue
 
@@ -110,7 +111,8 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
             status = "INVENTORY_SHORTFALL"
         else:
             pnl = format(proceeds - matched_cost, "f")
-        results[trade_id] = {
+        result_key = f"{instrument}:{trade_id}"
+        results[result_key] = {
             "cost_basis_usdc": basis,
             "realized_pnl_usdc": pnl,
             "status": status,
