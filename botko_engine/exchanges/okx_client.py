@@ -305,7 +305,7 @@ class OKXClient:
             params["after"] = str(after)
         if ccy:
             normalized_ccy = str(ccy).strip().upper()
-            if not re.fullmatch(r"[A-Z0-9]{2,12}", normalized_ccy):
+            if not (2 <= len(normalized_ccy) <= 12 and normalized_ccy.isalnum()):
                 raise ValueError("account bills currency filter is invalid")
             params["ccy"] = normalized_ccy
         if begin is not None:
