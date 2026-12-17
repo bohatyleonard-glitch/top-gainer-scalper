@@ -54,6 +54,9 @@ class FIFOSellBaseFeeTests(unittest.TestCase):
         self.assertEqual(Decimal(result["matched_base_qty"]), Decimal("0.5"))
         self.assertEqual(Decimal(result["shortfall_base_qty"]), Decimal("0.25"))
         self.assertEqual(result["account_mode"], "DEMO")
+        self.assertEqual(result["matched_cost_basis_known"], "true")
+        self.assertEqual(result["full_cost_basis_known"], "false")
+        self.assertEqual(result["cost_basis_known"], "false")
 
 
 if __name__ == "__main__":
