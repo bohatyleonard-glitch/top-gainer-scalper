@@ -77,6 +77,8 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
                 "matched_base_qty": "0",
                 "shortfall_base_qty": "0",
                 "cost_basis_known": "true" if known else "false",
+                "matched_cost_basis_known": "true" if known else "false",
+                "full_cost_basis_known": "true" if known else "false",
                 "account_mode": str(row.get("account_mode") or "DEMO").upper(),
             }
             continue
@@ -127,7 +129,12 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
             "requested_base_qty": format(net_qty, "f"),
             "matched_base_qty": format(matched_qty, "f"),
             "shortfall_base_qty": format(remaining, "f"),
-            "cost_basis_known": "true" if cost_known and not third_fee else "false",
+            # A matched portion can have a known cost even when the sale is
+            # larger than the available FIFO inventory. Keep that distinct from
+            # a fully covered sale so downstream tax reports cannot overstate it.
+            "cost_basis_known": "true" if cost_known and not third_fee and remaining == ZERO else "false",
+            "matched_cost_basis_known": "true" if cost_known and not third_fee else "false",
+            "full_cost_basis_known": "true" if cost_known and not third_fee and remaining == ZERO else "false",
             "account_mode": str(row.get("account_mode") or "DEMO").upper(),
         }
 
