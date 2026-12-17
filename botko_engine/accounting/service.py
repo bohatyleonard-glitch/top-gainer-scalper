@@ -414,6 +414,7 @@ class AccountingService:
             "base_balance_change_mismatches": 0,
         }
         value_examples: list[dict] = []
+        value_mismatch_keys: set[tuple[str, str, str]] = set()
 
         def decimal_value(value):
             try:
@@ -424,6 +425,7 @@ class AccountingService:
 
         def record_value_issue(kind: str, key: tuple[str, str, str], **details):
             value_checks[kind] += 1
+            value_mismatch_keys.add(key)
             if len(value_examples) < 50:
                 value_examples.append({
                     "instId": key[0], "ordId": key[1], "tradeId": key[2],
@@ -537,10 +539,7 @@ class AccountingService:
             },
             "fill_value_reconciliation": {
                 **value_checks,
-                "mismatch_groups": len({
-                    (item["instId"], item["ordId"], item["tradeId"])
-                    for item in value_examples
-                }),
+                "mismatch_groups": len(value_mismatch_keys),
                 "examples_limit": 50,
                 "examples": value_examples,
                 "note": "Compares exact Decimal values from OKX account bills with retained raw OKX fills. Bill fees are attributed to the bill row currency because account-bill feeCcy may be absent. This is diagnostic only; no ledger rows are changed.",
