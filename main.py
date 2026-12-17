@@ -50,6 +50,11 @@ _runtime_status: dict[str, Any] = {
     "account_connected": False, "api_reachable": False, "pairs_count": None, "pairs": [],
     "usdc": None, "available_usdc": None, "latency_ms": None,
     "last_accounting_sync_ms": None, "accounting_error": None,
+    "accounting_sync_state": "starting", "accounting_credentials_ready": False,
+    "accounting_last_attempt_ms": None, "accounting_last_success_ms": None,
+    "accounting_last_duration_ms": None, "accounting_last_stage": "startup",
+    "accounting_fills_seen": 0, "accounting_orders_seen": 0,
+    "accounting_orders_reconciled": 0, "accounting_movements_seen": 0,
     "fills_inserted": 0, "movements_inserted": 0,
     "last_order_recovery_ms": None, "order_recovery_error": None,
     "unresolved_order": None, "archive_recovery_error": None,
@@ -265,24 +270,52 @@ async def accounting_reconciliation_loop() -> None:
     """Initial 90-day backfill, then rolling 7-day overlap every 15 minutes."""
     first_run = True
     while True:
+        started_ms = int(time.time() * 1000)
+        credentials_ready = bool(
+            _client is not None
+            and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase))
+        )
+        _runtime_status["accounting_credentials_ready"] = credentials_ready
         try:
-            if (_accounting_service is not None and _client is not None
-                    and all((_client.settings.api_key, _client.settings.secret, _client.settings.passphrase))):
+            if _accounting_service is None or _client is None:
+                _runtime_status["accounting_sync_state"] = "unavailable"
+                _runtime_status["accounting_last_stage"] = "initialization"
+                _runtime_status["accounting_error"] = "OKX klient alebo účtovná služba nie je inicializovaná."
+            elif not credentials_ready:
+                _runtime_status["accounting_sync_state"] = "waiting_credentials"
+                _runtime_status["accounting_last_stage"] = "credentials"
+                _runtime_status["accounting_error"] = "OKX API credentials nie sú kompletne nakonfigurované."
+            else:
+                _runtime_status["accounting_sync_state"] = "running"
+                _runtime_status["accounting_last_attempt_ms"] = started_ms
+                _runtime_status["accounting_last_stage"] = "fills_history"
                 days = 90 if first_run else 7
                 fills = await asyncio.to_thread(_accounting_service.sync_recent_fills, days)
+                _runtime_status["accounting_fills_seen"] = int(fills.get("fills_seen", 0))
+                _runtime_status["accounting_orders_seen"] = int(fills.get("orders_seen", 0))
+                _runtime_status["accounting_orders_reconciled"] = int(fills.get("orders_reconciled", 0))
+                _runtime_status["fills_inserted"] = int(fills.get("fills_inserted", 0))
                 if not fills.get("complete", False):
                     raise RuntimeError("Niektoré OKX objednávky sa nepodarilo zosúladiť; opakujem úplnú synchronizáciu.")
+                _runtime_status["accounting_last_stage"] = "account_movements"
                 movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
-                _runtime_status["fills_inserted"] = int(fills.get("fills_inserted", 0))
+                _runtime_status["accounting_movements_seen"] = int(movements.get("seen", 0))
                 _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
+                completed_ms = int(time.time() * 1000)
+                _runtime_status["accounting_sync_state"] = "ok"
+                _runtime_status["accounting_last_stage"] = "complete"
                 _runtime_status["accounting_error"] = None
-                _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
+                _runtime_status["last_accounting_sync_ms"] = completed_ms
+                _runtime_status["accounting_last_success_ms"] = completed_ms
                 first_run = False
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            _runtime_status["accounting_sync_state"] = "error"
             _runtime_status["accounting_error"] = f"{type(exc).__name__}: {exc}"
             _runtime_status["last_accounting_sync_ms"] = int(time.time() * 1000)
+        finally:
+            _runtime_status["accounting_last_duration_ms"] = max(0, int(time.time() * 1000) - started_ms)
         await asyncio.sleep(900)
 
 
@@ -332,6 +365,16 @@ def snapshot() -> dict[str, Any]:
         "order_execution_enabled": os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() == "1",
         "last_accounting_sync_ms": _runtime_status.get("last_accounting_sync_ms"),
         "accounting_error": _runtime_status.get("accounting_error"),
+        "accounting_sync_state": _runtime_status.get("accounting_sync_state"),
+        "accounting_credentials_ready": bool(_runtime_status.get("accounting_credentials_ready")),
+        "accounting_last_attempt_ms": _runtime_status.get("accounting_last_attempt_ms"),
+        "accounting_last_success_ms": _runtime_status.get("accounting_last_success_ms"),
+        "accounting_last_duration_ms": _runtime_status.get("accounting_last_duration_ms"),
+        "accounting_last_stage": _runtime_status.get("accounting_last_stage"),
+        "accounting_fills_seen": _runtime_status.get("accounting_fills_seen", 0),
+        "accounting_orders_seen": _runtime_status.get("accounting_orders_seen", 0),
+        "accounting_orders_reconciled": _runtime_status.get("accounting_orders_reconciled", 0),
+        "accounting_movements_seen": _runtime_status.get("accounting_movements_seen", 0),
         "last_order_recovery_ms": _runtime_status.get("last_order_recovery_ms"),
         "order_recovery_error": _runtime_status.get("order_recovery_error"),
         "unresolved_order": _runtime_status.get("unresolved_order"),
