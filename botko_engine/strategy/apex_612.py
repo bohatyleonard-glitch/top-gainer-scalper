@@ -179,10 +179,12 @@ class Apex612Strategy:
         candle_reader: Callable[[str, str, int], dict],
         settings: Apex612Settings | None = None,
         runtime_store=None,
+        clock: Callable[[], float] | None = None,
     ):
         self.candle_reader = candle_reader
         self.settings = settings or Apex612Settings()
         self.runtime_store = runtime_store
+        self.clock = clock or time.time
         self.last_trade_time: dict[str, float] = {}
         self.last_buy_candle: dict[str, str] = {}
         self.last_sell_candle: dict[str, str] = {}
@@ -243,7 +245,7 @@ class Apex612Strategy:
                 "awaiting_fresh_buy": self.awaiting_fresh_buy.get(coin, False),
                 "rsi_was_below_buy": self.rsi_was_below_buy.get(coin, False),
             },
-            int(time.time() * 1000),
+            int(self.clock() * 1000),
         )
 
     def _rsi(self, closes: list[float]) -> list[float | None]:
@@ -341,7 +343,7 @@ class Apex612Strategy:
         if zones and (curr <= max(x[1] for x in zones) or prev <= max(x[1] for x in zones)):
             self.rsi_was_below_buy[coin] = True
         cooldown = max(0.0, float(s.reentry_cooldown_sec))
-        since = time.time() - self.last_trade_time.get(coin, 0.0)
+        since = self.clock() - self.last_trade_time.get(coin, 0.0)
         buy = False
         block = ""
         if not s.rsi_enabled:
@@ -481,7 +483,7 @@ class Apex612Strategy:
     def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
         coin = symbol.split("-")[0]
         self.active_positions.add(coin)
-        self.last_trade_time[coin] = time.time()
+        self.last_trade_time[coin] = self.clock()
         if candle_ts:
             self.last_buy_candle[coin] = candle_ts
         self._persist_runtime_state(coin)
