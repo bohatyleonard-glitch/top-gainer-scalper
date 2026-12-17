@@ -64,18 +64,29 @@ class StrategyExecutionTests(unittest.TestCase):
             max_total_exposure_usdc=Decimal("1000"), max_open_positions=4,
             risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"),
         ))
+        protection = Mock()
+        protection.store.get_exit_state.return_value = {"exit_pending": 0}
+        protection.mark_exit_pending.return_value = SimpleNamespace(status="EXIT_SIGNAL_PENDING")
+        exit_orders = Mock()
+        exit_orders.execute_pending_exit.return_value = SimpleNamespace(
+            status="EXIT_PARTIAL", reason="Partial SELL reconciled",
+            requested_size=Decimal("1.005"), remaining_position=Decimal("0.995"),
+            order_result={"ordId": "ord-sell-1"},
+        )
         coordinator = StrategyExecutionCoordinator(
             strategy=FakeStrategy(signal), order_service=orders, okx_client=okx,
-            position_manager=manager, risk_manager=risk, now_ms=lambda: okx.now,
+            position_manager=manager, risk_manager=risk, protection_service=protection,
+            exit_order_coordinator=exit_orders, now_ms=lambda: okx.now,
         )
-        return coordinator, orders, okx, manager
+        coordinator_test_doubles = (protection, exit_orders)
+        return coordinator, orders, okx, manager, coordinator_test_doubles
 
     def test_buy_uses_fresh_ask_risk_limits_and_durable_signal_metadata(self):
         signal = {
             "buy": True, "sell": False, "signal": "BUY", "signal_candle_ts": "1700000000000",
             "signal_candle_confirmed": True, "buy_zone": "BUY1 (35)",
         }
-        coordinator, orders, _, _ = self.make(signal)
+        coordinator, orders, _, _, _ = self.make(signal)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
         self.assertEqual(result[0]["action"], "BUY_SUBMITTED")
         kwargs = orders.submit_limit_ioc.call_args.kwargs
@@ -108,7 +119,7 @@ class StrategyExecutionTests(unittest.TestCase):
         limits = RiskLimits(max_order_usdc=Decimal("100"), max_position_usdc=Decimal("250"),
                             max_total_exposure_usdc=Decimal("1000"), max_open_positions=1,
                             risk_per_trade_pct=Decimal("1"), usdc_reserve_pct=Decimal("1"))
-        coordinator, orders, _, _ = self.make(signal, positions=[other], limits=limits)
+        coordinator, orders, _, _, _ = self.make(signal, positions=[other], limits=limits)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
         self.assertEqual(result[0]["action"], "BLOCKED")
         self.assertIn("Maximum number", result[0]["error"])
@@ -117,7 +128,7 @@ class StrategyExecutionTests(unittest.TestCase):
     def test_stale_ticker_blocks_buy(self):
         signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
                   "signal_candle_confirmed": True}
-        coordinator, orders, okx, _ = self.make(signal)
+        coordinator, orders, okx, _, _ = self.make(signal)
         okx.ticker["data"][0]["ts"] = str(okx.now - 20_000)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
         self.assertEqual(result[0]["action"], "BLOCKED")
@@ -129,15 +140,17 @@ class StrategyExecutionTests(unittest.TestCase):
                   "signal_candle_confirmed": True}
         position = SimpleNamespace(instrument="AAA-USDC", base_currency="AAA", quantity=Decimal("2"),
                                    is_open=True)
-        coordinator, orders, _, _ = self.make(signal, strategy_position=position)
+        coordinator, orders, _, _, doubles = self.make(signal, strategy_position=position)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
-        self.assertEqual(result[0]["action"], "SELL_SUBMITTED")
-        kwargs = orders.submit_limit_ioc.call_args.kwargs
-        self.assertEqual(kwargs["side"], "sell")
-        self.assertEqual(kwargs["price"], "99.5")
-        self.assertEqual(kwargs["size"], "1.005")
-        self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
-        self.assertIn("RSI_SELL", kwargs["signal_id"])
+        self.assertEqual(result[0]["action"], "SELL_PENDING")
+        protection, exit_orders = doubles
+        protection.mark_exit_pending.assert_called_once()
+        mark_kwargs = protection.mark_exit_pending.call_args.kwargs
+        self.assertEqual(mark_kwargs["signal_candle_ts"], 1700000000000)
+        exit_orders.execute_pending_exit.assert_called_once_with(
+            instrument="AAA-USDC", strategy_id="apex_612_rsi",
+        )
+        orders.submit_limit_ioc.assert_not_called()
 
     def test_sell_without_confirmed_strategy_inventory_is_blocked(self):
         signal = {"sell": True, "signal": "SELL", "signal_candle_ts": "1700000000000",
