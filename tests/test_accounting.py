@@ -273,6 +273,25 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(int(calls[1]["end"]) + 1, int(calls[2]["begin"]))
 
 
+    def test_recent_fills_sync_enforces_global_page_budget_and_reports_progress(self):
+        full_page = [
+            {"instId": "BTC-USDC", "ordId": "o-dense", "billId": f"b{i}", "tradeId": f"t{i}"}
+            for i in range(100)
+        ]
+        progress = []
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Mock()
+            client.get_fills_history_page.return_value = {"data": full_page}
+            service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
+            with self.assertRaisesRegex(OKXError, "total page safety limit"):
+                service.sync_recent_fills(
+                    days_back=1, max_pages=1, max_total_pages=1,
+                    progress_callback=progress.append,
+                )
+        self.assertEqual(client.get_fills_history_page.call_count, 1)
+        self.assertEqual(progress[0]["pages_fetched"], 1)
+        self.assertEqual(progress[0]["fills_seen"], 100)
+
     def test_fifo_multiple_buys_partial_sell_and_restart_replay(self):
         rows = [
             {"instrument":"BTC-USDC","trade_id":"b1","side":"buy","quantity":"1","net_base_qty":"1",
