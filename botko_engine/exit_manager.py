@@ -161,7 +161,7 @@ class ExitManager:
                         "timestamp_ms": ts, "open": open_price, "high": high,
                         "low": low, "close": close,
                     })
-            if len(confirmed) >= settings.candle_sl_lookback:
+            if confirmed:
                 if str(candle_type or "normal").lower() in {"heikin_ashi", "heikin-ashi", "ha"}:
                     ha_lows = []
                     previous_open = None
