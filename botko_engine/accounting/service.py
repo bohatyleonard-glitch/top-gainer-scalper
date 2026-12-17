@@ -406,6 +406,7 @@ class AccountingService:
             instrument_summary = fifo_by_instrument.setdefault(instrument, {
                 "rows": 0, "by_status": {}, "shortfall_rows": 0,
                 "shortfall_base_qty": "0", "unknown_cost_rows": 0,
+                "incomplete_cost_basis_rows": 0,
             })
             instrument_summary["rows"] += 1
             instrument_summary["by_status"][status] = instrument_summary["by_status"].get(status, 0) + 1
@@ -429,9 +430,17 @@ class AccountingService:
                         "shortfall_base_qty": result.get("shortfall_base_qty", ""),
                         "fifo_status": status,
                     })
-            if str(result.get("cost_basis_known", "true")).lower() == "false":
+            matched_cost_known = str(
+                result.get("matched_cost_basis_known", result.get("cost_basis_known", "true"))
+            ).lower() == "true"
+            full_cost_known = str(
+                result.get("full_cost_basis_known", result.get("cost_basis_known", "true"))
+            ).lower() == "true"
+            if not matched_cost_known:
                 unknown_cost_rows += 1
                 instrument_summary["unknown_cost_rows"] += 1
+            if not full_cost_known:
+                instrument_summary["incomplete_cost_basis_rows"] += 1
 
         movement_rows = self.store.list_movements()
         movement_by_asset: dict[str, dict] = {}
@@ -469,9 +478,12 @@ class AccountingService:
                 "by_instrument": dict(sorted(fifo_by_instrument.items())),
                 "inventory_shortfall_rows": sum(int(item["shortfall_rows"]) for item in fifo_by_instrument.values()),
                 "unknown_cost_rows": unknown_cost_rows,
+                "incomplete_cost_basis_rows": sum(
+                    int(item["incomplete_cost_basis_rows"]) for item in fifo_by_instrument.values()
+                ),
                 "shortfall_examples_limit": 100,
                 "shortfall_examples": shortfall_examples,
-                "note": "Shortfall is reported as an uncovered base-asset quantity. No opening balance or acquisition cost is assumed.",
+                "note": "unknown_cost_rows counts rows where the matched portion has unknown cost. incomplete_cost_basis_rows also includes sales with an inventory shortfall, even when the matched portion has known cost. No opening balance or acquisition cost is assumed.",
             },
             "account_movements": {
                 "account_mode": "DEMO",
