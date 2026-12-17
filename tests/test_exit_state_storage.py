@@ -80,6 +80,29 @@ class ExitStateStorageTests(unittest.TestCase):
         restored = ExitState.from_record(self.store.get_exit_state("BTC-USDC"))
         self.assertEqual(restored, state)
 
+    def test_same_exit_candle_can_persist_a_new_retry_attempt(self):
+        state = self.state(ts=123456, strategy_id="apex_612_rsi")
+        self.store.save_exit_state(state, updated_at_ms=123500)
+        attempted = ExitState(
+            instrument=state.instrument,
+            entry_price=state.entry_price,
+            peak_price=state.peak_price,
+            active_stop_price=state.active_stop_price,
+            break_even_activated=state.break_even_activated,
+            trailing_activated=state.trailing_activated,
+            last_candle_ts=state.last_candle_ts,
+            exit_pending=True,
+            exit_reason=state.exit_reason,
+            strategy_id=state.strategy_id,
+            exit_attempts=1,
+            last_exit_attempt_ms=124000,
+        )
+        self.store.save_exit_state(attempted, updated_at_ms=124000)
+        loaded = self.store.get_exit_state("apex_612_rsi", "BTC-USDC")
+        self.assertEqual(loaded["last_candle_ts"], 123456)
+        self.assertEqual(loaded["exit_attempts"], 1)
+        self.assertEqual(loaded["last_exit_attempt_ms"], 124000)
+
     def test_rejects_stale_exit_state_update(self):
         self.store.save_exit_state(self.state(ts=123456), updated_at_ms=123500)
         with self.assertRaisesRegex(ValueError, "advance monotonically"):
