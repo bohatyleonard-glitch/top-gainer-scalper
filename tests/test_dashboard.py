@@ -24,6 +24,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("BOTKO ENGINE", response.text)
         self.assertIn("DEMO ONLY", response.text)
+        self.assertIn("MESAČNÉ DAŇOVÉ ARCHÍVY", response.text)
+        self.assertIn("STIAHNUŤ OBCHODY CSV", response.text)
+        self.assertIn("STIAHNUŤ POHYBY CSV", response.text)
 
     def test_health_is_public_and_minimal(self):
         response = self.client.get("/health")
