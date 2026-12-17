@@ -383,6 +383,14 @@ def _accounting_ready() -> bool:
         return False
     if int(_runtime_status.get("pending_order_intents") or 0) > 0:
         return False
+    if _store is None:
+        return False
+    try:
+        # Do not rely solely on the periodic dashboard cache at process startup.
+        if _store.list_unresolved_order_intents():
+            return False
+    except Exception:
+        return False
     return True
 
 
