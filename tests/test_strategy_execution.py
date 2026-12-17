@@ -85,6 +85,10 @@ class StrategyExecutionTests(unittest.TestCase):
         coordinator_test_doubles = (protection, exit_orders)
         return coordinator, orders, okx, manager, coordinator_test_doubles
 
+    def test_decimal_floor_step_uses_round_down(self):
+        from botko_engine.strategy_execution import _floor_step
+        self.assertEqual(_floor_step(Decimal("1.239"), Decimal("0.01")), Decimal("1.23"))
+
     def test_buy_uses_fresh_ask_risk_limits_and_durable_signal_metadata(self):
         signal = {
             "buy": True, "sell": False, "signal": "BUY", "signal_candle_ts": "1700000000000",
