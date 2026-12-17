@@ -312,6 +312,86 @@ class AccountingService:
         writer.writerows(rows)
         return "\ufeff" + output.getvalue()
 
+    def recent_account_bills_diagnostics(self, *, max_pages: int = 100) -> dict:
+        """Read-only audit of OKX account bills (last 7 days), matched to retained fills."""
+        if self.okx is None or not hasattr(self.okx, "get_account_bills_recent_page"):
+            raise OKXError("OKX recent account bills endpoint is not available on this client")
+        collected: list[dict] = []
+        after = None
+        pages = 0
+        for _ in range(max(1, int(max_pages))):
+            response = self.okx.get_account_bills_recent_page(after=after, limit=100)
+            pages += 1
+            batch = response.get("data") or []
+            if not isinstance(batch, list):
+                raise OKXError("OKX recent account bills returned invalid data")
+            collected.extend(row for row in batch if isinstance(row, dict))
+            if len(batch) < 100:
+                break
+            next_after = str(batch[-1].get("billId") or "")
+            if not next_after or next_after == after:
+                raise OKXError("OKX recent account bills pagination did not advance")
+            after = next_after
+        else:
+            raise OKXError("OKX recent account bills exceeded pagination safety limit")
+
+        by_currency: dict[str, dict] = {}
+        by_type_subtype: dict[str, int] = {}
+        bill_ids: set[str] = set()
+        order_ids: set[str] = set()
+        trade_ids: set[str] = set()
+        for row in collected:
+            ccy = str(row.get("ccy") or "").upper()
+            if ccy:
+                item = by_currency.setdefault(ccy, {"rows": 0, "balance_change_sum": "0"})
+                item["rows"] += 1
+                try:
+                    item["_balance_change"] = item.get("_balance_change", Decimal("0")) + Decimal(str(row.get("balChg") or "0"))
+                except (InvalidOperation, TypeError, ValueError):
+                    item["balance_change_parse_errors"] = item.get("balance_change_parse_errors", 0) + 1
+            key = f'{str(row.get("type") or "")}:{str(row.get("subType") or "")}'
+            by_type_subtype[key] = by_type_subtype.get(key, 0) + 1
+            if row.get("billId"):
+                bill_ids.add(str(row["billId"]))
+            if row.get("ordId"):
+                order_ids.add(str(row["ordId"]))
+            if row.get("tradeId"):
+                trade_ids.add(str(row["tradeId"]))
+
+        for item in by_currency.values():
+            total = item.pop("_balance_change", None)
+            if total is not None:
+                item["balance_change_sum"] = str(total)
+
+        local_rows = self.store.list_accounting_discovery_fills() if self.store is not None else []
+        matched_bill = matched_order = matched_trade = 0
+        for row in local_rows:
+            matched_bill += int(bool(row.get("billId") and str(row.get("billId")) in bill_ids))
+            matched_order += int(bool(row.get("ordId") and str(row.get("ordId")) in order_ids))
+            matched_trade += int(bool(row.get("tradeId") and str(row.get("tradeId")) in trade_ids))
+        timestamps = [int(row.get("ts") or 0) for row in collected if str(row.get("ts") or "").isdigit()]
+        return {
+            "mode": "DEMO",
+            "source": "OKX /api/v5/account/bills (last 7 days)",
+            "pages_fetched": pages,
+            "rows": len(collected),
+            "earliest_ts_ms": min(timestamps) if timestamps else None,
+            "latest_ts_ms": max(timestamps) if timestamps else None,
+            "by_currency": dict(sorted(by_currency.items())),
+            "by_type_subtype": dict(sorted(by_type_subtype.items())),
+            "matched_local_fills": {
+                "local_fill_rows": len(local_rows),
+                "matched_bill_id_rows": matched_bill,
+                "matched_order_id_rows": matched_order,
+                "matched_trade_id_rows": matched_trade,
+            },
+            "sample_rows": [
+                {key: row.get(key) for key in ("billId", "ts", "ccy", "balChg", "type", "subType", "instId", "ordId", "tradeId", "notes", "from", "to")}
+                for row in collected[:30]
+            ],
+            "note": "Read-only diagnostic. Account balance changes are not automatically treated as deposits, acquisitions, or FIFO cost basis.",
+        }
+
     def account_bills_diagnostics(self) -> dict:
         """Summarize BTC/ETH balance changes without treating credits as tax cost basis."""
         rows = self.fetch_account_bills_archive()

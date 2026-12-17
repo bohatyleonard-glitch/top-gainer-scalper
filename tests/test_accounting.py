@@ -11,6 +11,29 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class AccountingTests(unittest.TestCase):
+    def test_recent_account_bills_diagnostics_reads_and_matches_local_fills(self):
+        client = Mock()
+        client.get_account_bills_recent_page.return_value = {"data": [
+            {"billId": "b-1", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.01",
+             "type": "2", "subType": "1", "instId": "BTC-USDC", "ordId": "o-1", "tradeId": "t-1"},
+            {"billId": "b-2", "ts": "1797000001000", "ccy": "USDC", "balChg": "-600",
+             "type": "2", "subType": "2", "instId": "BTC-USDC", "ordId": "o-1", "tradeId": "t-2"},
+        ]}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = [
+            {"billId": "b-1", "ordId": "o-1", "tradeId": "t-1"},
+            {"billId": "old-bill", "ordId": "old-order", "tradeId": "old-trade"},
+        ]
+        result = AccountingService(client, store).recent_account_bills_diagnostics()
+        self.assertEqual(result["rows"], 2)
+        self.assertEqual(result["pages_fetched"], 1)
+        self.assertEqual(result["by_currency"]["BTC"]["balance_change_sum"], "0.01")
+        self.assertEqual(result["by_currency"]["USDC"]["balance_change_sum"], "-600")
+        self.assertEqual(result["matched_local_fills"]["matched_bill_id_rows"], 1)
+        self.assertEqual(result["matched_local_fills"]["matched_order_id_rows"], 1)
+        self.assertEqual(result["matched_local_fills"]["matched_trade_id_rows"], 1)
+        self.assertEqual(client.get_account_bills_recent_page.call_args.kwargs, {"after": None, "limit": 100})
+
     def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()
         btc_rows = [{"billId": f"btc-{i}", "ts": "1797000000000", "ccy": "BTC", "balChg": "0.5", "type": "1", "subType": "1"} for i in range(100)]
