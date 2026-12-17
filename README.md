@@ -52,6 +52,17 @@ Do not deploy this development branch to Render yet. CI tests do not constitute 
 
 Current market candles, ticker prices and the TOP 20 scanner come from OKX EEA public market data. A TradingView-specific feed adapter is **not** connected yet; do not assume the bot is reading TradingView's feed.
 
+## Historical backtest (read-only)
+The new `ApexBacktest` replays one account-enabled SPOT/USDC instrument using confirmed 15m candles. It evaluates APEX signals at candle close and never fills an entry/RSI exit earlier than the next candle open. Existing protective stops are checked against the candle low before that candle's high can move the stop, avoiding an unsupported intrabar high-before-low assumption. The simulation includes configurable quote-fee and adverse-slippage assumptions and rejects incomplete, gapped or unconfirmed history.
+
+Run with OKX EEA DEMO credentials configured (the script reads historical candles only and never submits orders):
+
+```bash
+python scripts/backtest_apex.py --instrument SOL-USDC --since 2026-10-01
+```
+
+Optional inputs: `--until`, `--balance`, `--order-size`, `--fee-per-side` and `--slippage-per-side`. Defaults are 1,000 USDC simulated balance, 100 USDC per entry, 0.1% fee per side and 0.05% adverse slippage per side. The current backtester is single-instrument and fixed-notional; it is not a portfolio-level simulation of all TOP 20 pairs or proof of future profitability. Results must be checked across multiple market regimes and against actual OKX fee settings before drawing conclusions.
+
 ## Required next phase before any automated DEMO trading
 1. Run APEX/Botko parity on recorded OKX candle fixtures and build a fee/slippage-aware historical backtest. No profitability claim is justified until this is done.
 2. Run a supervised OKX EEA DEMO integration test covering account allowlist, IOC acknowledgements, partial fills, zero fills, timeout/unknown POST, and restart recovery.
