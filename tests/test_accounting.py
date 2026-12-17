@@ -313,5 +313,22 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(result["ETH-USDC:same"]["cost_basis_usdc"], "50")
 
 
+    def test_tax_csv_includes_instrument_scoped_fifo_realized_pnl(self):
+        rows = [{
+            "instrument": "BTC-USDC", "trade_id": "sell-1", "order_id": "order-1",
+            "client_order_id": "client-1", "side": "sell", "quantity": "1",
+            "net_base_qty": "1", "price": "120", "fee": "-0.1",
+            "fee_currency": "USDC", "rebate": "0", "rebate_currency": "",
+            "timestamp_ms": 1760000000000,
+        }]
+        fifo = {"BTC-USDC:sell-1": {
+            "cost_basis_usdc": "100", "realized_pnl_usdc": "19.9", "status": "CONFIRMED"
+        }}
+        service = AccountingService.__new__(AccountingService)
+        csv_text = service._tax_csv(rows, fifo)
+        self.assertIn("FIFO_Cost_Basis_USDC,Realized_PnL_USDC,PnL_Status", csv_text)
+        self.assertIn("100,19.9,CONFIRMED", csv_text)
+
+
 if __name__ == "__main__":
     unittest.main()
