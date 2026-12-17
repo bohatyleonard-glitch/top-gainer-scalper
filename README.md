@@ -23,9 +23,9 @@ This build is a development integration package based on Botko Engine v1.0 and t
 The authenticated Botko dashboard exposes and persists three independent groups in SQLite:
 - APEX RSI signal settings.
 - Exit protection settings (SL, optional candle-wick SL, BE and TTP).
-- Portfolio risk settings (per-order, per-position, total USDC budget, parallel positions, risk percentage and reserve).
+- Portfolio risk settings (per-order selector, per-position cap, configurable total USDC capital, 1–10 parallel positions, risk percentage and reserve).
 
-The configured defaults are 100 USDC per order, 250 USDC per position, 1,000 USDC total Botko exposure and four open positions. The per-order cap can be raised in the dashboard if a larger allocation is intentionally required.
+The dashboard lets the operator select a per-order cap of 500, 1,000, 2,000, 3,000 or 5,000 USDC, choose 1–10 simultaneous positions, and enter a total Botko exposure budget from 1 to 100,000 USDC. The per-position cap remains a separate limit. Existing installations retain the legacy 100 USDC order setting until the operator changes it. The effective BUY size is always bounded by the order cap, remaining position cap, remaining portfolio budget, risk-per-trade calculation and actual spendable USDC on the OKX DEMO account.
 
 ## Strategy defaults configured for Botko – APEX 6.12
 - RSI length 14.
