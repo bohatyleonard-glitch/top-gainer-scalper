@@ -104,7 +104,9 @@ class ApexPortfolioBacktest:
             validator = ApexBacktest(instrument=pair, strategy_settings=self.strategy_settings,
                                      exit_settings=self.exit_settings)
             result[pair] = validator._validate_candles(rows)
-        pairs = sorted(result)
+        # Preserve the caller's order (the CLI accepts the scanner-ranked
+        # instrument list); it is the deterministic tie-break for same-bar BUYs.
+        pairs = list(result)
         lengths = {len(result[p]) for p in pairs}
         if len(lengths) != 1:
             raise ValueError("All instruments must have the same number of synchronized candles")
@@ -184,7 +186,7 @@ class ApexPortfolioBacktest:
                     strategies[p].mark_sell(p, str(ts))
 
             # BUYs from the previous close compete deterministically for shared capital.
-            for p in sorted(x for x, a in pending.items() if a[0] == "BUY" and x not in positions):
+            for p in (x for x in pairs if pending.get(x, (None,))[0] == "BUY" and x not in positions):
                 signal_ts = pending[p][1]
                 fill = op[p] * (1 + slip)
                 stop = exits.initial_stop_price(
