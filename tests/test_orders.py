@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.storage.sqlite_store import SQLiteStore
+from botko_engine.core.models import ExecutionFill
 
 
 class OrderServiceTests(unittest.TestCase):
@@ -92,6 +93,66 @@ class OrderServiceTests(unittest.TestCase):
             )
             self.assertEqual(Decimal(result["estimated_quote"]), Decimal("600"))
             okx.place_limit_ioc_order.assert_called_once()
+
+    def _add_botko_btc_position(self, store, quantity="0.01"):
+        fill = ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="old-buy", client_order_id="BKO_OLD", trade_id="old-fill",
+            side="buy", quantity=Decimal(quantity), price=Decimal("50000"),
+            fee=Decimal("0"), fee_currency="USDC", timestamp_ms=1000,
+            base_currency="BTC", quote_currency="USDC", net_base_qty=Decimal(quantity),
+        )
+        store.insert_fill(fill)
+
+    def test_buy_respects_max_single_position_using_live_mark_price(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "2000", "max_order_usdc": "1000",
+                "max_position_usdc": "500", "max_exposure_usdc": "1500",
+                "max_open_positions": "4",
+            }, 1000)
+            self._add_botko_btc_position(store)
+            service, okx, _ = self.make_service()
+            service = OrderService(okx, service.accounting, max_quote_per_order=Decimal("1000"), state_store=store)
+            okx.get_ticker.return_value = {"data": [{"instId": "BTC-USDC", "last": "50000"}]}
+            with self.assertRaisesRegex(ValueError, "limit jednej pozície"):
+                service.submit_limit_ioc(instrument="BTC-USDC", side="buy", size="0.002", price="50000")
+            okx.place_limit_ioc_order.assert_not_called()
+
+    def test_buy_respects_maximum_open_positions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "2000", "max_order_usdc": "1000",
+                "max_position_usdc": "1000", "max_exposure_usdc": "1500",
+                "max_open_positions": "1",
+            }, 1000)
+            self._add_botko_btc_position(store, quantity="0.001")
+            service, okx, _ = self.make_service()
+            okx.require_account_allowed_usdc_spot_pair.return_value = "ETH-USDC"
+            service = OrderService(okx, service.accounting, max_quote_per_order=Decimal("1000"), state_store=store)
+            okx.get_ticker.return_value = {"data": [{"instId": "BTC-USDC", "last": "50000"}]}
+            with self.assertRaisesRegex(ValueError, "maximálny počet otvorených pozícií"):
+                service.submit_limit_ioc(instrument="ETH-USDC", side="buy", size="0.001", price="1000")
+            okx.place_limit_ioc_order.assert_not_called()
+
+    def test_incomplete_accounting_keeps_new_orders_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            service, okx, accounting = self.make_service()
+            accounting.sync_order.return_value = {"complete": False, "fills_seen": 0}
+            service = OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store)
+            result = service.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+            )
+            self.assertFalse(result["accounting"]["complete"])
+            self.assertEqual(store.get_unresolved_order_intent()["status"], "UNKNOWN")
+            with self.assertRaisesRegex(ValueError, "nevyjasnený DEMO príkaz"):
+                service.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+                )
+            self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
 
     def test_unknown_post_is_persisted_and_blocks_new_orders_after_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
