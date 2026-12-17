@@ -38,10 +38,10 @@ class PositionProtectionService:
         pair = str(instrument or "").strip().upper()
         key = self._state_key(strategy_id)
         position = self._position(pair, strategy_id)
-        record = self.store.get_exit_state(key, pair)
+        record = self.store.get_exit_state(key, pair) if strategy_id else self.store.get_exit_state(pair)
         if not position.is_open:
             if record is not None:
-                self.store.delete_exit_state(key, pair)
+                self.store.delete_exit_state(key, pair) if strategy_id else self.store.delete_exit_state(pair)
             return ProtectionResult(
                 pair, "FLAT", "No open inventory in confirmed fill ledger; stale exit state retired",
                 position, None,
