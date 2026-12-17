@@ -4,10 +4,9 @@ This module connects a signal evaluator to portfolio risk checks and the
 existing durable OrderService. It never marks positions from acknowledgements:
 the accounting fill ledger remains the source of truth.
 """
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation
 import time
 
-from botko_engine.fee_policy import max_sellable_base
 from botko_engine.risk import RiskManager
 
 
@@ -42,8 +41,8 @@ class StrategyExecutionCoordinator:
 
     def __init__(
         self, *, strategy, order_service, okx_client, position_manager,
-        risk_manager: RiskManager, stop_loss_pct=Decimal("2.55"),
-        now_ms=None, max_ticker_age_ms: int = 10_000,
+        risk_manager: RiskManager, protection_service=None, exit_order_coordinator=None,
+        stop_loss_pct=Decimal("2.55"), now_ms=None, max_ticker_age_ms: int = 10_000,
     ):
         if isinstance(max_ticker_age_ms, bool) or int(max_ticker_age_ms) <= 0:
             raise ValueError("max_ticker_age_ms must be positive")
@@ -52,6 +51,8 @@ class StrategyExecutionCoordinator:
         self.okx = okx_client
         self.positions = position_manager
         self.risk = risk_manager
+        self.protection = protection_service
+        self.exit_orders = exit_order_coordinator
         self.stop_loss_pct = _positive(stop_loss_pct, "stop_loss_pct")
         if self.stop_loss_pct >= 100:
             raise ValueError("stop_loss_pct must be below 100")
@@ -175,27 +176,50 @@ class StrategyExecutionCoordinator:
         position = self.positions.get_strategy_position(self.STRATEGY_ID, instrument)
         if not position.is_open or position.quantity <= 0:
             raise ExecutionBlocked("No confirmed strategy-owned inventory to SELL")
-        price = self._fresh_price(instrument, "sell")
-        rules = self.okx.get_instrument_rules(instrument)
-        lot = _positive(rules.get("lotSz"), "lotSz")
-        minimum = _positive(rules.get("minSz"), "minSz")
-        min_notional = Decimal(str(rules.get("minNotional") or "0"))
-        if not min_notional.is_finite() or min_notional < 0:
-            raise ExecutionBlocked("Invalid OKX minNotional")
-        fee_reserved = max_sellable_base(position.quantity, lot)
-        per_order_cap = self.orders.max_quote_per_order
-        capped = _floor_step(per_order_cap / price, lot)
-        quantity = min(fee_reserved, capped)
-        if quantity < minimum or quantity * price < min_notional:
-            raise ExecutionBlocked("Strategy inventory is below OKX minimum after fee and per-order caps")
-        # A changed remaining quantity permits one further partial-close step.
-        # An unchanged quantity produces the same durable signal_id and is blocked.
-        signal_id = f"{self.STRATEGY_ID}:{instrument}:RSI_SELL:{signal_ts}:{quantity}"
-        return self.orders.submit_limit_ioc(
-            instrument=instrument, side="sell", size=_fmt(quantity), price=_fmt(price),
-            strategy_id=self.STRATEGY_ID, signal_candle_ts=signal_ts,
-            signal_id=signal_id,
+        if self.protection is None or self.exit_orders is None:
+            raise ExecutionBlocked("Persisted exit protection/coordinator is required for RSI SELL")
+
+        # Every RSI SELL becomes a durable pending exit. It remains active
+        # across later candles and restarts until confirmed fills flatten it.
+        state = self.protection.store.get_exit_state(self.STRATEGY_ID, instrument)
+        if state is None:
+            entry_ts = self.positions.get_strategy_position_entry_timestamp_ms(
+                self.STRATEGY_ID, instrument,
+            )
+            if entry_ts is None:
+                raise ExecutionBlocked("Open strategy position has no confirmed opening fill timestamp")
+            initialized = self.protection.initialize_for_position(
+                instrument, strategy_id=self.STRATEGY_ID,
+                entry_timestamp_ms=entry_ts, interval_ms=900_000,
+                updated_at_ms=self.now_ms(),
+            )
+            if initialized.status not in {"RESTORED", "EXIT_SIGNAL_PENDING"}:
+                raise ExecutionBlocked("Initial protective stop could not be persisted")
+        pending = self.protection.mark_exit_pending(
+            instrument, strategy_id=self.STRATEGY_ID,
+            signal_candle_ts=int(signal_ts),
+            reason=str(signal.get("sell_reason") or "APEX RSI SELL"),
+            updated_at_ms=self.now_ms(),
         )
+        if pending.status != "EXIT_SIGNAL_PENDING":
+            raise ExecutionBlocked(
+                f"RSI SELL could not become a persisted pending exit: {pending.status}"
+            )
+        result = self.exit_orders.execute_pending_exit(
+            instrument=instrument, strategy_id=self.STRATEGY_ID,
+        )
+        if result.status in {"BLOCKED", "NOT_READY", "FLAT", "DUST_REMAINS"}:
+            raise ExecutionBlocked(result.reason)
+        return {
+            "mode": "DEMO",
+            "instrument": instrument,
+            "side": "SELL",
+            "status": result.status,
+            "reason": result.reason,
+            "requested_size": str(result.requested_size),
+            "remaining_position": str(result.remaining_position),
+            "order": result.order_result,
+        }
 
     def run_once(self, instruments, *, timeframe="15m", execution_enabled=False) -> list[dict]:
         """Evaluate one scan pass. execution_enabled must be an explicit caller decision."""
@@ -217,7 +241,7 @@ class StrategyExecutionCoordinator:
                         row["action"] = "BUY_SUBMITTED"
                     elif signal.get("sell") is True:
                         row["order"] = self._submit_sell(instrument, signal)
-                        row["action"] = "SELL_SUBMITTED"
+                        row["action"] = "SELL_PENDING"
                     else:
                         row["action"] = "NO_ORDER"
                 elif execution_enabled:
