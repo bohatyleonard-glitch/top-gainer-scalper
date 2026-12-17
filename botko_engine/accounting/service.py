@@ -230,7 +230,7 @@ class AccountingService:
                 "Outgoing Asset": out_asset, "Outgoing Amount": format(out_amount, "f"),
                 "Incoming Asset": in_asset, "Incoming Amount": format(in_amount, "f"),
                 "Fee Asset": row.get("fee_currency", ""), "Fee Amount": format(abs(fee), "f"),
-                "Trx. ID": row.get("trade_id") or row.get("order_id", ""),
+                "Trx. ID": f"{instrument.upper()}:{row.get('trade_id') or row.get('order_id', '')}",
                 "Comments": f"OKX_Order_ID={row.get('order_id','')}; Client_Order_ID={row.get('client_order_id','')}; Account=DEMO",
                 "Type": side, "Asset": instrument, "OKX_Order_ID": row.get("order_id", ""),
                 "Client_Order_ID": row.get("client_order_id", ""), "UTC_Time": dt.isoformat().replace("+00:00", "Z"),
