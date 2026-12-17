@@ -547,6 +547,30 @@ def reconcile_demo_order(payload: OrderReconcileRequest, _: str = Depends(requir
         raise HTTPException(status_code=502, detail=f"OKX DEMO synchronizácia sa nepodarila ({type(exc).__name__}).") from exc
 
 
+@app.get("/api/accounting-diagnostics")
+def accounting_diagnostics(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    return JSONResponse(
+        _accounting_service.accounting_diagnostics_summary(),
+        headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
+    )
+
+
+@app.get("/api/export-accounting-discovery-csv")
+def export_accounting_discovery_csv(_: str = Depends(require_dashboard_auth)):
+    if _accounting_service is None:
+        raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
+    content = _accounting_service.export_accounting_discovery_csv()
+    return PlainTextResponse(
+        content, media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="botko_okx_raw_discovery_fills.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/export-tax-csv")
 def export_tax_csv(month: str | None = None, _: str = Depends(require_dashboard_auth)):
     if _accounting_service is None:
