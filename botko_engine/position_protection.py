@@ -113,6 +113,12 @@ class PositionProtectionService:
             entry_timestamp_ms=entry_timestamp_ms,
             candle_type=candle_type,
         )
+        if initial_stop <= 0 or initial_stop >= position.average_entry_price:
+            return ProtectionResult(
+                pair, "BLOCKED",
+                "No valid initial protective stop is available; position remains unprotected",
+                position, None,
+            )
         previous_candle_open = ((entry_timestamp_ms - 1) // interval_ms) * interval_ms
         if previous_candle_open <= 0:
             raise ValueError("Cannot establish a prior candle cursor for this position")
