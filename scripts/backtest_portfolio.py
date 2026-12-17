@@ -126,6 +126,42 @@ def main():
           f"risk/trade={config.risk_per_trade_pct}%")
     print(f"Assumptions: {config.fee_per_side_pct}% fee/side; "
           f"{config.slippage_per_side_pct}% adverse slippage/side")
+    print("Strategy settings: "
+          f"RSI={strategy.rsi_len}; BUY1={strategy.rsi_buy1_level}; "
+          f"BUY2={strategy.rsi_buy2_level}; BUY3={strategy.rsi_buy3_level}; "
+          f"SELL={strategy.rsi_sell_level}; smoothing={strategy.rsi_smooth_type}/{strategy.rsi_smooth_len}; "
+          f"HMA={'ON' if strategy.hma_enabled else 'OFF'}/{strategy.hma_period}; "
+          f"cooldown={strategy.reentry_cooldown_sec}s")
+    print("Exit settings: "
+          f"SL={'ON' if exits.stop_loss_enabled else 'OFF'}/{exits.stop_loss_pct}%; "
+          f"BE={'ON' if exits.break_even_enabled else 'OFF'}/{exits.break_even_activation_pct}% "
+          f"(reserve {exits.break_even_reserve_pct}%); "
+          f"TTP={'ON' if exits.trailing_enabled else 'OFF'}/{exits.trailing_activation_pct}% "
+          f"(gap {exits.trailing_gap_pct}%)")
+
+    print("Per-instrument results:")
+    for pair in result.instruments:
+        pair_trades = [trade for trade in result.trades if trade.instrument == pair]
+        pair_wins = [trade for trade in pair_trades if trade.net_pnl_usdc > 0]
+        pair_losses = [trade for trade in pair_trades if trade.net_pnl_usdc < 0]
+        pair_profit = sum((trade.net_pnl_usdc for trade in pair_trades), Decimal("0"))
+        gross_win = sum((trade.net_pnl_usdc for trade in pair_wins), Decimal("0"))
+        gross_loss = -sum((trade.net_pnl_usdc for trade in pair_losses), Decimal("0"))
+        pair_pf = gross_win / gross_loss if gross_loss else None
+        avg_win = gross_win / len(pair_wins) if pair_wins else Decimal("0")
+        avg_loss = gross_loss / len(pair_losses) if pair_losses else Decimal("0")
+        print(
+            f"  {pair}: trades={len(pair_trades)}, "
+            f"win_rate={(Decimal(len(pair_wins)) / len(pair_trades) * 100 if pair_trades else Decimal('0')):.2f}%, "
+            f"net={pair_profit:.4f} USDC, PF={pair_pf if pair_pf is not None else 'N/A'}, "
+            f"avg_win={avg_win:.4f}, avg_loss={avg_loss:.4f} USDC"
+        )
+
+    print("Exit reasons:")
+    for reason in sorted({trade.exit_reason for trade in result.trades}):
+        reason_trades = [trade for trade in result.trades if trade.exit_reason == reason]
+        reason_pnl = sum((trade.net_pnl_usdc for trade in reason_trades), Decimal("0"))
+        print(f"  {reason}: trades={len(reason_trades)}, net={reason_pnl:.4f} USDC")
     print("Note: historical simulation is not a guarantee of future performance.")
     return 0
 
