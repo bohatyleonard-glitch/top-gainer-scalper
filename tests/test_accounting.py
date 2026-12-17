@@ -267,7 +267,7 @@ class AccountingTests(unittest.TestCase):
         ]
         result = calculate_fifo_realized_pnl(rows)["s1"]
         self.assertEqual(result["cost_basis_usdc"], "100")
-        self.assertEqual(result["realized_pnl_usdc"], "18.7")
+        self.assertEqual(result["realized_pnl_usdc"], "18.70")
 
     def test_fifo_third_asset_fee_marks_pnl_incomplete(self):
         rows = [
