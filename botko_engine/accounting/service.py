@@ -391,6 +391,64 @@ class AccountingService:
             if instrument in ledger_before_cutoff and 0 < timestamp_ms < cutoff_ms:
                 ledger_before_cutoff[instrument] += 1
 
+        # Recompute FIFO from the complete persisted DEMO ledger and expose
+        # exact matched/shortfall quantities. This is diagnostic only: it does
+        # not add an assumed opening balance or invent acquisition cost.
+        fifo_results = calculate_fifo_realized_pnl(ledger_rows)
+        fifo_by_status: dict[str, int] = {}
+        fifo_by_instrument: dict[str, dict] = {}
+        shortfall_examples: list[dict] = []
+        unknown_cost_rows = 0
+        for key, result in fifo_results.items():
+            instrument, trade_id = key.rsplit(":", 1)
+            status = str(result.get("status") or "UNKNOWN")
+            fifo_by_status[status] = fifo_by_status.get(status, 0) + 1
+            instrument_summary = fifo_by_instrument.setdefault(instrument, {
+                "rows": 0, "by_status": {}, "shortfall_rows": 0,
+                "shortfall_base_qty": "0", "unknown_cost_rows": 0,
+            })
+            instrument_summary["rows"] += 1
+            instrument_summary["by_status"][status] = instrument_summary["by_status"].get(status, 0) + 1
+            shortfall_qty = Decimal(str(result.get("shortfall_base_qty") or "0"))
+            if shortfall_qty > 0:
+                instrument_summary["shortfall_rows"] += 1
+                current = Decimal(instrument_summary["shortfall_base_qty"])
+                instrument_summary["shortfall_base_qty"] = format(current + shortfall_qty, "f")
+                if len(shortfall_examples) < 100:
+                    source_row = next((row for row in ledger_rows
+                                       if str(row.get("instrument") or "").upper() == instrument
+                                       and str(row.get("trade_id") or "") == trade_id), {})
+                    shortfall_examples.append({
+                        "account_mode": str(source_row.get("account_mode") or "DEMO"),
+                        "instrument": instrument,
+                        "trade_id": trade_id,
+                        "order_id": str(source_row.get("order_id") or ""),
+                        "timestamp_ms": int(source_row.get("timestamp_ms") or 0),
+                        "requested_base_qty": result.get("requested_base_qty", ""),
+                        "matched_base_qty": result.get("matched_base_qty", ""),
+                        "shortfall_base_qty": result.get("shortfall_base_qty", ""),
+                        "fifo_status": status,
+                    })
+            if str(result.get("cost_basis_known", "true")).lower() == "false":
+                unknown_cost_rows += 1
+                instrument_summary["unknown_cost_rows"] += 1
+
+        movement_rows = self.store.list_movements()
+        movement_by_asset: dict[str, dict] = {}
+        for movement in movement_rows:
+            asset = str(movement.get("asset") or "").upper()
+            summary = movement_by_asset.setdefault(asset, {"rows": 0, "net_amount": "0"})
+            summary["rows"] += 1
+            net = Decimal(summary["net_amount"])
+            amount = Decimal(str(movement.get("amount") or "0"))
+            fee = Decimal(str(movement.get("fee") or "0"))
+            movement_type = str(movement.get("movement_type") or "").upper()
+            if movement_type in {"WITHDRAWAL", "INTERNAL_TRANSFER_OUT"}:
+                net -= amount + (fee if str(movement.get("fee_asset") or asset).upper() == asset else Decimal("0"))
+            else:
+                net += amount
+            summary["net_amount"] = format(net, "f")
+
         return {
             "mode": "DEMO",
             "source": "OKX fills-history rows retained in Botko SQLite accounting_sync_queue",
@@ -404,6 +462,23 @@ class AccountingService:
             "normalized_ledger_fill_rows": len(ledger_rows),
             "normalized_ledger_by_instrument": dict(sorted(ledger_by_instrument.items())),
             "normalized_btc_eth_before_2026_10_28": ledger_before_cutoff,
+            "fifo": {
+                "account_mode": "DEMO",
+                "rows_calculated": len(fifo_results),
+                "by_status": dict(sorted(fifo_by_status.items())),
+                "by_instrument": dict(sorted(fifo_by_instrument.items())),
+                "inventory_shortfall_rows": sum(int(item["shortfall_rows"]) for item in fifo_by_instrument.values()),
+                "unknown_cost_rows": unknown_cost_rows,
+                "shortfall_examples_limit": 100,
+                "shortfall_examples": shortfall_examples,
+                "note": "Shortfall is reported as an uncovered base-asset quantity. No opening balance or acquisition cost is assumed.",
+            },
+            "account_movements": {
+                "account_mode": "DEMO",
+                "rows": len(movement_rows),
+                "by_asset": dict(sorted(movement_by_asset.items())),
+                "note": "Movement net amounts are informational only; transfers/deposits are not automatically assigned tax cost basis.",
+            },
             "note": "This export contains only OKX rows already retained by Botko; it cannot recover history the OKX API did not return.",
         }
 
