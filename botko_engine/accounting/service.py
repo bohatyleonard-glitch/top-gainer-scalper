@@ -677,11 +677,13 @@ class AccountingService:
         cursor = requested_begin_ms
         while cursor <= requested_end_ms:
             slice_end = min(cursor + hour_ms - 1, requested_end_ms)
+            completed_windows_before = windows_scanned
             try:
                 collected.extend(scan_window(cursor, slice_end))
             except PageBudgetReached:
                 # The current hour is deliberately retried from its beginning on
                 # the next request; incomplete rows from it are never reported.
+                windows_scanned = completed_windows_before
                 next_start_ms = cursor
                 break
             scanned_end_ms = slice_end
