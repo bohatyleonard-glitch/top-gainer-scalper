@@ -192,10 +192,10 @@ class Apex612MathTests(unittest.TestCase):
             Apex612Settings(rsi_15m_filter_enabled=False),
             clock=lambda: now["value"],
         )
-        strategy.mark_buy(self.SYMBOL, "1700000000000")
+        strategy.mark_buy("SOL-USDC", "1700000000000")
         self.assertEqual(strategy.last_trade_time["SOL"], 1_700_000_000.0)
         now["value"] += 123
-        strategy.mark_sell(self.SYMBOL, "1700000900000")
+        strategy.mark_sell("SOL-USDC", "1700000900000")
         self.assertEqual(strategy.last_trade_time["SOL"], 1_700_000_123.0)
 
     def test_default_cooldown_is_120_seconds(self):
