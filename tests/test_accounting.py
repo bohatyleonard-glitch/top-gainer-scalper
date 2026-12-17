@@ -233,13 +233,14 @@ class AccountingTests(unittest.TestCase):
         ]}
         with tempfile.TemporaryDirectory() as tmp:
             service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
-            service.sync_order = Mock(return_value={"fills_inserted": 2})
+            service.sync_order = Mock(return_value={"complete": True, "fills_inserted": 2})
             result = service.sync_recent_fills(90)
             self.assertTrue(result["complete"])
             self.assertEqual(result["fills_seen"], 3)
             self.assertEqual(result["orders_seen"], 1)
             self.assertEqual(result["fills_inserted"], 2)
-            service.sync_order.assert_called_once_with("BTC-USDC", "o1")
+            self.assertEqual(service.sync_order.call_args.args, ("BTC-USDC", "o1"))
+            self.assertIn("raw_fills", service.sync_order.call_args.kwargs)
 
 
     def test_recent_fills_sync_splits_saturated_time_window(self):
@@ -262,7 +263,7 @@ class AccountingTests(unittest.TestCase):
             client = Mock()
             client.get_fills_history_page.side_effect = pages
             service = AccountingService(client, SQLiteStore(os.path.join(tmp, "db.sqlite3")))
-            service.sync_order = Mock(return_value={"fills_inserted": 1})
+            service.sync_order = Mock(return_value={"complete": True, "fills_inserted": 1})
             result = service.sync_recent_fills(days_back=1, max_pages=1)
 
         self.assertTrue(result["complete"])
