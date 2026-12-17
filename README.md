@@ -46,7 +46,7 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The latest verified GitHub Actions run on the development branch passed **295 automated unit tests** before the portfolio CLI and ranking-order refinements. Re-check the latest CI run for the final count. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
+The latest verified GitHub Actions run on the development branch passed **296 automated unit tests** on the current portfolio clock-fix branch. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
 
 Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
 
@@ -71,6 +71,10 @@ python scripts/backtest_portfolio.py --top 20 --since 2026-10-01
 ```
 
 By default, the portfolio CLI takes the current scanner-ranked TOP 20 from the account-enabled EEA SPOT/USDC universe. Use `--instruments SOL-USDC,SUI-USDC` to provide an explicit universe instead. The portfolio CLI uses saved dashboard risk/strategy/exit settings when available. It accepts overrides such as `--balance`, `--max-order`, `--max-position`, `--max-exposure`, `--max-open-positions`, `--risk-per-trade`, `--usdc-reserve`, `--fee-per-side` and `--slippage-per-side`. It reads historical candles and instrument rules only; it never submits orders. Both backtest modes are historical simulations, not proof or guarantees of future profitability. Results must be checked across multiple market regimes and fee/slippage assumptions before drawing conclusions.
+
+
+### Run the portfolio backtest through GitHub Actions (no local Python or Render Shell)
+A manual, read-only workflow is available at **Actions → Botko portfolio backtest (read-only) → Run workflow** on the `botko/apex-rsi-audit` branch. Before running it, add the three OKX **DEMO** API credentials as repository Actions secrets named `OKX_API_KEY`, `OKX_SECRET` and `OKX_PASSPHRASE`. Never put credentials in workflow inputs, source files, commits or chat. The workflow pins `BOTKO_MODE=DEMO` and the official EEA host, calls only account/public GET endpoints through the backtest CLI, and has no order-submission step. It writes the report as a downloadable workflow artifact. The workflow uses its explicit run inputs (defaults shown in the form) and fresh default APEX/exit settings; it cannot read the private SQLite settings stored on the Render disk. Compare the inputs with the intended dashboard settings before running. No Render deployment is involved.
 
 ## Required next phase before any automated DEMO trading
 1. Run APEX/Botko parity on recorded OKX candle fixtures and execute the single-pair and portfolio backtests across multiple market regimes. Compare fee assumptions with the actual OKX account fee schedule and test realistic slippage. No profitability claim is justified until those checks are complete.
