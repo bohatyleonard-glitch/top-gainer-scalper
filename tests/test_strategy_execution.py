@@ -10,6 +10,8 @@ from botko_engine.strategy_execution import StrategyExecutionCoordinator, Execut
 class FakeStrategy:
     def __init__(self, signal):
         self.signal = signal
+    def refresh_runtime_state(self, instrument):
+        return None
     def evaluate(self, instrument, timeframe):
         return dict(self.signal)
 
@@ -24,6 +26,8 @@ class FakePositions:
         return self.positions
     def get_strategy_position(self, strategy_id, instrument):
         return self.strategy_position
+    def get_strategy_positions(self, strategy_id):
+        return [self.strategy_position] if self.strategy_position.is_open else []
 
 
 class FakeOKX:
