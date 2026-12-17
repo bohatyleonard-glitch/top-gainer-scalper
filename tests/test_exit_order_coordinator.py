@@ -24,16 +24,22 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
                 self.positions = SimpleNamespace(
                     get_position=lambda pair: SimpleNamespace(
                         is_open=after > 0, quantity=after,
+                    ),
+                    get_strategy_position=lambda strategy_id, pair: SimpleNamespace(
+                        is_open=after > 0, quantity=after,
                     )
                 )
 
-            def reconcile(self, pair):
+            def reconcile(self, pair, strategy_id=None):
                 self.reconcile_calls += 1
                 return SimpleNamespace(status=protection_status, position=position)
 
         protection = FakeProtection()
         orders = Mock()
         orders.store.list_unresolved_order_intents.return_value = unresolved or []
+        orders.store.get_exit_state.return_value = {
+            "last_candle_ts": 90_000, "exit_pending": 1,
+        }
         orders.max_quote_per_order = Decimal("100")
         orders.okx.get_instrument_rules.return_value = {
             "lotSz": "0.001", "minSz": "0.001", "minNotional": "1",
@@ -76,6 +82,26 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         self.assertEqual(Decimal(kwargs["size"]), Decimal("0.019"))
         self.assertEqual(kwargs["price"], "1000")
         self.assertEqual(kwargs["instrument"], "BTC-USDC")
+
+    def test_strategy_protective_sell_carries_durable_signal_metadata(self):
+        coordinator, _, orders = self.make_coordinator(quantity="0.02", remaining="0.01")
+        result = coordinator.execute_pending_exit(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+        )
+        self.assertEqual(result.status, "EXIT_PARTIAL")
+        kwargs = orders.submit_limit_ioc.call_args.kwargs
+        self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
+        self.assertEqual(kwargs["signal_candle_ts"], "90000")
+        self.assertIn("apex_612_rsi:BTC-USDC:PROTECTIVE_EXIT:90000:", kwargs["signal_id"])
+
+    def test_strategy_protective_sell_requires_persisted_pending_exit_state(self):
+        coordinator, _, orders = self.make_coordinator()
+        orders.store.get_exit_state.return_value = None
+        result = coordinator.execute_pending_exit(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+        )
+        self.assertEqual(result.status, "BLOCKED")
+        orders.submit_limit_ioc.assert_not_called()
 
     def test_caps_each_step_to_configured_order_quote_limit(self):
         coordinator, _, orders = self.make_coordinator(quantity="1", remaining="1")
