@@ -38,8 +38,14 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         orders = Mock()
         orders.store.list_unresolved_order_intents.return_value = unresolved or []
         orders.store.get_exit_state.return_value = {
-            "last_candle_ts": 90_000, "exit_pending": 1,
+            "strategy_id": "apex_612_rsi", "instrument": "BTC-USDC",
+            "entry_price": "100", "peak_price": "100", "active_stop_price": "97.45",
+            "break_even_activated": 0, "trailing_activated": 0,
+            "last_candle_ts": 90_000, "updated_at_ms": 95_000,
+            "exit_pending": 1, "exit_reason": "Protective stop",
+            "exit_attempts": 0, "last_exit_attempt_ms": 0,
         }
+        orders.store.save_exit_state = Mock()
         orders.max_quote_per_order = Decimal("100")
         orders.okx.get_instrument_rules.return_value = {
             "lotSz": "0.001", "minSz": "0.001", "minNotional": "1",
@@ -92,7 +98,42 @@ class ExitOrderCoordinatorTests(unittest.TestCase):
         kwargs = orders.submit_limit_ioc.call_args.kwargs
         self.assertEqual(kwargs["strategy_id"], "apex_612_rsi")
         self.assertEqual(kwargs["signal_candle_ts"], "90000")
-        self.assertIn("apex_612_rsi:BTC-USDC:PROTECTIVE_EXIT:90000:", kwargs["signal_id"])
+        self.assertIn("apex_612_rsi:BTC-USDC:PENDING_EXIT:90000:ATTEMPT:1:", kwargs["signal_id"])
+
+    def test_strategy_exit_retry_uses_next_persisted_attempt_number(self):
+        coordinator, _, orders = self.make_coordinator(quantity="0.02", remaining="0.02")
+        orders.store.get_exit_state.return_value["exit_attempts"] = 1
+        orders.store.get_exit_state.return_value["last_exit_attempt_ms"] = 80_000
+        result = coordinator.execute_pending_exit(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+        )
+        self.assertEqual(result.status, "EXIT_REMAINS")
+        saved = orders.store.save_exit_state.call_args.args[0]
+        self.assertEqual(saved.exit_attempts, 2)
+        self.assertEqual(saved.last_exit_attempt_ms, self.NOW)
+        signal_id = orders.submit_limit_ioc.call_args.kwargs["signal_id"]
+        self.assertIn(":ATTEMPT:2:", signal_id)
+
+    def test_strategy_exit_retry_stops_at_persisted_attempt_limit(self):
+        coordinator, _, orders = self.make_coordinator()
+        orders.store.get_exit_state.return_value["exit_attempts"] = 5
+        result = coordinator.execute_pending_exit(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+        )
+        self.assertEqual(result.status, "RETRY_LIMIT_REACHED")
+        orders.submit_limit_ioc.assert_not_called()
+        orders.store.save_exit_state.assert_not_called()
+
+    def test_strategy_exit_retry_respects_persisted_backoff(self):
+        coordinator, _, orders = self.make_coordinator()
+        orders.store.get_exit_state.return_value["exit_attempts"] = 1
+        orders.store.get_exit_state.return_value["last_exit_attempt_ms"] = self.NOW - 1_000
+        result = coordinator.execute_pending_exit(
+            instrument="BTC-USDC", strategy_id="apex_612_rsi",
+        )
+        self.assertEqual(result.status, "RETRY_BACKOFF")
+        orders.submit_limit_ioc.assert_not_called()
+        orders.store.save_exit_state.assert_not_called()
 
     def test_strategy_protective_sell_requires_persisted_pending_exit_state(self):
         coordinator, _, orders = self.make_coordinator()
