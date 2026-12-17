@@ -32,7 +32,6 @@ class StrategyStatePersistenceTests(unittest.TestCase):
     def test_open_positions_rebuilt_only_from_strategy_owned_fills(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
-            # A normal/manual Botko order must not become a strategy-owned position.
             manual = ExecutionFill(
                 "OKX", "DEMO", "SOL-USDC", "manual-1", "BKO123", "manual-trade",
                 "buy", Decimal("2"), Decimal("100"), Decimal("0"), "USDC", 1000,
@@ -70,6 +69,49 @@ class StrategyStatePersistenceTests(unittest.TestCase):
             store = SQLiteStore(path)
             store.save_strategy_state("APEX_612_RSI_3ZONES", "ETH", {"awaiting_fresh_buy": True})
             self.assertTrue(store.load_strategy_states("APEX_612_RSI_3ZONES")["ETH"]["awaiting_fresh_buy"])
+
+    def test_confirmed_buy_transition_survives_restart_and_requires_strategy_fill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            fill = ExecutionFill(
+                "OKX", "DEMO", "SOL-USDC", "buy-1", "BKSBUY1", "trade-buy-1",
+                "buy", Decimal("2"), Decimal("100"), Decimal("-0.002"), "SOL", 1000,
+                net_base_qty=Decimal("1.998"),
+            )
+            self.assertTrue(store.insert_fill(fill))
+
+            first = Apex612Strategy(self.make_reader, Apex612Settings(), state_store=store)
+            first.mark_buy("SOL-USDC", "candle-1000")
+            restarted = Apex612Strategy(self.make_reader, Apex612Settings(), state_store=store)
+
+            self.assertIn("SOL", restarted.active_positions)
+            self.assertEqual(restarted.last_buy_candle["SOL"], "candle-1000")
+            self.assertGreater(restarted.last_trade_time["SOL"], 0)
+
+    def test_confirmed_sell_transition_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            buy = ExecutionFill(
+                "OKX", "DEMO", "ETH-USDC", "buy-1", "BKSBUY1", "trade-buy-1",
+                "buy", Decimal("1"), Decimal("2000"), Decimal("0"), "USDC", 1000,
+                net_base_qty=Decimal("1"),
+            )
+            sell = ExecutionFill(
+                "OKX", "DEMO", "ETH-USDC", "sell-1", "BKSELL1", "trade-sell-1",
+                "sell", Decimal("1"), Decimal("2100"), Decimal("0"), "USDC", 2000,
+                net_base_qty=Decimal("1"),
+            )
+            self.assertTrue(store.insert_fill(buy))
+            self.assertTrue(store.insert_fill(sell))
+
+            first = Apex612Strategy(self.make_reader, Apex612Settings(), state_store=store)
+            first.mark_sell("ETH-USDC", "candle-2000")
+            restarted = Apex612Strategy(self.make_reader, Apex612Settings(), state_store=store)
+
+            self.assertNotIn("ETH", restarted.active_positions)
+            self.assertTrue(restarted.awaiting_fresh_buy["ETH"])
+            self.assertEqual(restarted.last_sell_candle["ETH"], "candle-2000")
+            self.assertGreater(restarted.last_trade_time["ETH"], 0)
 
 
 if __name__ == "__main__":
