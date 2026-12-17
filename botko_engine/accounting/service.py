@@ -392,6 +392,107 @@ class AccountingService:
             label = str(len(rows))
             group_sizes[label] = group_sizes.get(label, 0) + 1
 
+        # Compare actual OKX bill values with the retained raw fill for each
+        # exact compound key. This is diagnostic only; it never mutates ledger data.
+        local_rows_by_key: dict[tuple[str, str, str], list[dict]] = {}
+        for row in local_rows:
+            instrument = str(row.get("_botko_instrument") or row.get("instId") or "").upper()
+            order_id = str(row.get("_botko_order_id") or row.get("ordId") or "")
+            trade_id = str(row.get("tradeId") or "")
+            if instrument and order_id and trade_id:
+                local_rows_by_key.setdefault((instrument, order_id, trade_id), []).append(row)
+
+        value_checks = {
+            "matched_groups_compared": 0,
+            "duplicate_local_groups_skipped": 0,
+            "missing_base_bill_groups": 0,
+            "missing_quote_bill_groups": 0,
+            "quantity_mismatches": 0,
+            "price_mismatches": 0,
+            "quote_value_mismatches": 0,
+            "fee_mismatches": 0,
+            "base_balance_change_mismatches": 0,
+        }
+        value_examples: list[dict] = []
+
+        def decimal_value(value):
+            try:
+                parsed = Decimal(str(value))
+                return parsed if parsed.is_finite() else None
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
+        def record_value_issue(kind: str, key: tuple[str, str, str], **details):
+            value_checks[kind] += 1
+            if len(value_examples) < 50:
+                value_examples.append({
+                    "instId": key[0], "ordId": key[1], "tradeId": key[2],
+                    "issue": kind, **details,
+                })
+
+        for key in sorted(matched_keys):
+            matching_local_rows = local_rows_by_key.get(key, [])
+            if len(matching_local_rows) != 1:
+                value_checks["duplicate_local_groups_skipped"] += 1
+                continue
+            local = matching_local_rows[0]
+            bill_rows = bill_groups[key]
+            base_ccy, quote_ccy = key[0].split("-", 1)
+            base_rows = [row for row in bill_rows if str(row.get("ccy") or "").upper() == base_ccy]
+            quote_rows = [row for row in bill_rows if str(row.get("ccy") or "").upper() == quote_ccy]
+            if len(base_rows) != 1:
+                record_value_issue("missing_base_bill_groups", key, rows=len(base_rows))
+                continue
+            if len(quote_rows) != 1:
+                record_value_issue("missing_quote_bill_groups", key, rows=len(quote_rows))
+                continue
+            base_bill, quote_bill = base_rows[0], quote_rows[0]
+            value_checks["matched_groups_compared"] += 1
+
+            local_qty = decimal_value(local.get("fillSz"))
+            local_px = decimal_value(local.get("fillPx"))
+            bill_qty = decimal_value(base_bill.get("sz"))
+            bill_px = decimal_value(base_bill.get("px"))
+            bill_quote = decimal_value(quote_bill.get("sz"))
+            local_quote = local_qty * local_px if local_qty is not None and local_px is not None else None
+            if local_qty is None or bill_qty is None or local_qty != bill_qty:
+                record_value_issue("quantity_mismatches", key,
+                                   local_fillSz=local.get("fillSz"), okx_base_bill_sz=base_bill.get("sz"))
+            if local_px is None or bill_px is None or local_px != bill_px:
+                record_value_issue("price_mismatches", key,
+                                   local_fillPx=local.get("fillPx"), okx_bill_px=base_bill.get("px"))
+            if local_quote is None or bill_quote is None or local_quote != bill_quote:
+                record_value_issue("quote_value_mismatches", key,
+                                   local_fillSz_times_fillPx=str(local_quote) if local_quote is not None else None,
+                                   okx_quote_bill_sz=quote_bill.get("sz"))
+
+            local_fee = decimal_value(local.get("fee"))
+            fee_ccy = str(local.get("feeCcy") or "").upper()
+            bill_fee = Decimal("0")
+            for bill_row in bill_rows:
+                if str(bill_row.get("ccy") or "").upper() == fee_ccy:
+                    parsed_fee = decimal_value(bill_row.get("fee"))
+                    if parsed_fee is not None:
+                        bill_fee += parsed_fee
+            if local_fee is None or (local_fee != 0 and not fee_ccy) or local_fee != bill_fee:
+                record_value_issue("fee_mismatches", key,
+                                   local_fee=local.get("fee"), local_feeCcy=fee_ccy,
+                                   okx_bill_fee=str(bill_fee), bill_fee_currency=fee_ccy or None)
+
+            side = str(local.get("side") or "").lower()
+            expected_base_change = None
+            base_fee = local_fee if fee_ccy == base_ccy and local_fee is not None else Decimal("0")
+            if local_qty is not None and side == "buy":
+                expected_base_change = local_qty + base_fee
+            elif local_qty is not None and side == "sell":
+                expected_base_change = -(local_qty - base_fee)
+            actual_base_change = decimal_value(base_bill.get("balChg"))
+            if (expected_base_change is None or actual_base_change is None
+                    or expected_base_change != actual_base_change):
+                record_value_issue("base_balance_change_mismatches", key,
+                                   local_expected_base_balChg=str(expected_base_change) if expected_base_change is not None else None,
+                                   okx_base_balChg=base_bill.get("balChg"))
+
         def key_sample(keys: list[tuple[str, str, str]], limit: int = 50) -> list[dict]:
             return [
                 {"instId": key[0], "ordId": key[1], "tradeId": key[2]}
@@ -433,6 +534,16 @@ class AccountingService:
                 "okx_groups_without_local_fill_examples": key_sample(bill_only),
                 "local_groups_without_okx_bill_examples": key_sample(local_only),
                 "note": "Groups use the compound key instId + ordId + tradeId. Two bill rows are a structural observation, not proof of matching quantities or fees. Missing groups can reflect the different 7-day bills and retained-fill history windows.",
+            },
+            "fill_value_reconciliation": {
+                **value_checks,
+                "mismatch_groups": len({
+                    (item["instId"], item["ordId"], item["tradeId"])
+                    for item in value_examples
+                }),
+                "examples_limit": 50,
+                "examples": value_examples,
+                "note": "Compares exact Decimal values from OKX account bills with retained raw OKX fills. Bill fees are attributed to the bill row currency because account-bill feeCcy may be absent. This is diagnostic only; no ledger rows are changed.",
             },
             "sample_rows": [
                 {key: row.get(key) for key in ("billId", "ts", "ccy", "balChg", "type", "subType", "instId", "ordId", "tradeId", "sz", "px", "fee", "feeCcy", "notes")}
