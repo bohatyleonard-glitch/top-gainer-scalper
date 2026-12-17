@@ -140,6 +140,8 @@ class StrategyExecutionCoordinator:
             raise ExecutionBlocked("BUY signal candle is not confirmed")
         if signal.get("buy") is not True:
             raise ExecutionBlocked("Strategy did not authorize BUY")
+        if self.protection is None or self.exit_orders is None:
+            raise ExecutionBlocked("Position protection and exit coordinator are required before BUY")
         price = self._fresh_price(instrument, "buy")
         rules = self.okx.get_instrument_rules(instrument)
         lot = _positive(rules.get("lotSz"), "lotSz")
@@ -264,7 +266,11 @@ class StrategyExecutionCoordinator:
                 if execution_enabled and signal.get("signal_candle_confirmed") is True:
                     if signal.get("buy") is True:
                         row["order"] = self._submit_buy(instrument, signal)
-                        row["action"] = "BUY_SUBMITTED"
+                        if row["order"].get("protection_error"):
+                            row["action"] = "BUY_SUBMITTED_UNPROTECTED"
+                            row["error"] = row["order"]["protection_error"]
+                        else:
+                            row["action"] = "BUY_SUBMITTED"
                     elif signal.get("sell") is True:
                         row["order"] = self._submit_sell(instrument, signal)
                         row["action"] = "SELL_PENDING"
