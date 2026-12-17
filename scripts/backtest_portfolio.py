@@ -82,7 +82,12 @@ def main():
     )
     until = args.until or int(datetime.now(timezone.utc).timestamp() * 1000)
     histories = {}
+    lot_sizes, min_sizes, min_notionals = {}, {}, {}
     for pair in instruments:
+        rules = client.get_instrument_rules(pair)
+        lot_sizes[pair] = rules.get("lotSz", "0.00000001")
+        min_sizes[pair] = rules.get("minSz", "0.00000001")
+        min_notionals[pair] = rules.get("minNotional", "0")
         histories[pair] = client.fetch_historical_candles(
             pair, bar="15m", since_ms=args.since, until_ms=until,
             page_size=300, max_pages=200, max_candles=50_000,
@@ -90,6 +95,7 @@ def main():
 
     result = ApexPortfolioBacktest(
         strategy_settings=strategy, exit_settings=exits, config=config,
+        lot_sizes=lot_sizes, min_sizes=min_sizes, min_notionals=min_notionals,
     ).run(histories)
     print("Mode: SIMULATION ONLY (no orders submitted)")
     print("Instruments: " + ", ".join(result.instruments))
