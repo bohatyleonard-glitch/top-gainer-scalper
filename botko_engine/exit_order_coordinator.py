@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import hashlib
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import time
+import threading
 
 from botko_engine.fee_policy import max_sellable_base
 from botko_engine.exit_manager import ExitState
@@ -62,6 +63,9 @@ class ExitOrderCoordinator:
         self.max_future_skew_ms = int(max_future_skew_ms)
         self.max_exit_attempts = int(max_exit_attempts)
         self.retry_interval_ms = int(retry_interval_ms)
+        # The strategy loop and protection loop can discover the same pending
+        # exit concurrently. Serialize the full read/check/attempt/POST sequence.
+        self._execution_lock = threading.Lock()
 
     def _fresh_okx_price(self, instrument: str) -> Decimal:
         payload = self.orders.okx.get_ticker(instrument)
@@ -94,6 +98,10 @@ class ExitOrderCoordinator:
         return price
 
     def execute_pending_exit(self, *, instrument: str, strategy_id: str | None = None) -> ExitOrderResult:
+        with self._execution_lock:
+            return self._execute_pending_exit(instrument=instrument, strategy_id=strategy_id)
+
+    def _execute_pending_exit(self, *, instrument: str, strategy_id: str | None = None) -> ExitOrderResult:
         pair = str(instrument or "").strip().upper()
         if pair.count("-") != 1 or not pair.endswith("-USDC"):
             raise ValueError("Exit coordinator accepts only USDC-quoted SPOT instruments")
