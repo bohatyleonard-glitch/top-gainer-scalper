@@ -18,7 +18,7 @@ import threading
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
 
@@ -295,16 +295,6 @@ class RiskSettingsRequest(BaseModel):
     risk_per_trade_pct: Decimal = Field(default=Decimal("1"), ge=0, le=10)
     usdc_reserve_pct: Decimal = Field(default=Decimal("1"), ge=0, lt=50)
 
-    @field_validator("max_order_usdc")
-    @classmethod
-    def validate_order_size_choice(cls, value: Decimal) -> Decimal:
-        allowed = {
-            Decimal("100"), Decimal("500"), Decimal("1000"),
-            Decimal("2000"), Decimal("3000"), Decimal("5000"),
-        }
-        if value not in allowed:
-            raise ValueError("Maximálna objednávka musí byť 500, 1 000, 2 000, 3 000 alebo 5 000 USDC.")
-        return value
 
 
 def _risk_settings_payload(limits: RiskLimits) -> dict[str, Any]:
@@ -1259,7 +1249,13 @@ async function loadRiskSettings(){
   const r=await fetch('/api/risk/settings',{cache:'no-store'});
   if(!r.ok) throw new Error('HTTP '+r.status);
   const d=await r.json(); const s=d.settings;
-  Object.keys(s).forEach(k=>{const el=document.getElementById(k);if(el)el.value=s[k];});
+  Object.keys(s).forEach(k=>{
+   const el=document.getElementById(k);if(!el)return;
+   if(k==='max_order_usdc'&&!Array.from(el.options).some(o=>o.value===String(s[k]))){
+    const legacy=document.createElement('option');legacy.value=String(s[k]);legacy.textContent=String(s[k])+' USDC (staršie uložené nastavenie)';el.appendChild(legacy);
+   }
+   el.value=s[k];
+  });
   status.textContent=d.saved?'ULOŽENÉ V SQLITE':'PREDVOLENÉ HODNOTY';
  }catch(e){status.textContent='NEDOSTUPNÉ';document.getElementById('riskSettingsMessage').textContent='Risk limity sa nepodarilo načítať.';}
 }
