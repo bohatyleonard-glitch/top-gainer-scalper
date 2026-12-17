@@ -27,6 +27,7 @@ class TopLiquidityScanner:
         limit: int = 20,
         min_quote_volume_usdc: Decimal = Decimal("0"),
         max_ticker_age_ms: int = 60_000,
+        max_spread_pct: Decimal = Decimal("1.0"),
         now_ms=None,
     ):
         if isinstance(limit, bool) or not 1 <= int(limit) <= 100:
@@ -36,6 +37,10 @@ class TopLiquidityScanner:
             raise ValueError("Minimum quote volume must be finite and non-negative")
         if isinstance(max_ticker_age_ms, bool) or int(max_ticker_age_ms) <= 0:
             raise ValueError("Ticker age limit must be positive")
+        spread_limit = Decimal(str(max_spread_pct))
+        if not spread_limit.is_finite() or spread_limit <= 0 or spread_limit > 100:
+            raise ValueError("Maximum spread must be finite and between 0 and 100 percent")
+        self.max_spread_pct = spread_limit
         self.okx = okx_client
         self.limit = int(limit)
         self.minimum = minimum
@@ -79,6 +84,10 @@ class TopLiquidityScanner:
                     continue
                 if volume < self.minimum or ask < bid:
                     continue
+                midpoint = (ask + bid) / Decimal("2")
+                spread_pct = (ask - bid) / midpoint * Decimal("100")
+                if spread_pct > self.max_spread_pct:
+                    continue
             except (ValueError, TypeError, InvalidOperation):
                 continue
             seen.add(instrument)
@@ -88,6 +97,7 @@ class TopLiquidityScanner:
                 "last_price": last,
                 "bid_price": bid,
                 "ask_price": ask,
+                "spread_pct": spread_pct,
                 "ticker_timestamp_ms": timestamp,
             })
         ranked.sort(key=lambda item: (-item["quote_volume_24h_usdc"], item["instrument"]))
