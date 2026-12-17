@@ -74,9 +74,10 @@ jobs:
       OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
       OKX_SECRET: ${{ secrets.OKX_SECRET }}
       OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
-      BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
     steps:
       - name: Check out development branch
+        env:
+          BOTKO_DB_PATH: ${{ runner.temp }}/botko-backtest.sqlite3
         uses: actions/checkout@v4
       - name: Set up Python
         uses: actions/setup-python@v5
