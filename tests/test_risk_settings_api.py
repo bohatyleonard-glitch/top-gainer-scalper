@@ -62,6 +62,23 @@ class RiskSettingsApiTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             main.RiskSettingsRequest(max_open_positions=11)
 
+    def test_api_rejects_order_cap_not_in_dashboard_choices(self):
+        store = FakeStore()
+        manager = RiskManager()
+        payload = main.RiskSettingsRequest(
+            max_order_usdc="750", max_position_usdc="1000",
+            max_total_exposure_usdc="2000",
+        )
+        with patch.object(main, "_store", store), patch.object(main, "_risk_manager", manager):
+            with self.assertRaises(main.HTTPException) as ctx:
+                main.update_risk_settings(payload, _="test-user")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(store.saved, {})
+
+    def test_risk_limits_reject_more_than_ten_parallel_positions(self):
+        with self.assertRaisesRegex(ValueError, "between 1 and 10"):
+            RiskLimits(max_open_positions=11)
+
     def test_inconsistent_risk_caps_are_rejected_without_persistence(self):
         store = FakeStore()
         manager = RiskManager()
