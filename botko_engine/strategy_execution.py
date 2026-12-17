@@ -152,6 +152,20 @@ class StrategyExecutionCoordinator:
         if self.protection is None or self.exit_orders is None:
             raise ExecutionBlocked("Position protection and exit coordinator are required before BUY")
         price = self._fresh_price(instrument, "buy")
+        candle_payload = self._initial_candle_payload(instrument, "15m")
+        candle_type = getattr(self.strategy.settings, "candle_type", "normal")
+        exit_settings = self.protection.exits.settings
+        initial_stop = self.protection.exits.initial_stop_price(
+            entry_price=price, candle_payload=candle_payload,
+            entry_timestamp_ms=self.now_ms(), candle_type=candle_type,
+        )
+        if exit_settings.stop_loss_enabled:
+            percent_stop = price * (
+                Decimal("1") - exit_settings.stop_loss_pct / Decimal("100")
+            )
+            initial_stop = min(initial_stop, percent_stop) if initial_stop > 0 else percent_stop
+        if initial_stop <= 0 or initial_stop >= price:
+            raise ExecutionBlocked("No valid initial protective stop is available; BUY blocked")
         rules = self.okx.get_instrument_rules(instrument)
         lot = _positive(rules.get("lotSz"), "lotSz")
         minimum = _positive(rules.get("minSz"), "minSz")
@@ -159,10 +173,9 @@ class StrategyExecutionCoordinator:
         if not min_notional.is_finite() or min_notional < 0:
             raise ExecutionBlocked("Invalid OKX minNotional")
         available, equity, open_count, exposure, current = self._portfolio_snapshot(instrument)
-        stop = price * (Decimal("1") - self.stop_loss_pct / Decimal("100"))
         decision = self.risk.assess_buy(
             instrument=instrument, available_usdc=available, equity_usdc=equity,
-            entry_price=price, stop_price=stop, current_position_usdc=current,
+            entry_price=price, stop_price=initial_stop, current_position_usdc=current,
             total_exposure_usdc=exposure, open_positions=open_count,
             lot_size=lot, min_size=minimum, min_notional_usdc=min_notional,
         )
@@ -195,8 +208,8 @@ class StrategyExecutionCoordinator:
                             instrument, strategy_id=self.STRATEGY_ID,
                             entry_timestamp_ms=entry_ts, interval_ms=900_000,
                             updated_at_ms=self.now_ms(),
-                            candle_payload=self._initial_candle_payload(instrument, "15m"),
-                            candle_type=getattr(self.strategy.settings, "candle_type", "normal"),
+                            candle_payload=candle_payload,
+                            candle_type=candle_type,
                         )
                     )
                     submitted["protection_status"] = protected.status
