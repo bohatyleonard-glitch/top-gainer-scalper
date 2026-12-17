@@ -185,6 +185,19 @@ class Apex612MathTests(unittest.TestCase):
             self.assertAlmostEqual(float(row[4]), expected_close)
         self.assertNotEqual(float(ha[1][1]), float(candles[1][1]))
 
+    def test_strategy_clock_can_be_controlled_for_deterministic_replay(self):
+        now = {"value": 1_700_000_000.0}
+        strategy = Apex612Strategy(
+            lambda symbol, tf, limit: self.make_response(),
+            Apex612Settings(rsi_15m_filter_enabled=False),
+            clock=lambda: now["value"],
+        )
+        strategy.mark_buy(self.SYMBOL, "1700000000000")
+        self.assertEqual(strategy.last_trade_time["SOL"], 1_700_000_000.0)
+        now["value"] += 123
+        strategy.mark_sell(self.SYMBOL, "1700000900000")
+        self.assertEqual(strategy.last_trade_time["SOL"], 1_700_000_123.0)
+
     def test_default_cooldown_is_120_seconds(self):
         settings = Apex612Settings()
         self.assertEqual(settings.reentry_cooldown_sec, 120.0)
