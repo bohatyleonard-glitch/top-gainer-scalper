@@ -476,6 +476,7 @@ h1{font-size:20px;letter-spacing:.13em;margin:0}.sub{color:var(--muted);font-siz
 .pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}
 .notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}.bottom{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:18px}
 button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer}button:hover{background:#194455}
+ .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:flex;flex-direction:column;gap:6px}.field label{font-size:12px;color:var(--muted);font-weight:700}.field input{width:100%;background:#0b1421;border:1px solid #2b3a50;border-radius:9px;color:var(--text);padding:11px;font:inherit}.field input:focus{outline:2px solid #286a7a}.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.actions .notice{min-height:20px}@media(max-width:480px){.settings-grid{grid-template-columns:1fr}}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.wrap{padding:18px 13px}.grid{grid-template-columns:1fr 1fr;gap:9px}.card{padding:13px;min-height:112px}.v{font-size:20px}.hero{padding:18px}.hero-status{text-align:left}}
 </style></head>
 <body><main class="wrap">
@@ -494,10 +495,46 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
 <div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" style="color:var(--amber)">OFF</div><div class="hint">Bez stratégie sa automatické BUY / SELL nespúšťa</div></div>
 </section>
+<section class="section">
+ <div class="section-head"><h3>NASTAVENIE KAPITÁLU A LIMITOV</h3><span class="tag">ULOŽENÉ V SQLITE</span></div>
+ <p class="notice" style="margin-bottom:14px">Tieto hodnoty určujú budúce obchodné limity. Ich uloženie samo osebe nepovoľuje odosielanie objednávok.</p>
+ <div class="settings-grid">
+  <div class="field"><label for="capital_usdc">KAPITÁL PRIDELENÝ BOTKOVI (USDC)</label><input id="capital_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_order_usdc">MAXIMÁLNA OBJEDNÁVKA (USDC)</label><input id="max_order_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_position_usdc">MAXIMÁLNA JEDNA POZÍCIA (USDC)</label><input id="max_position_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_exposure_usdc">MAXIMÁLNA CELKOVÁ EXPOZÍCIA (USDC)</label><input id="max_exposure_usdc" type="number" min="0.01" step="0.01"></div>
+  <div class="field"><label for="max_open_positions">MAXIMÁLNY POČET OTVORENÝCH POZÍCIÍ</label><input id="max_open_positions" type="number" min="1" max="50" step="1"></div>
+ </div>
+ <div class="actions"><button onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button><span class="notice" id="settings-message" aria-live="polite"></span></div>
+ </section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
+async function loadRiskSettings(){
+ const msg=document.getElementById('settings-message');
+ try{
+  const r=await fetch('/api/settings/risk',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json();
+  ['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'].forEach(k=>{document.getElementById(k).value=d[k]??'';});
+  msg.textContent='Načítané uložené limity.';
+ }catch(e){msg.textContent='Limity sa nepodarilo načítať.';}
+}
+async function saveRiskSettings(){
+ const msg=document.getElementById('settings-message');
+ const keys=['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'];
+ const payload={}; keys.forEach(k=>payload[k]=document.getElementById(k).value);
+ payload.max_open_positions=Number(payload.max_open_positions);
+ msg.textContent='Ukladám…';
+ try{
+  const r=await fetch('/api/settings/risk',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||('HTTP '+r.status));
+  keys.forEach(k=>document.getElementById(k).value=d.risk_settings[k]);
+  msg.textContent='Limity boli uložené do SQLite. Obchodovanie zostáva vypnuté.';
+ }catch(e){msg.textContent=e.message||'Uloženie limitov zlyhalo.';}
+}
 async function refreshStatus(){
  const msg=document.getElementById('message'); msg.textContent='Načítavam stav OKX DEMO…';
  try{
@@ -516,6 +553,7 @@ async function refreshStatus(){
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
+loadRiskSettings();
 refreshStatus();
 </script></body></html>"""
 
