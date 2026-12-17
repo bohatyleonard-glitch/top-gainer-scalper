@@ -214,7 +214,7 @@ class ApexBacktest:
                 elif action == "SELL" and position is not None:
                     fill_price = open_price * (Decimal("1") - slippage_rate)
                     trades.append(self._close_position(
-                        position, fill_price, ts, current_index, fee_rate,
+                        self.instrument, position, fill_price, ts, current_index, fee_rate,
                         "APEX RSI SELL (next candle open)",
                     ))
                     cash += trades[-1].quantity * fill_price - trades[-1].exit_fee_usdc
@@ -238,7 +238,7 @@ class ApexBacktest:
                     raw_fill = min(open_price, stop) if open_price <= stop else stop
                     fill_price = raw_fill * (Decimal("1") - slippage_rate)
                     trades.append(self._close_position(
-                        position, fill_price, ts, current_index, fee_rate,
+                        self.instrument, position, fill_price, ts, current_index, fee_rate,
                         decision.reason,
                     ))
                     cash += trades[-1].quantity * fill_price - trades[-1].exit_fee_usdc
@@ -277,7 +277,7 @@ class ApexBacktest:
         gross_profit = sum((trade.net_pnl_usdc for trade in wins), Decimal("0"))
         gross_loss = -sum((trade.net_pnl_usdc for trade in losses), Decimal("0"))
         total_pnl = final_equity - self.config.initial_balance_usdc
-        profit_factor = gross_profit / gross_loss if gross_loss > 0 else (None if gross_profit == 0 else Decimal("Infinity"))
+        profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
         win_rate = Decimal(len(wins)) / Decimal(len(trades)) * Decimal("100") if trades else Decimal("0")
         expectancy = sum((trade.net_pnl_usdc for trade in trades), Decimal("0")) / Decimal(len(trades)) if trades else Decimal("0")
         return BacktestResult(
@@ -292,12 +292,12 @@ class ApexBacktest:
         )
 
     @staticmethod
-    def _close_position(position, exit_price, exit_ts, exit_index, fee_rate, reason):
+    def _close_position(instrument, position, exit_price, exit_ts, exit_index, fee_rate, reason):
         gross_exit = position.quantity * exit_price
         exit_fee = gross_exit * fee_rate
         net_pnl = gross_exit - exit_fee - position.total_cost
         return BacktestTrade(
-            instrument="", signal_entry_candle_ts=position.signal_ts,
+            instrument=instrument, signal_entry_candle_ts=position.signal_ts,
             entry_timestamp_ms=position.entry_ts, exit_timestamp_ms=exit_ts,
             entry_price=position.entry_price, exit_price=exit_price,
             quantity=position.quantity, entry_fee_usdc=position.entry_fee,
