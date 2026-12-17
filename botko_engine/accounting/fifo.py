@@ -69,8 +69,16 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
                 "cost": cost if known else None,
             })
             result_key = f"{instrument}:{trade_id}"
-            results[result_key] = {"cost_basis_usdc": format(cost, "f") if known else "",
-                                 "realized_pnl_usdc": "", "status": "ACQUISITION_RECORDED" if known else "INCOMPLETE_THIRD_ASSET_FEE"}
+            results[result_key] = {
+                "cost_basis_usdc": format(cost, "f") if known else "",
+                "realized_pnl_usdc": "",
+                "status": "ACQUISITION_RECORDED" if known else "INCOMPLETE_THIRD_ASSET_FEE",
+                "requested_base_qty": format(net_qty, "f"),
+                "matched_base_qty": "0",
+                "shortfall_base_qty": "0",
+                "cost_basis_known": "true" if known else "false",
+                "account_mode": str(row.get("account_mode") or "DEMO").upper(),
+            }
             continue
 
         if side != "sell":
@@ -116,6 +124,11 @@ def calculate_fifo_realized_pnl(rows: list[dict]) -> dict[str, dict[str, str]]:
             "cost_basis_usdc": basis,
             "realized_pnl_usdc": pnl,
             "status": status,
+            "requested_base_qty": format(net_qty, "f"),
+            "matched_base_qty": format(matched_qty, "f"),
+            "shortfall_base_qty": format(remaining, "f"),
+            "cost_basis_known": "true" if cost_known and not third_fee else "false",
+            "account_mode": str(row.get("account_mode") or "DEMO").upper(),
         }
 
     return results
