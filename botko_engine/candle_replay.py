@@ -63,7 +63,7 @@ def confirmed_candles_after_entry(
 
     parsed.sort(key=lambda item: item[0])
     if not parsed:
-        return []
+        raise ValueError("OKX returned no candle rows; protection replay blocked")
 
     first_after_entry = ((entry_timestamp_ms + interval_ms - 1) // interval_ms) * interval_ms
     required = first_after_entry
