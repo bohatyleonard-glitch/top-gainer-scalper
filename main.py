@@ -565,6 +565,15 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
  </div>
  <div class="actions"><button onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button><span class="notice" id="settings-message" aria-live="polite"></span></div>
  </section>
+<section class="section" id="tax-archives">
+ <div class="section-head"><h3>MESAČNÉ DAŇOVÉ ARCHÍVY</h3><button onclick="loadTaxArchives()">OBNOVIŤ ARCHÍVY ↻</button></div>
+ <p class="notice" style="margin-bottom:14px">Mesačné CSV výpisy sa ukladajú na trvalý disk. Ak archív chýba, Botko ho obnoví z účtovnej SQLite databázy.</p>
+ <div class="settings-grid">
+  <div class="field"><label for="archive-month">VYBER MESIAC</label><select id="archive-month" style="width:100%;background:#0b1421;border:1px solid #2b3a50;border-radius:9px;color:var(--text);padding:11px;font:inherit"><option value="">Načítavam mesiace…</option></select></div>
+  <div class="field"><label>STIAHNUTIE VÝPISOV</label><div class="actions" style="margin-top:0"><button onclick="downloadTaxArchive()">STIAHNUŤ OBCHODY CSV</button><button onclick="downloadMovementArchive()">STIAHNUŤ POHYBY CSV</button></div></div>
+ </div>
+ <p class="notice" id="archive-message" aria-live="polite" style="margin-top:12px">Archívy sa načítajú po prihlásení.</p>
+</section>
 <section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
@@ -593,6 +602,40 @@ async function saveRiskSettings(){
   msg.textContent='Limity boli uložené do SQLite. Obchodovanie zostáva vypnuté.';
  }catch(e){msg.textContent=e.message||'Uloženie limitov zlyhalo.';}
 }
+async function loadTaxArchives(){
+ const msg=document.getElementById('archive-message');
+ const select=document.getElementById('archive-month');
+ try{
+  const [taxResponse,movementResponse]=await Promise.all([
+   fetch('/api/tax-archives',{cache:'no-store'}),
+   fetch('/api/movement-archives',{cache:'no-store'})
+  ]);
+  if(!taxResponse.ok||!movementResponse.ok) throw new Error('HTTP '+(!taxResponse.ok?taxResponse.status:movementResponse.status));
+  const tax=await taxResponse.json(), movements=await movementResponse.json();
+  const months=[...new Set([...(tax.archives||[]).map(x=>x.month),...(movements.archives||[]).map(x=>x.month)])].sort().reverse();
+  const previous=select.value;
+  select.innerHTML='';
+  if(!months.length){
+   const option=document.createElement('option'); option.value=''; option.textContent='Zatiaľ bez archívov'; select.appendChild(option);
+   msg.textContent='Zatiaľ nie sú uložené žiadne mesačné archívy. Vytvoria sa po synchronizácii OKX fillov alebo pohybov.';
+   return;
+  }
+  months.forEach(month=>{const option=document.createElement('option');option.value=month;option.textContent=month;select.appendChild(option);});
+  if(months.includes(previous)) select.value=previous;
+  msg.textContent='Načítané mesiace: '+months.join(', ');
+ }catch(e){msg.textContent='Mesačné archívy sa nepodarilo načítať ('+e.message+').';}
+}
+function selectedArchiveMonth(){
+ const month=document.getElementById('archive-month').value;
+ if(!month){document.getElementById('archive-message').textContent='Najprv vyber mesiac s dostupným archívom.';return null;}
+ return month;
+}
+function downloadTaxArchive(){
+ const month=selectedArchiveMonth(); if(month) window.location.href='/api/tax-archives/'+encodeURIComponent(month);
+}
+function downloadMovementArchive(){
+ const month=selectedArchiveMonth(); if(month) window.location.href='/api/movement-archives/'+encodeURIComponent(month);
+}
 async function refreshStatus(){
  const msg=document.getElementById('message'); msg.textContent='Načítavam stav OKX DEMO…';
  try{
@@ -612,6 +655,7 @@ async function refreshStatus(){
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
 loadRiskSettings();
+loadTaxArchives();
 refreshStatus();
 </script></body></html>"""
 
