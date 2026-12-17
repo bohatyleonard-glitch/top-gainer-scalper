@@ -118,7 +118,10 @@ def smooth_rsi_series(values: list[float | None], smooth_type: str = "EMA", smoo
 class Apex612Strategy:
     """Stateful APEX RSI signal evaluator with an injected public candle reader."""
 
-    def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None):
+    STRATEGY_NAME = "APEX_612_RSI_3ZONES"
+    STRATEGY_ORDER_CLIENT_ID_PREFIX = "BKS"
+
+    def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None, state_store=None):
         self.candle_reader = candle_reader
         self.settings = settings or Apex612Settings()
         self.last_trade_time: dict[str, float] = {}
@@ -128,6 +131,64 @@ class Apex612Strategy:
         self.rsi_was_below_buy: dict[str, bool] = {}
         self.active_positions: set[str] = set()
         self.last_signal: dict[str, dict] = {}
+        self.state_store = state_store
+        self._restore_persistent_state()
+
+    def _restore_persistent_state(self) -> None:
+        """Restore cooldown/fresh-signal gates; rebuild positions from strategy-owned OKX fills."""
+        if self.state_store is None:
+            return
+        loader = getattr(self.state_store, "load_strategy_states", None)
+        if callable(loader):
+            for coin, state in loader(self.STRATEGY_NAME).items():
+                raw_trade_time = state.get("last_trade_time")
+                if raw_trade_time is not None:
+                    try:
+                        self.last_trade_time[coin] = float(raw_trade_time)
+                    except (TypeError, ValueError):
+                        pass
+                if state.get("last_buy_candle"):
+                    self.last_buy_candle[coin] = str(state["last_buy_candle"])
+                if state.get("last_sell_candle"):
+                    self.last_sell_candle[coin] = str(state["last_sell_candle"])
+                self.awaiting_fresh_buy[coin] = bool(state.get("awaiting_fresh_buy", False))
+                self.rsi_was_below_buy[coin] = bool(state.get("rsi_was_below_buy", False))
+        self.refresh_active_positions()
+
+    def _persist_coin_state(self, coin: str) -> None:
+        if self.state_store is None:
+            return
+        saver = getattr(self.state_store, "save_strategy_state", None)
+        if not callable(saver):
+            return
+        saver(self.STRATEGY_NAME, coin, {
+            "last_trade_time": self.last_trade_time.get(coin),
+            "last_buy_candle": self.last_buy_candle.get(coin, ""),
+            "last_sell_candle": self.last_sell_candle.get(coin, ""),
+            "awaiting_fresh_buy": bool(self.awaiting_fresh_buy.get(coin, False)),
+            "rsi_was_below_buy": bool(self.rsi_was_below_buy.get(coin, False)),
+        })
+
+    def refresh_active_positions(self) -> None:
+        """Rebuild open positions only from reconciled fills carrying the BKS prefix."""
+        if self.state_store is None:
+            return
+        reader = getattr(self.state_store, "list_strategy_fill_balances", None)
+        if not callable(reader):
+            return
+        balances = reader(self.STRATEGY_ORDER_CLIENT_ID_PREFIX)
+        from decimal import Decimal, InvalidOperation
+        active = set()
+        for instrument, quantity in balances.items():
+            try:
+                amount = Decimal(str(quantity))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(f"Invalid persisted strategy position for {instrument}")
+            if not amount.is_finite():
+                raise ValueError(f"Invalid persisted strategy position for {instrument}")
+            if amount > 0:
+                active.add(str(instrument).split("-")[0].upper())
+        self.active_positions = active
 
     def _rsi(self, closes: list[float]) -> list[float | None]:
         raw = compute_tradingview_rsi_series(closes, int(self.settings.rsi_len))
@@ -270,23 +331,35 @@ class Apex612Strategy:
             "strategy": "APEX 6.12 RSI 3 ZONES",
         }
         self.last_signal[coin] = result
+        self._persist_coin_state(coin)
         return result
 
     def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
-        coin = symbol.split("-")[0]
-        self.active_positions.add(coin)
+        """Record a BUY only after its OKX fills have been reconciled and stored."""
+        coin = symbol.split("-")[0].upper()
         self.last_trade_time[coin] = time.time()
         if candle_ts:
             self.last_buy_candle[coin] = candle_ts
+        if self.state_store is None:
+            # In isolated unit tests without persistence, retain the explicit state transition.
+            self.active_positions.add(coin)
+        else:
+            self.refresh_active_positions()
+        self._persist_coin_state(coin)
 
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
-        coin = symbol.split("-")[0]
-        self.active_positions.discard(coin)
+        """Record a SELL only after its OKX fills have been reconciled and stored."""
+        coin = symbol.split("-")[0].upper()
         self.last_trade_time[coin] = time.time()
         if candle_ts:
             self.last_sell_candle[coin] = candle_ts
         self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
         self.rsi_was_below_buy[coin] = False
+        if self.state_store is None:
+            self.active_positions.discard(coin)
+        else:
+            self.refresh_active_positions()
+        self._persist_coin_state(coin)
 
     def _result(self, symbol: str, signal: str, note: str, **extra) -> dict:
         result = {

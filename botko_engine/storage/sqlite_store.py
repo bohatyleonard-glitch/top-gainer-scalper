@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS movements (
     UNIQUE(exchange, account_mode, movement_id)
 );
 CREATE INDEX IF NOT EXISTS idx_movements_timestamp ON movements(timestamp_ms);
+CREATE TABLE IF NOT EXISTS strategy_state (
+    strategy_name TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(strategy_name, asset)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_state_updated ON strategy_state(updated_at_ms);
 """
 
 class SQLiteStore:
@@ -207,6 +215,72 @@ class SQLiteStore:
                      json.dumps(event["payload"], sort_keys=True, default=str), created_at_ms),
                 )
         return inserted
+
+
+    def save_strategy_state(self, strategy_name: str, asset: str, state: dict, updated_at_ms: int | None = None) -> None:
+        """Persist non-position strategy gates; open positions are rebuilt from tagged fills."""
+        import time
+        stamp = int(updated_at_ms or time.time() * 1000)
+        with closing(self.connect()) as conn:
+            with conn:
+                conn.execute(
+                    """INSERT INTO strategy_state(strategy_name, asset, state_json, updated_at_ms)
+                    VALUES(?,?,?,?) ON CONFLICT(strategy_name, asset) DO UPDATE SET
+                    state_json=excluded.state_json, updated_at_ms=excluded.updated_at_ms""",
+                    (str(strategy_name), str(asset).upper(), json.dumps(state, sort_keys=True), stamp),
+                )
+
+    def load_strategy_states(self, strategy_name: str) -> dict[str, dict]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT asset, state_json FROM strategy_state WHERE strategy_name=?",
+                (str(strategy_name),),
+            ).fetchall()
+        result: dict[str, dict] = {}
+        for row in rows:
+            try:
+                value = json.loads(row["state_json"])
+                if isinstance(value, dict):
+                    result[str(row["asset"]).upper()] = value
+            except (TypeError, ValueError, json.JSONDecodeError):
+                # A corrupt strategy-state row is ignored; accounting fills remain authoritative.
+                continue
+        return result
+
+    def list_strategy_fill_balances(self, client_id_prefix: str = "BKS") -> dict[str, str]:
+        """Return net base balances from strategy-owned fills only.
+
+        Strategy-generated orders must use the dedicated BKS clOrdId prefix.
+        Manual Botko orders (BKO) and external OKX trades are deliberately excluded.
+        """
+        from decimal import Decimal, InvalidOperation
+        prefix = str(client_id_prefix).upper()
+        if not prefix or len(prefix) > 8:
+            raise ValueError("Invalid strategy client-order prefix")
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT instrument, side, net_base_qty FROM fills
+                WHERE exchange='OKX' AND account_mode='DEMO' AND UPPER(client_order_id) LIKE ?
+                ORDER BY timestamp_ms, trade_id""",
+                (prefix + "%",),
+            ).fetchall()
+        balances: dict[str, Decimal] = {}
+        for row in rows:
+            instrument = str(row["instrument"]).upper()
+            try:
+                quantity = Decimal(str(row["net_base_qty"] or "0"))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(f"Invalid strategy fill quantity for {instrument}")
+            if not quantity.is_finite() or quantity < 0:
+                raise ValueError(f"Invalid strategy fill quantity for {instrument}")
+            side = str(row["side"]).lower()
+            if side == "buy":
+                balances[instrument] = balances.get(instrument, Decimal("0")) + quantity
+            elif side == "sell":
+                balances[instrument] = balances.get(instrument, Decimal("0")) - quantity
+            else:
+                raise ValueError(f"Invalid strategy fill side for {instrument}")
+        return {instrument: format(qty, "f") for instrument, qty in balances.items() if qty > 0}
 
     def get_fills_for_order(self, instrument: str, order_id: str) -> list[dict]:
         with closing(self.connect()) as conn:
