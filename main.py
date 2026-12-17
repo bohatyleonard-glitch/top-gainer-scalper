@@ -1054,6 +1054,8 @@ def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_
             instrument=instrument, side=payload.side, size=payload.size, price=payload.price,
         )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except HTTPException:
+        raise
     except (ValueError, ConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OrderOutcomeUnknown as exc:
