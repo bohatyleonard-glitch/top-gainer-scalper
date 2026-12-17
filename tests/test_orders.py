@@ -77,6 +77,22 @@ class OrderServiceTests(unittest.TestCase):
         self.assertEqual(okx.place_limit_ioc_order.call_count, 1)
 
 
+    def test_order_service_uses_saved_dashboard_order_limit_above_500(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "5000", "max_order_usdc": "1200",
+                "max_position_usdc": "2000", "max_exposure_usdc": "4500",
+                "max_open_positions": "4",
+            }, 1000)
+            service, okx, _ = self.make_service()
+            service = OrderService(okx, service.accounting, max_quote_per_order=Decimal("100"), state_store=store)
+            result = service.submit_limit_ioc(
+                instrument="BTC-USDC", side="buy", size="0.012", price="50000"
+            )
+            self.assertEqual(result["estimated_quote"], "600.0000")
+            okx.place_limit_ioc_order.assert_called_once()
+
     def test_unknown_post_is_persisted_and_blocks_new_orders_after_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
