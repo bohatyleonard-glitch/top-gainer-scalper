@@ -30,7 +30,7 @@ class RiskSettingsApiTests(unittest.TestCase):
             result = main.update_risk_settings(payload, _="test-user")
             fetched = main.get_risk_settings(_="test-user")
         self.assertEqual(result["status"], "saved")
-        self.assertEqual(manager.limits, RiskLimits())
+        self.assertEqual(manager.limits, RiskLimits(max_total_exposure_usdc="1000"))
         self.assertEqual(orders.max_quote_per_order, manager.limits.max_order_usdc)
         self.assertTrue(fetched["saved"])
         self.assertEqual(fetched["settings"]["max_total_exposure_usdc"], "1000")
