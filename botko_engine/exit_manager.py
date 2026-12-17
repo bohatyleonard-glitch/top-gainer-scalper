@@ -130,14 +130,19 @@ class ExitManager:
     ) -> Decimal:
         """Reproduce APEX's optional lowest-wick stop, falling back to percentage SL."""
         entry = _decimal(entry_price, "entry_price")
+        if (isinstance(entry_timestamp_ms, bool) or not isinstance(entry_timestamp_ms, int)
+                or entry_timestamp_ms <= 0):
+            raise ValueError("Invalid initial-stop entry timestamp")
         settings = self.settings
         if settings.candle_sl_enabled:
             rows = candle_payload.get("data") if isinstance(candle_payload, dict) and str(
                 candle_payload.get("code")
             ) == "0" else None
             confirmed = []
-            if isinstance(rows, list):
-                for row in reversed(rows):
+            # OKX returns newest-first; APEX excludes the last row as the
+            # currently forming candle before selecting prior confirmed wicks.
+            chronological = list(reversed(rows)) if isinstance(rows, list) else []
+            for row in chronological[:-1]:
                     if not isinstance(row, (list, tuple)) or len(row) < 9:
                         continue
                     try:
