@@ -37,17 +37,17 @@ python -m compileall -q .
 python -m unittest discover -s tests -v
 ```
 
-The original v1.1 build reported 51 automated unit tests passing in its build environment. The updated RSI settings and test changes must be run through the full test suite again before relying on that result.
+The latest verified GitHub Actions run on the development branch passed **251 automated unit tests**. This verifies unit-level behavior only; it is not evidence of strategy profitability or a successful exchange end-to-end trade.
 
 Do not deploy this development branch to Render yet. CI tests do not constitute a live OKX DEMO integration test. No DEMO order has been placed by this development work.
 
 ## Required next phase before any automated DEMO trading
-1. Add parity tests comparing APEX and Botko signals on the same recorded OKX candle fixtures.
-2. Port position lifecycle and protective exits into the Botko engine without allowing strategy code to place orders directly.
-3. Add a dedicated execution adapter for the intended order types and reconcile every order by `ordId`, `clOrdId` and individual `tradeId` fills.
-4. Test partial fills, timeout/unknown POST outcomes, restart recovery, duplicate prevention, fee-in-base and fee-in-quote cases.
-5. Validate monthly CSV against actual OKX DEMO history and the intended Blockpit import format.
-6. Run a supervised OKX DEMO end-to-end test before considering any further activation.
+1. Run APEX/Botko parity on recorded OKX candle fixtures and build a fee/slippage-aware historical backtest. No profitability claim is justified until this is done.
+2. Run a supervised OKX EEA DEMO integration test covering account allowlist, IOC acknowledgements, partial fills, zero fills, timeout/unknown POST, and restart recovery.
+3. Verify that every BUY/SELL fill, fee currency, net base quantity, `ordId`, `clOrdId` and `tradeId` is reflected correctly in SQLite and the exported CSV.
+4. Validate monthly tax CSV against real OKX DEMO exports and the intended Blockpit import format.
+5. Exercise the persisted exit retry ceiling (five attempts with a 15-second minimum interval), unresolved-order lockout, stale ticker handling and recovery after a long outage.
+6. Only after these checks, consider supervised DEMO activation. Do not enable unattended trading or LIVE from this development branch.
 
 ## Environment
-Copy `.env.example` to `.env` and set the DEMO credentials and dashboard credentials. For Render, mount persistent disk and set `BOTKO_DB_PATH=/var/data/botko_engine.sqlite3`. Keep `BOTKO_MODE=DEMO` and `BOTKO_ORDER_EXECUTION_ENABLED=0`.
+Copy `.env.example` to `.env` and set DEMO credentials and dashboard credentials. Keep `BOTKO_MODE=DEMO`, `BOTKO_AUTO_TRADING_ENABLED=0`, `BOTKO_ORDER_EXECUTION_ENABLED=0` and `BOTKO_PROTECTIVE_EXIT_ENABLED=0`. The scanner spread filter defaults to `BOTKO_SCANNER_MAX_SPREAD_PCT=1.0`. Do not deploy this branch to Render yet.
