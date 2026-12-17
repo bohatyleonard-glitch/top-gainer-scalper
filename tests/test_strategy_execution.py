@@ -107,7 +107,7 @@ class StrategyExecutionTests(unittest.TestCase):
     def test_monitor_only_never_submits_even_for_valid_buy(self):
         signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
                   "signal_candle_confirmed": True}
-        coordinator, orders, _, _ = self.make(signal)
+        coordinator, orders, _, _, _ = self.make(signal)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=False)
         self.assertEqual(result[0]["action"], "MONITOR_ONLY")
         orders.submit_limit_ioc.assert_not_called()
@@ -155,7 +155,7 @@ class StrategyExecutionTests(unittest.TestCase):
     def test_sell_without_confirmed_strategy_inventory_is_blocked(self):
         signal = {"sell": True, "signal": "SELL", "signal_candle_ts": "1700000000000",
                   "signal_candle_confirmed": True}
-        coordinator, orders, _, _ = self.make(signal)
+        coordinator, orders, _, _, _ = self.make(signal)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
         self.assertEqual(result[0]["action"], "BLOCKED")
         orders.submit_limit_ioc.assert_not_called()
