@@ -868,7 +868,7 @@ async function refreshStatus(){
   else {box.innerHTML='<span class="hint">Zatiaľ žiadne páry – vyžaduje sa platné DEMO pripojenie.</span>'}
   const scanner=document.getElementById('scannerTop20'); scanner.innerHTML='';
   if(d.scanner_top20&&d.scanner_top20.length){d.scanner_top20.forEach((p,i)=>{const e=document.createElement('div');e.className='scanner-row';const name=document.createElement('strong');name.textContent=(i+1)+'. '+p.instrument;const vol=document.createElement('span');vol.textContent=Number(p.quote_volume_24h_usdc).toLocaleString('sk-SK',{maximumFractionDigits:0})+' USDC';e.append(name,vol);scanner.appendChild(e)});document.getElementById('scannerUpdated').textContent='Poradie podľa 24h objemu v USDC · aktualizované '+(d.scanner_last_update_ms?new Date(d.scanner_last_update_ms).toLocaleTimeString('sk-SK'):'—');}
-  else {scanner.innerHTML='<span class="hint">'+(d.scanner_error?'Scanner chyba: '+d.scanner_error:'Čakám na dostupný TOP 20 zoznam z OKX DEMO účtu.')+'</span>';document.getElementById('scannerUpdated').textContent='Scanner zatiaľ nemá aktuálne dáta.';}
+  else {scanner.className='scanner-list hint';scanner.textContent=d.scanner_error?('Scanner chyba: '+d.scanner_error):'Čakám na dostupný TOP 20 zoznam z OKX DEMO účtu.';document.getElementById('scannerUpdated').textContent='Scanner zatiaľ nemá aktuálne dáta.';}
   msg.textContent=d.message;
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
