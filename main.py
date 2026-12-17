@@ -368,6 +368,24 @@ async def scanner_loop() -> None:
         await asyncio.sleep(60)
 
 
+def _accounting_ready() -> bool:
+    """Fail closed until recent fill/movement sync and order-intent reconciliation succeed."""
+    last_sync = _runtime_status.get("last_accounting_sync_ms")
+    if isinstance(last_sync, bool) or not isinstance(last_sync, int) or last_sync <= 0:
+        return False
+    now_ms = int(time.time() * 1000)
+    age_ms = now_ms - last_sync
+    if age_ms < 0 or age_ms > 30 * 60 * 1000:
+        return False
+    if _runtime_status.get("accounting_error"):
+        return False
+    if _runtime_status.get("order_intent_reconcile_error"):
+        return False
+    if int(_runtime_status.get("pending_order_intents") or 0) > 0:
+        return False
+    return True
+
+
 async def position_protection_loop() -> None:
     """Replay confirmed 15m candles for APEX-owned DEMO inventory only.
 
@@ -381,6 +399,14 @@ async def position_protection_loop() -> None:
         try:
             if (_position_protection is None or _client is None or _store is None
                     or not _runtime_status.get("account_connected")):
+                await asyncio.sleep(30)
+                continue
+            if not _accounting_ready():
+                _runtime_status["protection_error"] = (
+                    "Fill/movement accounting or order-intent reconciliation is not ready; "
+                    "protective order processing is paused."
+                )
+                _runtime_status["protection_last_update_ms"] = int(time.time() * 1000)
                 await asyncio.sleep(30)
                 continue
 
@@ -527,7 +553,7 @@ async def strategy_execution_loop() -> None:
                     _position_manager.get_strategy_positions, "apex_612_rsi"
                 )
                 instruments.update(p.instrument for p in open_positions if p.is_open)
-                enabled = all(
+                gates_requested = all(
                     os.getenv(name, "0").strip() == "1"
                     for name in (
                         "BOTKO_AUTO_TRADING_ENABLED",
@@ -535,7 +561,13 @@ async def strategy_execution_loop() -> None:
                         "BOTKO_PROTECTIVE_EXIT_ENABLED",
                     )
                 )
-                _runtime_status["strategy_execution_mode"] = "AUTO_DEMO" if enabled else "MONITOR_ONLY"
+                accounting_ready = _accounting_ready()
+                enabled = gates_requested and accounting_ready
+                _runtime_status["strategy_execution_mode"] = (
+                    "AUTO_DEMO" if enabled else
+                    "BLOCKED_ACCOUNTING_NOT_READY" if gates_requested and not accounting_ready else
+                    "MONITOR_ONLY"
+                )
                 if instruments:
                     results = await asyncio.to_thread(
                         _run_strategy_execution_locked, sorted(instruments), enabled
@@ -581,10 +613,11 @@ def snapshot() -> dict[str, Any]:
     else:
         message = _runtime_status.get("last_error") or "Čakám na prvú kontrolu OKX."
     protective_exit_enabled = os.getenv("BOTKO_PROTECTIVE_EXIT_ENABLED", "0").strip() == "1"
-    auto_enabled = all(os.getenv(name, "0").strip() == "1" for name in (
+    auto_requested = all(os.getenv(name, "0").strip() == "1" for name in (
         "BOTKO_AUTO_TRADING_ENABLED", "BOTKO_ORDER_EXECUTION_ENABLED",
         "BOTKO_PROTECTIVE_EXIT_ENABLED",
     ))
+    auto_enabled = auto_requested and _accounting_ready()
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
         "trading_enabled": auto_enabled, "strategy": "APEX 6.12 RSI 3 ZONES",
@@ -615,6 +648,7 @@ def snapshot() -> dict[str, Any]:
         "last_cycle_ms": _runtime_status.get("last_cycle_ms"),
         "last_error": _runtime_status.get("last_error"),
         "order_execution_enabled": os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() == "1",
+        "accounting_ready": _accounting_ready(),
         "last_accounting_sync_ms": _runtime_status.get("last_accounting_sync_ms"),
         "accounting_error": _runtime_status.get("accounting_error"),
         "fills_inserted": _runtime_status.get("fills_inserted", 0),
@@ -789,6 +823,8 @@ def get_account_fee_profile(instrument: str = "BTC-USDC", _: str = Depends(requi
 def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_auth)):
     if os.getenv("BOTKO_ORDER_EXECUTION_ENABLED", "0").strip() != "1":
         raise HTTPException(status_code=423, detail="Zadávanie objednávok je vypnuté. Najprv dokončíme DEMO overenie a vedome ho povolíme.")
+    if not _accounting_ready():
+        raise HTTPException(status_code=423, detail="Objednávka je zablokovaná, kým sa nedokončí čerstvá synchronizácia účtovníctva a order intentov.")
     if payload.confirmation != "BOTKO_DEMO_ORDER_CONFIRM":
         raise HTTPException(status_code=400, detail="Chýba presný potvrdzovací reťazec DEMO objednávky.")
     if _order_service is None:
