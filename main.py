@@ -643,12 +643,15 @@ def accounting_recent_bills_diagnostics(_: str = Depends(require_dashboard_auth)
 
 @app.get("/api/accounting-historical-bills-reconciliation")
 def accounting_historical_bills_reconciliation(
-    days_back: int = 90, _: str = Depends(require_dashboard_auth),
+    days_back: int = 90, start_ms: int | None = None, end_ms: int | None = None,
+    _: str = Depends(require_dashboard_auth),
 ):
     if _accounting_service is None:
         raise HTTPException(status_code=503, detail="Účtovná databáza nie je pripravená.")
     try:
-        result = _accounting_service.historical_account_bills_reconciliation(days_back=days_back)
+        result = _accounting_service.historical_account_bills_reconciliation(
+            days_back=days_back, start_ms=start_ms, end_ms=end_ms,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

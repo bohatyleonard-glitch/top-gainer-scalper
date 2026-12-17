@@ -117,6 +117,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_historical_account_bills_reconciliation_classifies_local_fill_windows(self):
         now_ms = int(__import__("time").time() * 1000)
+        start_ms = now_ms - 10_000
         in_window_fill = {
             "instId": "BTC-USDC", "ordId": "order-in", "tradeId": "trade-in",
             "fillTime": str(now_ms - 1000),
@@ -136,11 +137,14 @@ class AccountingTests(unittest.TestCase):
         store = Mock()
         store.list_accounting_discovery_fills.return_value = [in_window_fill, outside_fill]
         with patch("botko_engine.accounting.service.time.sleep"):
-            result = AccountingService(client, store).historical_account_bills_reconciliation(days_back=90)
+            result = AccountingService(client, store).historical_account_bills_reconciliation(
+                start_ms=start_ms, end_ms=now_ms,
+            )
+        self.assertTrue(result["complete"])
         self.assertEqual(result["bill_rows"], 2)
         self.assertEqual(result["bill_trade_groups"], 1)
         self.assertEqual(result["local_trade_groups_total"], 2)
-        self.assertEqual(result["local_trade_groups_in_archive_window"], 1)
+        self.assertEqual(result["local_trade_groups_in_scanned_window"], 1)
         self.assertEqual(result["local_trade_groups_outside_archive_window"], 1)
         self.assertEqual(result["matched_trade_groups"], 1)
         self.assertEqual(result["local_groups_in_window_without_okx_bill"], 0)
@@ -150,6 +154,26 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(call["bill_type"], "2")
         self.assertIsNotNone(call["begin"])
         self.assertIsNotNone(call["end"])
+
+    def test_historical_account_bills_reconciliation_returns_safe_continuation(self):
+        now_ms = int(__import__("time").time() * 1000)
+        start_ms = now_ms - 2 * 60 * 60 * 1000
+        client = Mock()
+        client.get_account_bills_page.return_value = {"data": [
+            {"billId": "bill-hour-1", "ts": str(start_ms + 1000), "ccy": "BTC",
+             "type": "2", "instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1"},
+        ]}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = []
+        with patch("botko_engine.accounting.service.time.sleep"):
+            result = AccountingService(client, store).historical_account_bills_reconciliation(
+                start_ms=start_ms, end_ms=now_ms, max_total_pages=1,
+            )
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["pages_fetched"], 1)
+        self.assertEqual(result["next_start_ms"], start_ms + 60 * 60 * 1000)
+        self.assertEqual(result["bill_rows"], 1)
+        self.assertEqual(client.get_account_bills_page.call_count, 1)
 
     def test_account_bills_archive_paginates_btc_and_eth_separately(self):
         client = Mock()
