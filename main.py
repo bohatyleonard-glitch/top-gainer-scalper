@@ -11,13 +11,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+
 import secrets
 import threading
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 ROOT = Path(__file__).resolve().parent
 
@@ -285,12 +286,25 @@ class ExitSettingsRequest(BaseModel):
 
 
 class RiskSettingsRequest(BaseModel):
-    max_order_usdc: Decimal = Field(default=Decimal("100"), gt=0, le=10000)
+    # 100 USDC is retained only for compatibility with existing saved settings.
+    # New dashboard choices are 500, 1,000, 2,000, 3,000 and 5,000 USDC.
+    max_order_usdc: Decimal = Field(default=Decimal("100"), gt=0, le=5000)
     max_position_usdc: Decimal = Field(default=Decimal("250"), gt=0, le=50000)
     max_total_exposure_usdc: Decimal = Field(default=Decimal("1000"), gt=0, le=100000)
-    max_open_positions: int = Field(default=4, ge=1, le=20)
+    max_open_positions: int = Field(default=4, ge=1, le=10)
     risk_per_trade_pct: Decimal = Field(default=Decimal("1"), ge=0, le=10)
     usdc_reserve_pct: Decimal = Field(default=Decimal("1"), ge=0, lt=50)
+
+    @field_validator("max_order_usdc")
+    @classmethod
+    def validate_order_size_choice(cls, value: Decimal) -> Decimal:
+        allowed = {
+            Decimal("100"), Decimal("500"), Decimal("1000"),
+            Decimal("2000"), Decimal("3000"), Decimal("5000"),
+        }
+        if value not in allowed:
+            raise ValueError("Maximálna objednávka musí byť 500, 1 000, 2 000, 3 000 alebo 5 000 USDC.")
+        return value
 
 
 def _risk_settings_payload(limits: RiskLimits) -> dict[str, Any]:
@@ -1224,12 +1238,12 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 </section>
 <section class="section">
 <div class="section-head"><h3>RISK MANAGER · PORTFÓLIOVÉ LIMITY</h3><span class="tag" id="riskSettingsSaved">NAČÍTAVAM…</span></div>
-<p class="notice">Tieto limity chránia nové objednávky. Predvolené hodnoty rešpektujú rozpočet 1 000 USDC a najviac 4 otvorené pozície. Zníženie limitu nezatvorí existujúce pozície; iba zablokuje ďalšie BUY, ak je nový limit už prekročený.</p>
+<p class="notice">Tu nastavíš kapitál, ktorý smie Botko maximálne použiť na otvorené pozície (1 až 100 000 USDC). Max. objednávka je výber 500–5 000 USDC; max. jedna pozícia a celkový kapitál sú samostatné poistky. Platí vždy najnižší limit. Zníženie limitu nezatvorí existujúce pozície, ale zablokuje ďalšie BUY, ak je limit prekročený.</p>
 <div class="settings-grid">
-<label class="field">Max. jedna objednávka (USDC)<input id="max_order_usdc" type="number" min="0.01" max="10000" step="0.01"></label>
+<label class="field">Max. jedna objednávka (USDC)<select id="max_order_usdc"><option value="100">100 USDC (staršie nastavenie)</option><option value="500">500 USDC</option><option value="1000">1 000 USDC</option><option value="2000">2 000 USDC</option><option value="3000">3 000 USDC</option><option value="5000">5 000 USDC</option></select></label>
 <label class="field">Max. jedna pozícia (USDC)<input id="max_position_usdc" type="number" min="0.01" max="50000" step="0.01"></label>
-<label class="field">Celkový rozpočet Botko (USDC)<input id="max_total_exposure_usdc" type="number" min="0.01" max="100000" step="0.01"></label>
-<label class="field">Max. paralelných pozícií<input id="max_open_positions" type="number" min="1" max="20" step="1"></label>
+<label class="field">Celkový kapitál Botko (USDC)<input id="max_total_exposure_usdc" type="number" min="1" max="100000" step="1"></label>
+<label class="field">Max. paralelných pozícií<select id="max_open_positions"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
 <label class="field">Riziko na obchod (% equity)<input id="risk_per_trade_pct" type="number" min="0" max="10" step="0.1"></label>
 <label class="field">USDC rezerva (%)<input id="usdc_reserve_pct" type="number" min="0" max="49.9" step="0.1"></label>
 </div>
