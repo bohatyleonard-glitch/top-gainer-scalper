@@ -26,7 +26,7 @@ class HistoricalCandleTests(unittest.TestCase):
     def test_paginates_backwards_and_returns_confirmed_rows_oldest_first(self):
         client = FakeHistoryClient([
             {"code": "0", "data": [candle(3000), candle(2000)]},
-            {"code": "0", "data": [candle(1000), candle(0)]},
+            {"code": "0", "data": [candle(1000), candle(500)]},
         ])
         with patch("botko_engine.exchanges.okx_client.time.sleep"):
             result = client.fetch_historical_candles(
