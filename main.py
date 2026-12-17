@@ -784,7 +784,7 @@ h1{font-size:20px;letter-spacing:.13em;margin:0}.sub{color:var(--muted);font-siz
 .k{font-size:11px;letter-spacing:.12em;color:var(--muted);font-weight:700}.v{font-size:25px;font-weight:750;margin:12px 0 4px;overflow-wrap:anywhere}.hint{font-size:12px;color:var(--muted)}
 .section{margin-top:20px;background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:20px}.section-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}.section h3{margin:0;font-size:14px;letter-spacing:.1em}
 .tag{font-size:11px;color:var(--amber);border:1px solid #68512e;border-radius:20px;padding:4px 9px}
-.pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}
+.pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}.scanner-row{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px}.scanner-row strong{color:var(--cyan)}.scanner-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}
 .settings-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .field{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:12px;font-weight:700}
@@ -807,6 +807,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="card"><div class="k">POVOLENÉ PÁRY</div><div class="v" id="paircount">—</div><div class="hint">SPOT / USDC pre účet</div></div>
 </section>
 <section class="section"><div class="section-head"><h3>OBCHODNÝ UNIVERZUM</h3><span class="tag">IBA SPOT · USDC</span></div><div class="pairs" id="pairs"><span class="hint">Páry sa načítajú po pripojení účtu.</span></div></section>
+<section class="section"><div class="section-head"><h3>SCANNER · TOP 20 LIKVIDNÝCH TOKENOV</h3><span class="tag">24H USDC VOLUME · READ ONLY</span></div><p class="notice" id="scannerUpdated">Čakám na DEMO účet a prvý snapshot OKX trhu.</p><div class="scanner-list" id="scannerTop20"><span class="hint">Scanner ešte nemá údaje.</span></div></section>
 <section class="grid">
 <div class="card"><div class="k">STRATÉGIA</div><div class="v">APEX 6.12</div><div class="hint">RSI 3 zóny · signály only · bez automatických objednávok</div></div>
 <div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Manuálny modul pripravený, zatiaľ uzamknutý</div></div>
@@ -865,6 +866,9 @@ async function refreshStatus(){
   const box=document.getElementById('pairs'); box.innerHTML='';
   if(d.pairs&&d.pairs.length){d.pairs.forEach(p=>{const e=document.createElement('span');e.className='pair';e.textContent=p;box.appendChild(e)});}
   else {box.innerHTML='<span class="hint">Zatiaľ žiadne páry – vyžaduje sa platné DEMO pripojenie.</span>'}
+  const scanner=document.getElementById('scannerTop20'); scanner.innerHTML='';
+  if(d.scanner_top20&&d.scanner_top20.length){d.scanner_top20.forEach((p,i)=>{const e=document.createElement('div');e.className='scanner-row';const name=document.createElement('strong');name.textContent=(i+1)+'. '+p.instrument;const vol=document.createElement('span');vol.textContent=Number(p.quote_volume_24h_usdc).toLocaleString('sk-SK',{maximumFractionDigits:0})+' USDC';e.append(name,vol);scanner.appendChild(e)});document.getElementById('scannerUpdated').textContent='Poradie podľa 24h objemu v USDC · aktualizované '+(d.scanner_last_update_ms?new Date(d.scanner_last_update_ms).toLocaleTimeString('sk-SK'):'—');}
+  else {scanner.innerHTML='<span class="hint">'+(d.scanner_error?'Scanner chyba: '+d.scanner_error:'Čakám na dostupný TOP 20 zoznam z OKX DEMO účtu.')+'</span>';document.getElementById('scannerUpdated').textContent='Scanner zatiaľ nemá aktuálne dáta.';}
   msg.textContent=d.message;
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
