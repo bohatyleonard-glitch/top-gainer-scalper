@@ -64,7 +64,7 @@ python scripts/backtest_apex.py --instrument SOL-USDC --since 2026-10-01
 Optional inputs: `--until`, `--balance`, `--order-size`, `--fee-per-side` and `--slippage-per-side`. Defaults are 1,000 USDC simulated balance, 100 USDC per entry, 0.1% fee per side and 0.05% adverse slippage per side. The current backtester is single-instrument and fixed-notional; it is not a portfolio-level simulation of all TOP 20 pairs or proof of future profitability. Results must be checked across multiple market regimes and against actual OKX fee settings before drawing conclusions.
 
 ## Required next phase before any automated DEMO trading
-1. Run APEX/Botko parity on recorded OKX candle fixtures and build a fee/slippage-aware historical backtest. No profitability claim is justified until this is done.
+1. Run APEX/Botko parity on recorded OKX candle fixtures, then evaluate the single-pair backtest across multiple market regimes and extend it to a portfolio-level TOP 20 simulation. Use the actual OKX fee schedule and realistic slippage assumptions. No profitability claim is justified until those checks are complete.
 2. Run a supervised OKX EEA DEMO integration test covering account allowlist, IOC acknowledgements, partial fills, zero fills, timeout/unknown POST, and restart recovery.
 3. Verify that every BUY/SELL fill, fee currency, net base quantity, `ordId`, `clOrdId` and `tradeId` is reflected correctly in SQLite and the exported CSV.
 4. Validate monthly tax CSV against real OKX DEMO exports and the intended Blockpit import format.
