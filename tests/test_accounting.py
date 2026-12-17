@@ -11,6 +11,36 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 
 
 class AccountingTests(unittest.TestCase):
+    def test_raw_accounting_discovery_export_keeps_original_okx_rows_after_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            raw = {
+                "instId": "BTC-USDC", "ordId": "order-1", "tradeId": "trade-1",
+                "clOrdId": "", "side": "buy", "fillSz": "0.01", "fillPx": "60000",
+                "fee": "-0.00001", "feeCcy": "BTC", "fillTime": "1790000000000",
+                "billId": "bill-1",
+            }
+            store.enqueue_accounting_orders({("BTC-USDC", "order-1"): [raw]}, 1790000000000)
+            store.mark_accounting_order_complete("BTC-USDC", "order-1", 1790000000001)
+            service = AccountingService(None, store)
+
+            rows = store.list_accounting_discovery_fills()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["tradeId"], "trade-1")
+            self.assertEqual(rows[0]["_botko_queue_status"], "COMPLETE")
+            self.assertEqual(rows[0]["_botko_instrument"], "BTC-USDC")
+
+            csv_text = service.export_accounting_discovery_csv()
+            self.assertIn("trade-1", csv_text)
+            self.assertIn("bill-1", csv_text)
+            self.assertIn("_botko_queue_status", csv_text)
+
+            summary = service.accounting_diagnostics_summary()
+            self.assertEqual(summary["raw_discovery_fill_rows"], 1)
+            self.assertEqual(summary["raw_btc_eth_before_2026_10_28"]["BTC-USDC"], 1)
+            self.assertEqual(summary["queue"]["completed"], 1)
+
+
     def test_buy_base_fee_reduces_net_received_quantity(self):
         fill = normalize_okx_fill({
             "instId": "BTC-USDC", "ordId": "o1", "clOrdId": "APEXB1",

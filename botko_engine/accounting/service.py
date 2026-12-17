@@ -246,6 +246,88 @@ class AccountingService:
             })
         return "\ufeff" + output.getvalue()
 
+    def accounting_diagnostics_summary(self) -> dict:
+        """Summarize persisted raw discovery rows against the normalized tax ledger."""
+        raw_rows = self.store.list_accounting_discovery_fills()
+        ledger_rows = self.store.list_fills()
+        cutoff_ms = int(datetime(2026, 10, 28, tzinfo=timezone.utc).timestamp() * 1000)
+
+        def row_timestamp(row: dict) -> int:
+            try:
+                return int(row.get("fillTime") or row.get("ts") or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        raw_by_instrument: dict[str, int] = {}
+        raw_before_cutoff = {"BTC-USDC": 0, "ETH-USDC": 0}
+        raw_earliest = None
+        raw_latest = None
+        raw_trade_keys = set()
+        for row in raw_rows:
+            instrument = str(row.get("_botko_instrument") or row.get("instId") or "").upper()
+            if instrument:
+                raw_by_instrument[instrument] = raw_by_instrument.get(instrument, 0) + 1
+            timestamp_ms = row_timestamp(row)
+            if timestamp_ms > 0:
+                raw_earliest = timestamp_ms if raw_earliest is None else min(raw_earliest, timestamp_ms)
+                raw_latest = timestamp_ms if raw_latest is None else max(raw_latest, timestamp_ms)
+            if instrument in raw_before_cutoff and 0 < timestamp_ms < cutoff_ms:
+                raw_before_cutoff[instrument] += 1
+            trade_id = str(row.get("tradeId") or "")
+            if instrument and trade_id:
+                raw_trade_keys.add((instrument, trade_id))
+
+        ledger_by_instrument: dict[str, int] = {}
+        ledger_before_cutoff = {"BTC-USDC": 0, "ETH-USDC": 0}
+        for row in ledger_rows:
+            instrument = str(row.get("instrument") or "").upper()
+            ledger_by_instrument[instrument] = ledger_by_instrument.get(instrument, 0) + 1
+            timestamp_ms = int(row.get("timestamp_ms") or 0)
+            if instrument in ledger_before_cutoff and 0 < timestamp_ms < cutoff_ms:
+                ledger_before_cutoff[instrument] += 1
+
+        return {
+            "mode": "DEMO",
+            "source": "OKX fills-history rows retained in Botko SQLite accounting_sync_queue",
+            "queue": self.store.accounting_order_queue_summary(),
+            "raw_discovery_fill_rows": len(raw_rows),
+            "raw_unique_instrument_trade_ids": len(raw_trade_keys),
+            "raw_by_instrument": dict(sorted(raw_by_instrument.items())),
+            "raw_earliest_fill_time_ms": raw_earliest,
+            "raw_latest_fill_time_ms": raw_latest,
+            "raw_btc_eth_before_2026_10_28": raw_before_cutoff,
+            "normalized_ledger_fill_rows": len(ledger_rows),
+            "normalized_ledger_by_instrument": dict(sorted(ledger_by_instrument.items())),
+            "normalized_btc_eth_before_2026_10_28": ledger_before_cutoff,
+            "note": "This export contains only OKX rows already retained by Botko; it cannot recover history the OKX API did not return.",
+        }
+
+    def export_accounting_discovery_csv(self) -> str:
+        """Export original OKX discovery rows plus Botko queue provenance."""
+        rows = self.store.list_accounting_discovery_fills()
+        metadata_fields = [
+            "_botko_instrument", "_botko_order_id",
+            "_botko_queue_status", "_botko_queue_attempts",
+            "_botko_queue_last_error",
+        ]
+        preferred = [
+            "instId", "ordId", "tradeId", "clOrdId", "side",
+            "fillSz", "fillPx", "fee", "feeCcy", "rebate",
+            "rebateCcy", "fillTime", "ts", "billId",
+        ]
+        raw_fields = sorted({key for row in rows for key in row if key not in metadata_fields})
+        fields = [key for key in preferred if key in raw_fields]
+        fields.extend(key for key in raw_fields if key not in fields)
+        fields.extend(key for key in metadata_fields if any(key in row for row in rows))
+        if not fields:
+            fields = preferred + metadata_fields
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+        return "\ufeff" + output.getvalue()
+
+
     def export_tax_csv(self, month: str | None = None) -> str:
         # FIFO must be reconstructed from the complete persisted history, not just
         # the selected month, otherwise lots bought in earlier months disappear.
