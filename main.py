@@ -371,6 +371,7 @@ async def accounting_reconciliation_loop() -> None:
                     _runtime_status["accounting_movements_withdrawal_states"] = {}
                     _runtime_status["accounting_movements_window_start_ms"] = None
                     _runtime_status["accounting_movements_window_days"] = days
+                    _runtime_status["accounting_movements_diagnostics_updated_ms"] = int(time.time() * 1000)
                     movements = await asyncio.to_thread(_accounting_service.sync_account_movements, days)
                     _runtime_status["accounting_movements_seen"] = int(movements.get("seen", 0))
                     _runtime_status["movements_inserted"] = int(movements.get("inserted", 0))
