@@ -388,7 +388,7 @@ class AccountingService:
             self.archive_movements_month(month)
         return {"seen": len(rows), "inserted": inserted}
 
-    def sync_recent_fills(self, days_back: int = 90, *, max_pages: int = 100) -> dict:
+    def sync_recent_fills(self, days_back: int = 90, *, max_pages: int = 100, max_total_pages: int = 500, max_duration_seconds: float = 300.0, progress_callback=None) -> dict:
         """Discover recent SPOT fills using bounded time windows, then reconcile each USDC order.
 
         OKX limits each fills-history response to 100 rows. Dense accounts can exceed
@@ -397,20 +397,37 @@ class AccountingService:
         """
         if not 1 <= int(max_pages) <= 1000:
             raise ValueError("max_pages must be between 1 and 1000")
+        if not 1 <= int(max_total_pages) <= 10000:
+            raise ValueError("max_total_pages must be between 1 and 10000")
+        if not 1 <= float(max_duration_seconds) <= 3600:
+            raise ValueError("max_duration_seconds must be between 1 and 3600")
+        started = time.monotonic()
+        pages_fetched = 0
+        fills_rows_fetched = 0
         start_ms = int((time.time() - max(1, days_back) * 86400) * 1000)
         end_ms = int(time.time() * 1000)
 
         def fetch_window(window_start: int, window_end: int, depth: int = 0) -> list[dict]:
+            nonlocal pages_fetched, fills_rows_fetched
             after = None
             collected: list[dict] = []
             for _ in range(max_pages):
+                if pages_fetched >= max_total_pages:
+                    raise OKXError(f"OKX fills-history reached total page safety limit ({max_total_pages}); history remains incomplete")
+                if time.monotonic() - started >= max_duration_seconds:
+                    raise OKXError(f"OKX fills-history exceeded time safety limit ({int(max_duration_seconds)}s); history remains incomplete")
                 page = self.okx.get_fills_history_page(
                     after=after, begin=str(window_start), end=str(window_end), limit=100,
                 )
+                pages_fetched += 1
                 batch = page.get("data") or []
+                fills_rows_fetched += len(batch) if isinstance(batch, list) else 0
                 if not isinstance(batch, list):
                     raise OKXError("OKX fills-history returned invalid data")
                 collected.extend(row for row in batch if isinstance(row, dict))
+                if progress_callback is not None:
+                    progress_callback({"pages_fetched": pages_fetched, "fills_seen": fills_rows_fetched,
+                                       "elapsed_seconds": round(time.monotonic() - started, 2)})
                 if len(batch) < 100:
                     return collected
                 next_after = str(batch[-1].get("billId") or "")
@@ -445,7 +462,9 @@ class AccountingService:
             except Exception as exc:
                 failures.append({"instrument": instrument, "order_id": order_id, "error": type(exc).__name__})
         return {"fills_seen": len(rows), "orders_seen": len(orders), "orders_reconciled": reconciled,
-                "fills_inserted": inserted, "complete": not failures, "failures": failures[:20]}
+                "fills_inserted": inserted, "pages_fetched": pages_fetched,
+                "duration_seconds": round(time.monotonic() - started, 2),
+                "complete": not failures, "failures": failures[:20]}
 
     def _movement_csv(self, rows: list[dict]) -> str:
         fields = ["Date (UTC)", "Type", "Asset", "Amount", "Fee", "Fee Asset", "Movement ID",
