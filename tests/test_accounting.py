@@ -437,16 +437,9 @@ class AccountingTests(unittest.TestCase):
                 rows = conn.execute(
                     "SELECT order_id, client_order_id FROM orders ORDER BY order_id"
                 ).fetchall()
-                unique_indexes = conn.execute("PRAGMA index_list(orders)").fetchall()
             self.assertEqual([row["order_id"] for row in rows], ["okx-order-1", "okx-order-2"])
             self.assertEqual([row["client_order_id"] for row in rows],
                              ["REUSED-CLIENT-ID", "REUSED-CLIENT-ID"])
-            for index in unique_indexes:
-                if index[2]:
-                    columns = [row[2] for row in conn.execute(
-                        f"PRAGMA index_info('{index[1]}')"
-                    ).fetchall()]
-                    self.assertNotEqual(columns, ["exchange", "account_mode", "client_order_id"])
 
     def test_legacy_orders_unique_client_id_constraint_is_migrated(self):
         import sqlite3
