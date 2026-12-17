@@ -42,6 +42,10 @@ class RiskLimits:
         for name in ("risk_per_trade_pct", "usdc_reserve_pct"):
             value = _decimal(getattr(self, name), name, allow_zero=True)
             object.__setattr__(self, name, value)
+        if self.max_order_usdc > self.max_position_usdc:
+            raise ValueError("max_order_usdc cannot exceed max_position_usdc")
+        if self.max_position_usdc > self.max_total_exposure_usdc:
+            raise ValueError("max_position_usdc cannot exceed max_total_exposure_usdc")
         if isinstance(self.max_open_positions, bool) or int(self.max_open_positions) < 1:
             raise ValueError("max_open_positions must be at least 1")
         object.__setattr__(self, "max_open_positions", int(self.max_open_positions))
