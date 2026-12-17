@@ -448,10 +448,20 @@ async def position_protection_loop() -> None:
                     if entry_ts is None:
                         blocked_count += 1
                         continue
+                    candle_payload = None
+                    if _position_protection.exits.settings.candle_sl_enabled:
+                        try:
+                            candle_payload = await asyncio.to_thread(
+                                _client.get_candles, pair, "15m", 50,
+                            )
+                        except Exception:
+                            candle_payload = None
                     reconciliation = await asyncio.to_thread(
                         _position_protection.initialize_for_position,
                         pair, strategy_id=strategy_id, entry_timestamp_ms=entry_ts,
                         interval_ms=interval_ms, updated_at_ms=int(time.time() * 1000),
+                        candle_payload=candle_payload,
+                        candle_type=getattr(_strategy.settings, "candle_type", "normal"),
                     )
                 if reconciliation.status == "BLOCKED":
                     blocked_count += 1
