@@ -434,12 +434,13 @@ def snapshot() -> dict[str, Any]:
         message = "OKX API je dostupné, ale DEMO účet sa nepodarilo načítať."
     else:
         message = _runtime_status.get("last_error") or "Čakám na prvú kontrolu OKX."
+    protective_exit_enabled = os.getenv("BOTKO_PROTECTIVE_EXIT_ENABLED", "0").strip() == "1"
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
         "trading_enabled": False, "strategy": "APEX 6.12 RSI 3 ZONES – SIGNÁLY ONLY",
         "strategy_connected": _strategy is not None, "strategy_execution": "DISABLED",
-        "position_protection_mode": "MONITOR_ONLY",
-        "exit_order_submission": "DISABLED",
+        "position_protection_mode": "AUTO_EXIT_DEMO" if protective_exit_enabled else "MONITOR_ONLY",
+        "exit_order_submission": "ENABLED_DEMO" if protective_exit_enabled else "DISABLED",
         "pending_order_intents": _runtime_status.get("pending_order_intents", 0),
         "last_order_intent_reconcile_ms": _runtime_status.get("last_order_intent_reconcile_ms"),
         "order_intent_reconcile_error": _runtime_status.get("order_intent_reconcile_error"),
@@ -464,6 +465,7 @@ def snapshot() -> dict[str, Any]:
         "protection_protected_positions": _runtime_status.get("protection_protected_positions", 0),
         "protection_exit_signals": _runtime_status.get("protection_exit_signals", 0),
         "protection_exit_order_status": _runtime_status.get("protection_exit_order_status", "DISABLED"),
+        "protection_blocked_positions": _runtime_status.get("protection_blocked_positions", 0),
         "protection_last_update_ms": _runtime_status.get("protection_last_update_ms"),
         "protection_error": _runtime_status.get("protection_error"),
     }
