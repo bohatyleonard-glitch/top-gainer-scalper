@@ -269,8 +269,40 @@ class AccountingService:
             return []
         result = []
         for path in sorted(directory.glob("BOTKO_OKX_20??-??.csv"), reverse=True):
-            result.append({"month": path.stem.removeprefix("BOTKO_OKX_"), "size_bytes": path.stat().st_size})
+            month = path.stem.removeprefix("BOTKO_OKX_")
+            try:
+                self._month_bounds(month)
+            except ValueError:
+                continue
+            if path.is_file():
+                result.append({"month": month, "size_bytes": path.stat().st_size})
         return result
+
+    def rebuild_monthly_archives(self) -> dict:
+        """Recreate missing or stale month archives from authoritative SQLite history."""
+        fills = self.store.list_fills()
+        movements = self.store.list_movements()
+        fill_months = {
+            datetime.fromtimestamp(int(row["timestamp_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m")
+            for row in fills if int(row.get("timestamp_ms") or 0) > 0
+        }
+        movement_months = {
+            datetime.fromtimestamp(int(row["timestamp_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m")
+            for row in movements if int(row.get("timestamp_ms") or 0) > 0
+        }
+        for month in sorted(fill_months):
+            self.archive_month(month)
+        for month in sorted(movement_months):
+            self.archive_movements_month(month)
+        return {"tax_months": len(fill_months), "movement_months": len(movement_months)}
+
+    def read_tax_archive(self, month: str) -> str:
+        self._month_bounds(month)
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        path = directory / f"BOTKO_OKX_{month}.csv"
+        if not path.is_file():
+            self.archive_month(month)
+        return path.read_text(encoding="utf-8")
 
 
     def _fetch_asset_history(self, kind: str, days_back: int) -> list[dict]:
@@ -437,5 +469,21 @@ class AccountingService:
         directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
         if not directory.exists():
             return []
-        return [{"month": p.stem.removeprefix("BOTKO_MOVEMENTS_"), "size_bytes": p.stat().st_size}
-                for p in sorted(directory.glob("BOTKO_MOVEMENTS_20??-??.csv"), reverse=True)]
+        result = []
+        for path in sorted(directory.glob("BOTKO_MOVEMENTS_20??-??.csv"), reverse=True):
+            month = path.stem.removeprefix("BOTKO_MOVEMENTS_")
+            try:
+                self._month_bounds(month)
+            except ValueError:
+                continue
+            if path.is_file():
+                result.append({"month": month, "size_bytes": path.stat().st_size})
+        return result
+
+    def read_movement_archive(self, month: str) -> str:
+        self._month_bounds(month)
+        directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
+        path = directory / f"BOTKO_MOVEMENTS_{month}.csv"
+        if not path.is_file():
+            self.archive_movements_month(month)
+        return path.read_text(encoding="utf-8")
