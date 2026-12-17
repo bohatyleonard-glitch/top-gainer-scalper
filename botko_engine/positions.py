@@ -92,6 +92,51 @@ class PositionManager:
             strategy_id=key,
         )
 
+    def get_strategy_position_entry_timestamp_ms(self, strategy_id: str, instrument: str) -> int | None:
+        """Return the opening fill timestamp of the currently open strategy position."""
+        key = str(strategy_id or "").strip()
+        pair = str(instrument or "").strip().upper()
+        if not key:
+            raise ValueError("Strategy ID is required")
+        if not pair.endswith("-USDC") or pair.count("-") != 1:
+            raise ValueError("Only SPOT instruments quoted in USDC are supported")
+
+        quantity = Decimal("0")
+        opened_at_ms = None
+        for fill in self.store.list_strategy_fills(key, pair):
+            side = str(fill.get("side") or "").lower()
+            net_base = _d(fill.get("net_base_qty", fill.get("quantity")), "net_base_qty")
+            timestamp = fill.get("timestamp_ms")
+            if net_base <= 0 or isinstance(timestamp, bool):
+                raise PositionReconciliationError("Invalid strategy fill quantity or timestamp")
+            try:
+                timestamp = int(timestamp)
+            except (TypeError, ValueError) as exc:
+                raise PositionReconciliationError("Invalid strategy fill timestamp") from exc
+            if timestamp <= 0:
+                raise PositionReconciliationError("Invalid strategy fill timestamp")
+
+            if side == "buy":
+                if quantity == 0:
+                    opened_at_ms = timestamp
+                quantity += net_base
+            elif side == "sell":
+                if net_base > quantity:
+                    raise PositionReconciliationError(
+                        "Strategy SELL fills exceed attributed opening inventory"
+                    )
+                quantity -= net_base
+                if quantity == 0:
+                    opened_at_ms = None
+            else:
+                raise PositionReconciliationError(f"Unsupported strategy fill side {side!r}")
+
+        if quantity == 0:
+            return None
+        if opened_at_ms is None:
+            raise PositionReconciliationError("Open strategy inventory has no opening fill timestamp")
+        return opened_at_ms
+
     def get_strategy_positions(self, strategy_id: str) -> list[PositionSnapshot]:
         """Return per-instrument inventory attributed to one strategy."""
         key = str(strategy_id or "").strip()
