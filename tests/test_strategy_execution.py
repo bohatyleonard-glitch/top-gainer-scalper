@@ -99,7 +99,7 @@ class StrategyExecutionTests(unittest.TestCase):
     def test_unconfirmed_signal_never_submits(self):
         signal = {"buy": True, "signal": "BUY", "signal_candle_ts": "1700000000000",
                   "signal_candle_confirmed": False}
-        coordinator, orders, _, _ = self.make(signal)
+        coordinator, orders, _, _, _ = self.make(signal)
         result = coordinator.run_once(["AAA-USDC"], execution_enabled=True)
         self.assertEqual(result[0]["action"], "BLOCKED_UNCONFIRMED_SIGNAL")
         orders.submit_limit_ioc.assert_not_called()
