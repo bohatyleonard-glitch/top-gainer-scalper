@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from botko_engine.core.models import ExecutionFill
+from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 from botko_engine.exchanges.okx_client import OKXError
 
 
@@ -180,13 +181,15 @@ class AccountingService:
             end = start.replace(month=start.month + 1)
         return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
-    def _tax_csv(self, rows: list[dict]) -> str:
+    def _tax_csv(self, rows: list[dict], fifo: dict[str, dict] | None = None) -> str:
+        fifo = fifo or {}
         fields = [
             "Date (UTC)", "Integration Name", "Label", "Outgoing Asset", "Outgoing Amount",
             "Incoming Asset", "Incoming Amount", "Fee Asset", "Fee Amount", "Trx. ID", "Comments",
             "Type", "Asset", "OKX_Order_ID", "Client_Order_ID", "UTC_Time", "Quantity",
             "Net_Base_Qty", "Price", "Fee", "Fee_Currency", "Quote_Fee", "Quote_Value",
             "Account_Mode", "Source", "OKX_Trade_ID", "Rebate", "Rebate_Currency", "Accounting_Status",
+            "FIFO_Cost_Basis_USDC", "Realized_PnL_USDC", "PnL_Status",
         ]
         output = io.StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
@@ -220,24 +223,33 @@ class AccountingService:
                 "Source": "BOTKO_OKX_FILL", "OKX_Trade_ID": row.get("trade_id", ""),
                 "Rebate": row.get("rebate", "0"), "Rebate_Currency": row.get("rebate_currency", ""),
                 "Accounting_Status": "CONFIRMED_OKX_FILL",
+                "FIFO_Cost_Basis_USDC": fifo.get(str(row.get("trade_id") or ""), {}).get("cost_basis_usdc", ""),
+                "Realized_PnL_USDC": fifo.get(str(row.get("trade_id") or ""), {}).get("realized_pnl_usdc", ""),
+                "PnL_Status": fifo.get(str(row.get("trade_id") or ""), {}).get("status", "NOT_CALCULATED"),
             })
         return "\ufeff" + output.getvalue()
 
     def export_tax_csv(self, month: str | None = None) -> str:
+        # FIFO must be reconstructed from the complete persisted history, not just
+        # the selected month, otherwise lots bought in earlier months disappear.
+        all_rows = self.store.list_fills()
+        fifo = calculate_fifo_realized_pnl(all_rows)
         if month:
             start, end = self._month_bounds(month)
-            rows = self.store.list_fills(start, end)
+            rows = [row for row in all_rows if start <= int(row.get("timestamp_ms") or 0) < end]
         else:
-            rows = self.store.list_fills()
-        return self._tax_csv(rows)
+            rows = all_rows
+        return self._tax_csv(rows, fifo)
 
     def archive_month(self, month: str) -> str:
         start, end = self._month_bounds(month)
-        rows = self.store.list_fills(start, end)
+        all_rows = self.store.list_fills()
+        rows = [row for row in all_rows if start <= int(row.get("timestamp_ms") or 0) < end]
+        fifo = calculate_fifo_realized_pnl(all_rows)
         directory = Path(os.getenv("BOTKO_TAX_ARCHIVE_DIR", "./data/tax_archives"))
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"BOTKO_OKX_{month}.csv"
-        content = self._tax_csv(rows)
+        content = self._tax_csv(rows, fifo)
         temp = path.with_suffix(path.suffix + ".tmp")
         temp.write_text(content, encoding="utf-8", newline="")
         os.replace(temp, path)
