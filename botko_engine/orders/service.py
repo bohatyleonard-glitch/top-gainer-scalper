@@ -44,10 +44,17 @@ class OrderService:
         if not self.max_quote_per_order.is_finite() or self.max_quote_per_order <= 0:
             raise ValueError("max_quote_per_order must be a positive finite amount")
         self._submission_lock = threading.Lock()
+        # Serializes startup recovery and manual reconciliation of the same clOrdId.
+        self._reconcile_lock = threading.RLock()
         self._last_submit_monotonic = 0.0
         self._pending_client_order_id: str | None = None
 
     def reconcile_by_client_id(self, *, instrument: str, client_order_id: str) -> dict:
+        """Serialize all reconciliation paths for an order intent."""
+        with self._reconcile_lock:
+            return self._reconcile_by_client_id(instrument=instrument, client_order_id=client_order_id)
+
+    def _reconcile_by_client_id(self, *, instrument: str, client_order_id: str) -> dict:
         """Resolve an uncertain POST using OKX clOrdId lookup; never places a new order."""
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         if not client_order_id or len(client_order_id) > 32:
@@ -78,13 +85,14 @@ class OrderService:
         """Automatically reconcile the oldest persisted uncertain order; never submits an order."""
         if self.state_store is None:
             return None
-        pending = self.state_store.get_unresolved_order_intent()
-        if not pending:
-            return None
-        return self.reconcile_by_client_id(
-            instrument=str(pending["instrument"]),
-            client_order_id=str(pending["client_order_id"]),
-        )
+        with self._reconcile_lock:
+            pending = self.state_store.get_unresolved_order_intent()
+            if not pending:
+                return None
+            return self.reconcile_by_client_id(
+                instrument=str(pending["instrument"]),
+                client_order_id=str(pending["client_order_id"]),
+            )
 
     def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         with self._submission_lock:
