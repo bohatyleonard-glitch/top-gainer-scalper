@@ -151,6 +151,49 @@ class ExitManagerTests(unittest.TestCase):
         )
         self.assertFalse(second.should_exit)
 
+    def test_optional_candle_wick_sl_uses_lowest_of_last_two_confirmed_candles(self):
+        manager = ExitManager(ExitSettings(
+            candle_sl_enabled=True, candle_sl_lookback=2,
+        ))
+        payload = {"code": "0", "data": [
+            ["1700001800000", "100", "104", "98", "102", "1", "1", "1", "1"],
+            ["1700000900000", "100", "105", "97", "103", "1", "1", "1", "1"],
+            ["1700000000000", "100", "106", "95", "104", "1", "1", "1", "1"],
+        ]}
+        stop = manager.initial_stop_price(
+            entry_price="100", candle_payload=payload,
+            entry_timestamp_ms=1_700_001_800_000, candle_type="normal",
+        )
+        self.assertEqual(stop, Decimal("97"))
+
+    def test_candle_wick_sl_falls_back_to_percentage_when_history_is_unavailable(self):
+        manager = ExitManager(ExitSettings(
+            candle_sl_enabled=True, candle_sl_lookback=2,
+        ))
+        stop = manager.initial_stop_price(
+            entry_price="100", candle_payload={"code": "0", "data": []},
+            entry_timestamp_ms=1_700_001_800_000,
+        )
+        self.assertEqual(stop, Decimal("97.4500"))
+
+    def test_candle_wick_sl_can_be_the_only_initial_stop(self):
+        manager = ExitManager(ExitSettings(
+            stop_loss_enabled=False, candle_sl_enabled=True, candle_sl_lookback=2,
+        ))
+        payload = {"code": "0", "data": [
+            ["1700000900000", "100", "103", "98", "101", "1", "1", "1", "1"],
+            ["1700000000000", "100", "105", "97", "102", "1", "1", "1", "1"],
+        ]}
+        stop = manager.initial_stop_price(
+            entry_price="100", candle_payload=payload,
+            entry_timestamp_ms=1_700_000_900_000,
+        )
+        self.assertEqual(stop, Decimal("97"))
+
+    def test_invalid_candle_wick_lookback_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "lookback"):
+            ExitSettings(candle_sl_enabled=True, candle_sl_lookback=4)
+
     def test_exit_settings_validate_relationships(self):
         with self.assertRaisesRegex(ValueError, "below its activation"):
             ExitSettings(
