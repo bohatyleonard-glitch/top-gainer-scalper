@@ -411,6 +411,8 @@ class AccountingService:
             "matched_local_fills": {
                 "local_fill_rows": len(local_rows),
                 "matched_bill_id_rows": sum(1 for row in local_rows if row.get("billId") and str(row.get("billId")) in bill_ids),
+                "matched_order_id_rows": sum(1 for row in local_rows if row.get("ordId") and str(row.get("ordId")) in bill_order_ids),
+                "matched_trade_id_rows": sum(1 for row in local_rows if row.get("tradeId") and str(row.get("tradeId")) in bill_trade_ids),
                 "matched_order_id_rows_legacy": sum(1 for row in local_rows if row.get("ordId") and str(row.get("ordId")) in bill_order_ids),
                 "matched_trade_id_rows_legacy": sum(1 for row in local_rows if row.get("tradeId") and str(row.get("tradeId")) in bill_trade_ids),
                 "matched_compound_trade_keys": len(matched_keys),
