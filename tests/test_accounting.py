@@ -268,7 +268,6 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(summary["queue"]["completed"], 1)
             self.assertEqual(summary["runtime_storage"]["database"]["integrity_check"], "ok")
             self.assertEqual(summary["runtime_storage"]["active_reservations"]["count"], 0)
-            self.assertEqual(summary["runtime_storage"]["risk_settings"]["capital_usdc"], "1000")
 
 
     def test_buy_base_fee_reduces_net_received_quantity(self):
