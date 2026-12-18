@@ -124,6 +124,24 @@ class ExitManagerTests(unittest.TestCase):
         repeated = self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
         self.assertEqual(result.as_dict(), repeated.as_dict())
 
+    def test_additional_buy_resets_peak_when_weighted_entry_changes(self):
+        self.manager.evaluate(self.position, self.candle(2000, "101", "100.8", "100.9"))
+        self.store.insert_fill(ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="buy-2", client_order_id="BKO_BUY_2", trade_id="buy-fill-2",
+            side="buy", quantity=Decimal("1"), price=Decimal("90"), fee=Decimal("0"),
+            fee_currency="USDC", timestamp_ms=2500, base_currency="BTC",
+            quote_currency="USDC", net_base_qty=Decimal("1"),
+        ))
+        averaged_position = PositionManager(self.store).get_open_position("BTC-USDC")
+        self.assertEqual(averaged_position.average_entry_price, Decimal("95"))
+        # The old 101 peak belongs to the previous cost basis. It must not
+        # activate a trailing stop for the newly averaged 95 entry.
+        result = self.manager.evaluate(averaged_position, self.candle(3000, "95.4", "95.2", "95.3"))
+        self.assertEqual(result.action, "HOLD")
+        self.assertEqual(result.reason, "NO_EXIT")
+        self.assertEqual(result.stop_price, Decimal("92.5775"))
+
     def test_legacy_state_without_cached_decision_fails_closed_for_same_candle(self):
         self.store.save_strategy_state("BOTKO_EXIT_MANAGER_V1", "BTC-USDC", {
             "opened_at_ms": self.position.opened_at_ms,
