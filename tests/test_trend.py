@@ -207,3 +207,32 @@ class ProfileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoRebuyOnSellCandleTests(unittest.TestCase):
+    def test_apex_does_not_rebuy_the_crossing_that_existed_before_a_manual_sell(self):
+        closes = [100 + 0.5 * i for i in range(80)]
+        strategy = Apex612Strategy(Reader(closes), Apex612Settings(
+            rsi_15m_filter_enabled=False, reentry_cooldown_sec=0))
+        strategy._rsi = lambda values: [50.0] * (len(values) - 2) + [51.0, 55.0]   # crosses BUY3 52
+        first = strategy.evaluate("BTC-USDC", "15m")
+        self.assertEqual(first["signal"], "BUY")
+        strategy.mark_buy("BTC-USDC", first["signal_candle_ts"])
+        strategy.mark_sell("BTC-USDC")                      # manual sell: no candle given
+        again = strategy.evaluate("BTC-USDC", "15m")        # same closed candle, still "crossing"
+        self.assertEqual(again["signal"], "BLOCKED")
+        # A new candle that dips below and crosses again may buy.
+        strategy.candle_reader = Reader(closes + [140.0])
+        strategy._rsi = lambda values: [50.0] * (len(values) - 2) + [50.0, 53.0]
+        self.assertEqual(strategy.evaluate("BTC-USDC", "15m")["signal"], "BUY")
+
+    def test_trend_strategy_blocks_buy_on_or_before_sell_candle(self):
+        closes = v_shape()
+        strategy = PsarStrategy(Reader(closes))
+        n = next(n for n in range(32, len(closes) + 1)
+                 if (setattr(strategy, "candle_reader", Reader(closes[:n])) or True)
+                 and strategy.evaluate("BTC-USDC", "15m")["signal"] == "BUY")
+        strategy.mark_buy("BTC-USDC")
+        strategy.mark_sell("BTC-USDC")                      # manual sell on the signal candle
+        strategy.candle_reader = Reader(closes[:n])
+        self.assertEqual(strategy.evaluate("BTC-USDC", "15m")["signal"], "BLOCKED")

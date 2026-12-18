@@ -125,6 +125,13 @@ class _TrendStrategy:
     def default_settings():  # pragma: no cover - overridden
         raise NotImplementedError
 
+    def _sold_on_or_after(self, coin: str, candle_ts: str) -> bool:
+        last = self.last_sell_candle.get(coin, "")
+        try:
+            return bool(last) and int(candle_ts) <= int(last)
+        except (TypeError, ValueError):
+            return last == candle_ts
+
     # ----------------------------------------------------------- positions
     def refresh_active_positions(self) -> None:
         reader = getattr(self.state_store, "list_strategy_fill_balances", None)
@@ -146,6 +153,7 @@ class _TrendStrategy:
 
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
         coin = symbol.split("-")[0].upper()
+        candle_ts = candle_ts or str((self.last_signal.get(coin) or {}).get("signal_candle_ts") or "")
         if candle_ts:
             self.last_sell_candle[coin] = candle_ts
         if self.state_store is None:
@@ -189,7 +197,7 @@ class _TrendStrategy:
         buy = bool(ind["buy"]) and not exit_only_for_active
         if buy and active:
             buy, block = False, "Token už je nakúpený"
-        elif buy and self.last_sell_candle.get(coin) == candle_ts:
+        elif buy and self._sold_on_or_after(coin, candle_ts):
             buy, block = False, "Na tejto sviečke bol predaj"
         elif ind.get("block"):
             buy, block = False, ind["block"]
