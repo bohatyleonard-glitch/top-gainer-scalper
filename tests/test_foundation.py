@@ -261,7 +261,7 @@ class FoundationTests(unittest.TestCase):
         response.json.return_value = {"code": "0", "data": [{"ordId": "o1"}]}
         session.request.return_value = response
         client = OKXClient(settings, session=session, max_retries=5)
-        body = {"instId": "BTC-USDC", "tdMode": "cash", "side": "buy", "ordType": "limit", "sz": "0.01", "px": "50000", "tif": "ioc", "clOrdId": "BKO1234567890"}
+        body = {"instId": "BTC-USDC", "tdMode": "cash", "side": "buy", "ordType": "ioc", "sz": "0.01", "px": "50000", "clOrdId": "BKO1234567890"}
         result = client._request("POST", "/api/v5/trade/order", private=True, body=body)
         self.assertEqual(result["data"][0]["ordId"], "o1")
         self.assertEqual(session.request.call_count, 1)
@@ -271,6 +271,17 @@ class FoundationTests(unittest.TestCase):
         timestamp = kwargs["headers"]["OK-ACCESS-TIMESTAMP"]
         expected = client._signature(timestamp, "POST", "/api/v5/trade/order", kwargs["data"])
         self.assertEqual(kwargs["headers"]["OK-ACCESS-SIGN"], expected)
+
+    def test_limit_ioc_order_uses_okx_ioc_order_type(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        client = OKXClient(settings, session=Mock())
+        client.require_account_allowed_usdc_spot_pair = lambda inst: inst
+        client._request = Mock(return_value={"code": "0", "data": [{"ordId": "o1"}]})
+        client.place_limit_ioc_order("BTC-USDC", "buy", "0.01", "50000", "BKS1")
+        body = client._request.call_args.kwargs["body"]
+        self.assertEqual(body["ordType"], "ioc")
+        self.assertEqual(body["px"], "50000")
+        self.assertNotIn("tif", body)
 
     def test_rejected_order_error_shows_okx_row_reason(self):
         settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")

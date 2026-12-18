@@ -48,6 +48,21 @@ class PositionManagerTests(unittest.TestCase):
         self.add_fill("sell", "0.1", "110", "0.1", ts=1000, trade="10")
         self.assertEqual(self.manager.list_open_positions(), [])
 
+    def test_new_buy_after_dust_remainder_starts_a_new_holding(self):
+        self.add_fill("buy", "584.59", "0.034", "584.59", ts=1000, trade="1")
+        self.add_fill("sell", "584.5", "0.033", "584.5", ts=2000, trade="2")  # 0.09 dust left
+        self.assertEqual(self.manager.get_open_position("BTC-USDC").opened_at_ms, 1000)
+        self.add_fill("buy", "584.6", "0.034", "584.6", ts=3000, trade="3")
+        position = self.manager.get_open_position("BTC-USDC")
+        self.assertEqual(position.opened_at_ms, 3000)
+        self.assertEqual(position.quantity, Decimal("584.69"))
+
+    def test_partial_exit_keeps_opening_time(self):
+        self.add_fill("buy", "1", "100", "1", ts=1000, trade="1")
+        self.add_fill("sell", "0.5", "101", "0.5", ts=2000, trade="2")
+        self.add_fill("buy", "1", "100", "1", ts=3000, trade="3")
+        self.assertEqual(self.manager.get_open_position("BTC-USDC").opened_at_ms, 1000)
+
     def test_foreign_fills_are_excluded(self):
         fill = ExecutionFill(
             exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",

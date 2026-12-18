@@ -574,7 +574,7 @@ function renderScanner(){
  $('scan-meta').textContent=(scanData.strategy_label?scanData.strategy_label+' · ':'')+(scanData.timeframe||'—')+' · '+(scanData.candle_type==='heikin_ashi'?'HA sviečky':'normálne sviečky')+' · '+(scanData.updated_at_ms?('pred '+ago(scanData.updated_at_ms)):'—');
  $('scan-parallel').textContent='PARALELNÉ: '+(scanData.open_auto_positions??0)+' / '+(scanData.max_parallel_trades??'—');
 }
-async function loadScanner(){try{scanData=await getJSON('/api/scanner');renderScanner();}catch(e){$('signals-msg').textContent='Skener sa nepodarilo načítať ('+e.message+').';}}
+async function loadScanner(){try{scanData=await getJSON('/api/scanner');renderScanner();clearLoadError('signals-msg','Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.');}catch(e){$('signals-msg').textContent='Skener sa nepodarilo načítať ('+e.message+').';}}
 async function refreshScanner(){
  $('signals-msg').textContent='Kontrolujem všetky páry na živom trhu… (iba čítanie, nič sa nekupuje)';
  try{scanData=await getJSON('/api/scanner/refresh',{method:'POST'});renderScanner();
@@ -609,6 +609,7 @@ async function loadAutoTrader(){
    cycleAt=lc.at_ms||0;if(scanData)renderScanner();}
   const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
   const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
+  clearLoadError('auto-message','Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.');
  }catch(e){$('auto-message').textContent='Stav auto-tradera sa nepodarilo načítať ('+e.message+').';}
 }
 async function enableAutoTrader(){
@@ -733,6 +734,9 @@ function spRenderPairs(){
   const toggle=()=>{spPairs=spPairs.includes(p)?spPairs.filter(x=>x!==p):[...spPairs,p];spDirty=true;spRenderPairs();};
   e.onclick=toggle;e.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggle();}};box.appendChild(e);});
 }
+let spLoadFailed=false;
+// A load error (e.g. HTTP 502 while Render restarts) is removed by the next successful load.
+function clearLoadError(id,fallback){const el=$(id);if(el&&/nepodarilo načítať/.test(el.textContent))el.textContent=fallback;}
 function spAlert(text,kind){const a=$('sp-alert');a.textContent=text||'';a.className='alert'+(text?' show '+(kind||'err'):'');}
 function spRenderHistory(){
  const box=$('sp-history');box.innerHTML='';
@@ -753,8 +757,8 @@ async function loadStrategy(force){
   $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-strategy').disabled=lock;$('sp-lock').className='lock'+(lock?' show':'');
   $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ŠTANDARD APEX 6.12';
   spDirty=false;spRenderPairs();spHints();spRenderHistory();manFillPairs();
-  if(force)spAlert('');
- }catch(e){spAlert('Nastavenia sa nepodarilo načítať ('+e.message+').');}
+  if(force||spLoadFailed)spAlert('');spLoadFailed=false;
+ }catch(e){spLoadFailed=true;spAlert('Nastavenia sa nepodarilo načítať ('+e.message+').');}
 }
 async function saveStrategy(){
  if(!spData)return;
