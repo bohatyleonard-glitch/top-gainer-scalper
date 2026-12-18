@@ -138,8 +138,45 @@ details.adv[open] summary{margin-bottom:10px}
 @media(max-width:640px){.sgrid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1180px){.grid{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .v{font-size:18px}.wrap{padding:14px 12px 30px}.form{grid-template-columns:1fr}.topbar-in{padding:10px 12px}}
+
+/* ===== Glass theme + sidebar (pages) ===== */
+:root{--bg:#0b0a1f;--panel:rgba(255,255,255,.055);--panel2:rgba(255,255,255,.075);--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);--text:#f3f1ff;--muted:#a9a3d6;--dim:#7f79a8;--accent:#ff7a59;--accent2:rgba(255,122,89,.16);--violet:#a78bfa;--cyan:#67e8f9;--green:#4ade80;--red:#fb7185}
+body{display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:auto 1fr auto;min-height:100vh;
+background:radial-gradient(900px 600px at 15% 10%,rgba(124,58,237,.33),transparent 60%),radial-gradient(800px 600px at 90% 20%,rgba(255,122,89,.22),transparent 60%),radial-gradient(900px 700px at 60% 100%,rgba(14,165,233,.2),transparent 60%),#0b0a1f!important;background-attachment:fixed!important}
+#side{grid-row:1/span 3;position:sticky;top:0;height:100vh;padding:20px 14px;display:flex;flex-direction:column;gap:4px;background:rgba(255,255,255,.04);backdrop-filter:blur(20px);border-right:1px solid var(--line);z-index:30}
+#side .sbrand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.08em;font-size:15px;padding:2px 10px 22px}
+#side .sbrand i{width:30px;height:30px;border-radius:10px;background:linear-gradient(135deg,#ff7a59,#a78bfa)}
+#side a{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:14px;color:var(--muted);font-weight:700;font-size:13.5px;text-decoration:none;cursor:pointer}
+#side a span{width:18px;text-align:center}
+#side a:hover{color:#fff;background:rgba(255,255,255,.06)}
+#side a.on{background:linear-gradient(90deg,rgba(255,122,89,.28),rgba(167,139,250,.18));color:#fff}
+#side .foot{margin-top:auto;padding:12px;border:1px solid var(--line);border-radius:14px;font-size:11.5px;color:var(--muted);line-height:1.7}
+header.topbar,main.wrap,footer{grid-column:2;min-width:0}
+header.topbar{background:rgba(11,10,31,.45)!important;backdrop-filter:blur(16px)}
+main.wrap{max-width:1320px;width:100%;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:16px;align-content:start}
+main.wrap>.full,main.wrap>.grid,main.wrap>.grid>div{display:contents}
+main.wrap>*,main.wrap section{grid-column:1/-1;min-width:0;margin:0!important}
+.pgtitle{font-size:28px;font-weight:800;margin:4px 0 0;background:linear-gradient(90deg,#fff,#ffc2ad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.pgsub{color:var(--muted);font-size:13px;margin-top:-10px}
+.pg-hide{display:none!important}
+main.wrap section.half{grid-column:auto}
+.kpi,.panel{background:var(--panel)!important;backdrop-filter:blur(18px);border:1px solid var(--line)!important;border-radius:22px!important;box-shadow:0 10px 40px rgba(0,0,0,.25)}
+.kpi:before,.ph h3:before{background:linear-gradient(#ff7a59,#a78bfa)!important}
+.kv dd,.mono{word-break:break-word}
+input,select,textarea{background:rgba(255,255,255,.06)!important;border-color:var(--line2)!important;border-radius:12px!important;color:#fff!important}
+select option{background:#1a1838;color:#fff}
+.grp,.switch,.mini>div,.pairs span{background:rgba(255,255,255,.035)!important;border-radius:14px}
+.pairs span{border-radius:9px}.pairs span.on{background:rgba(74,222,128,.1)!important}
+#side{align-self:start}
+.btn{border-radius:12px!important}
+.btn.primary,.btn.buy,#man-buy{color:#1a0d02!important}
+@media(max-width:1100px){main.wrap section.half{grid-column:1/-1}}
+@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}#side{grid-row:auto;grid-column:1;position:sticky;height:auto;flex-direction:row;overflow-x:auto;padding:8px;gap:4px;top:0}#side .sbrand,#side .foot{display:none}#side a{white-space:nowrap;padding:8px 12px}header.topbar{position:static}header.topbar,main.wrap,footer{grid-column:1}}
 </style></head>
 <body class="strat-apex">
+<nav id="side"><div class="sbrand"><i></i>BOTKO</div>
+<a data-p="prehlad"><span>◉</span>Prehľad</a><a data-p="skener"><span>⌕</span>Skener</a><a data-p="strategia"><span>⚙</span>Stratégia</a><a data-p="dane"><span>€</span>Dane</a><a data-p="nast"><span>☰</span>Nastavenia</a>
+<div class="foot" id="side-foot">Režim <b style="color:var(--green)">DEMO</b> · OKX EEA</div></nav>
 <header class="topbar"><div class="topbar-in">
  <div class="brand"><div class="logo">B</div><div><h1>BOTKO ENGINE</h1><small>APEX 6.12 · OKX EEA · SPOT / USDC</small></div></div>
  <span class="chip demo"><span class="dot on"></span>DEMO ONLY</span>
@@ -149,6 +186,7 @@ details.adv[open] summary{margin-bottom:10px}
 </div></header>
 
 <main class="wrap">
+ <div class="pghead"><div class="pgtitle" id="pg-title">Prehľad</div></div><div class="pgsub" id="pg-sub"></div>
  <section class="kpis">
   <div class="kpi"><div class="k">USDC ZOSTATOK</div><div class="v" id="balance">—</div><div class="s" id="available">Dostupné: —</div></div>
   <div class="kpi"><div class="k">OTVORENÉ POZÍCIE</div><div class="v" id="kpi-positions">—</div><div class="s" id="kpi-exposure">Hodnota: — USDC</div></div>
@@ -925,4 +963,28 @@ async function manualSell(x){
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
 refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();loadMovers();setInterval(loadMovers,60000);loadBacktest();
 setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);setInterval(loadScanner,20000);
+
+// ===== Pages (sidebar) =====
+const PAGES={prehlad:['Prehľad','Čo sa deje teraz – pozície, automat a posledné obchody'],skener:['Skener trhu','Všetky páry bota · signály všetkých stratégií · top pohyby OKX'],
+ strategia:['Stratégia','Nastavenia stratégie a vyhodnotenie – poradca'],dane:['Dane','Mesačné archívy pre Blockpit a zosúladené obchody z OKX'],nast:['Nastavenia','Rizikové limity, denný limit straty a stav systému']};
+function sectionPages(sec){const id=sec.id||'',h=(sec.querySelector('h3')||{}).textContent||'';
+ if(sec.classList.contains('kpis'))return ['prehlad'];
+ if(h.includes('OTVORENÉ POZÍCIE'))return ['prehlad'];
+ if(h.includes('POSLEDNÉ OBCHODY'))return ['prehlad','dane'];
+ if(id==='autotrader')return ['prehlad'];
+ if(id==='scanner'||id==='movers')return ['skener'];
+ if(id==='strategy-editor'||id==='backtest')return ['strategia'];
+ if(id==='tax-archives')return ['dane'];
+ return ['nast'];}
+function showPage(k){if(!PAGES[k])k='prehlad';
+ document.querySelectorAll('#side a').forEach(a=>a.classList.toggle('on',a.dataset.p===k));
+ $('pg-title').textContent=PAGES[k][0];$('pg-sub').textContent=PAGES[k][1];
+ document.querySelectorAll('main.wrap section').forEach(sec=>{const pg=sectionPages(sec);sec.classList.toggle('pg-hide',!pg.includes(k));
+  const h=(sec.querySelector('h3')||{}).textContent||'';sec.classList.toggle('half',k==='prehlad'&&(sec.id==='autotrader'||h.includes('POSLEDNÉ OBCHODY')));
+  sec.style.order=k==='prehlad'?(sec.classList.contains('kpis')?0:h.includes('OTVORENÉ POZÍCIE')?1:2):k==='strategia'?(sec.id==='strategy-editor'?1:2):'';});
+ try{localStorage.setItem('botkoPage',k);}catch(e){}
+ if(location.hash!=='#'+k)history.replaceState(null,'','#'+k);window.scrollTo(0,0);}
+document.querySelectorAll('#side a').forEach(a=>a.addEventListener('click',()=>showPage(a.dataset.p)));
+window.addEventListener('hashchange',()=>showPage(location.hash.slice(1)));
+showPage(location.hash.slice(1)||(()=>{try{return localStorage.getItem('botkoPage')}catch(e){return ''}})()||'prehlad');
 </script></body></html>
