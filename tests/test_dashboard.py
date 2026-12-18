@@ -288,6 +288,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(Client.calls, 1)   # cached for 60 s
         main._top_movers_cache.clear()
 
+    def test_backtest_endpoints_require_auth_and_validate(self):
+        from unittest import mock
+        self.assertEqual(self.client.get("/api/backtest").status_code, 401)
+        self.assertEqual(self.client.post("/api/backtest/run", json={"days": 7}).status_code, 401)
+        self.assertEqual(self.client.get("/api/backtest", auth=self.auth).json()["status"], "idle")
+        with mock.patch.object(main, "_autotrader", None):
+            self.assertEqual(self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7}).status_code, 503)
+
     def test_strategy_profile_requires_auth(self):
         self.assertEqual(self.client.get("/api/strategy/profile").status_code, 401)
         self.assertEqual(self.client.put("/api/strategy/profile", json={}).status_code, 401)

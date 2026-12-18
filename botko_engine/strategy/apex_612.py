@@ -141,6 +141,7 @@ class Apex612Strategy:
     def __init__(self, candle_reader: Callable[[str, str, int], dict], settings: Apex612Settings | None = None, state_store=None):
         self.candle_reader = candle_reader
         self.settings = settings or Apex612Settings()
+        self.clock: Callable[[], float] = time.time   # replaced by the candle clock in backtests
         self.last_trade_time: dict[str, float] = {}
         self.last_buy_candle: dict[str, str] = {}
         self.last_sell_candle: dict[str, str] = {}
@@ -289,7 +290,7 @@ class Apex612Strategy:
         if after_sell and zones and (curr <= max(x[1] for x in zones) or prev <= max(x[1] for x in zones)):
             self.rsi_was_below_buy[coin] = True
         cooldown = max(0.0, float(s.reentry_cooldown_sec))
-        since = time.time() - self.last_trade_time.get(coin, 0.0)
+        since = self.clock() - self.last_trade_time.get(coin, 0.0)
         buy = False
         block = ""
         if not s.rsi_enabled:
@@ -430,7 +431,7 @@ class Apex612Strategy:
         """Record a BUY only after its OKX fills have been reconciled and stored."""
         coin = symbol.split("-")[0].upper()
         was_active = coin in self.active_positions
-        self.last_trade_time[coin] = time.time()
+        self.last_trade_time[coin] = self.clock()
         if candle_ts:
             self.last_buy_candle[coin] = candle_ts
         # A filled BUY consumes the post-exit fresh-signal gate.
@@ -447,7 +448,7 @@ class Apex612Strategy:
     def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
         """Record a SELL only after its OKX fills have been reconciled and stored."""
         coin = symbol.split("-")[0].upper()
-        self.last_trade_time[coin] = time.time()
+        self.last_trade_time[coin] = self.clock()
         # A manual / live-stop sell has no candle: use the newest evaluated one.
         candle_ts = candle_ts or str((self.last_signal.get(coin) or self.last_signal.get(symbol.split("-")[0]) or {})
                                      .get("signal_candle_ts") or "")

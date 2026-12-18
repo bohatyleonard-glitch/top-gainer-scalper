@@ -1,0 +1,218 @@
+"""Replay the bot's own strategies on past OKX candles (read-only, never orders).
+
+Every strategy is a fresh instance with the owner's current settings and reads the
+candles through the same ``candle_reader`` interface as the live bot, so BUY/SELL
+rules are exactly the live ones. Approximations (stated in the result):
+
+* a BUY fills at the open of the candle after the signal candle (the bot buys
+  within seconds of the close); a SELL signal on a closed candle likewise;
+* stops between candles (live stop / ATR / take-profit) fill at the stop price,
+  or at the open when the candle opened through it; a stop is assumed to hit
+  before a take-profit inside the same candle (conservative);
+* one position per pair (entry mode B add-ons are not simulated);
+* a taker fee is charged on both sides; no slippage beyond that.
+"""
+from __future__ import annotations
+
+import copy
+import time
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Callable, Iterable
+
+from botko_engine.positions.exit_manager import ExitManager
+from botko_engine.positions.manager import Position
+
+TF_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
+         "1h": 3_600_000, "2h": 7_200_000, "4h": 14_400_000, "1d": 86_400_000}
+DEFAULT_FEE_PCT = 0.1      # OKX SPOT taker fee, regular tier
+WINDOW = 300               # candles a strategy reads per evaluation (as live)
+
+
+class _MemoryStore:
+    """Strategy state store for ExitManager, kept in memory for one replay."""
+
+    def __init__(self):
+        self.states: dict[str, dict[str, dict]] = {}
+
+    def load_strategy_states(self, namespace):
+        return {k: dict(v) for k, v in self.states.get(namespace, {}).items()}
+
+    def save_strategy_state(self, namespace, key, state, updated_at_ms=None):
+        self.states.setdefault(namespace, {})[key] = dict(state)
+
+
+@dataclass
+class _Open:
+    entry: float          # fill price
+    cost_price: float     # entry incl. buy fee (bot's cost basis)
+    opened_ms: int
+    signal_ts: str
+    reason: str
+
+
+def _row(c: list) -> dict:
+    return {"ts": int(c[0]), "open": float(c[1]), "high": float(c[2]), "low": float(c[3]), "close": float(c[4])}
+
+
+def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
+           exits: ExitManager | None = None, fee_pct: float = DEFAULT_FEE_PCT,
+           warmup: int = WINDOW - 1, yield_every: int = 0) -> dict[str, Any]:
+    """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only."""
+    tf = str(timeframe).lower()
+    tf_ms = TF_MS.get(tf, 900_000)
+    fee = fee_pct / 100
+    state = {"cur": 0}
+
+    def reader(inst, bar, limit):
+        end = state["cur"] + 1
+        rows = candles[max(0, end - min(int(limit), WINDOW)):end]
+        return {"code": "0", "data": [list(r[:8]) + ["1"] for r in reversed(rows)]}
+
+    strategy.candle_reader = reader
+    if hasattr(strategy, "clock"):
+        strategy.clock = lambda: (int(candles[state["cur"]][0]) + tf_ms) / 1000
+    has_own_exits = callable(getattr(strategy, "exit_decision", None))
+    trades: list[dict] = []
+    pos: _Open | None = None
+
+    def close(exit_price: float, reason: str, at_ms: int):
+        nonlocal pos
+        net = exit_price * (1 - fee)
+        pct = (net / pos.cost_price - 1) * 100
+        trades.append({"entry": pos.entry, "exit": exit_price, "pct": round(pct, 3), "reason": reason,
+                       "buy_reason": pos.reason, "opened_ms": pos.opened_ms, "closed_ms": at_ms,
+                       "minutes": round((at_ms - pos.opened_ms) / 60_000)})
+        strategy.mark_sell(instrument, str(candles[state["cur"]][0]))
+        pos = None
+
+    for cur in range(max(warmup, 1), len(candles) - 1):
+        state["cur"] = cur
+        if yield_every and cur % yield_every == 0:
+            time.sleep(0)   # let the live bot's thread run
+        nxt = _row(candles[cur + 1])
+        if pos is not None:
+            position = Position(instrument=instrument, base_currency=instrument.split("-")[0],
+                                quote_currency="USDC", quantity=Decimal("1"),
+                                average_entry_price=Decimal(str(pos.cost_price)),
+                                remaining_cost_usdc=Decimal(str(pos.cost_price)), opened_at_ms=pos.opened_ms,
+                                last_fill_at_ms=pos.opened_ms, buy_fills=1, sell_fills=0)
+            if has_own_exits:
+                d = strategy.exit_decision(position, tf)
+                if d.get("reason"):
+                    close(nxt["open"], str(d["reason"]), nxt["ts"])
+                    continue
+                stop, tp = d.get("live_stop"), d.get("live_take_profit")
+                if stop is not None and nxt["low"] <= float(stop):
+                    close(min(float(stop), nxt["open"]), "LIVE_STOP", nxt["ts"])
+                elif tp is not None and nxt["high"] >= float(tp):
+                    close(max(float(tp), nxt["open"]), "TAKE_PROFIT", nxt["ts"])
+                continue
+            # APEX: protective exits of the ExitManager + RSI sell, as in the live bot.
+            c = candles[cur]
+            stop = pos.cost_price * (1 - float(exits.settings.stop_loss_pct) / 100)
+            if int(c[0]) >= pos.opened_ms:
+                try:
+                    decision = exits.evaluate(position, {"timestamp_ms": int(c[0]), "high": c[2], "low": c[3],
+                                                         "close": c[4], "confirm": "1"})
+                except ValueError:
+                    decision = None
+                if decision is not None and decision.action == "EXIT_SIGNAL":
+                    close(nxt["open"], decision.reason, nxt["ts"])
+                    continue
+                if decision is not None and decision.stop_price is not None:
+                    stop = float(decision.stop_price)
+            ev = strategy.evaluate(instrument, tf)
+            if ev.get("sell"):
+                close(nxt["open"], "RSI_SELL", nxt["ts"])
+            elif nxt["low"] <= stop:
+                close(min(stop, nxt["open"]), "LIVE_STOP", nxt["ts"])
+            continue
+        ev = strategy.evaluate(instrument, tf)
+        if ev.get("buy"):
+            entry = nxt["open"]
+            pos = _Open(entry=entry, cost_price=entry * (1 + fee), opened_ms=nxt["ts"],
+                        signal_ts=str(ev.get("signal_candle_ts") or candles[cur][0]),
+                        reason=str(ev.get("buy_zone") or "BUY"))
+            strategy.mark_buy(instrument, pos.signal_ts)
+    open_trade = None
+    if pos is not None:
+        last = float(candles[-1][4])
+        open_trade = {"entry": pos.entry, "last": last,
+                      "pct": round((last * (1 - fee) / pos.cost_price - 1) * 100, 3)}
+    return summarize(trades, open_trade)
+
+
+def summarize(trades: list[dict], open_trade: dict | None = None) -> dict[str, Any]:
+    pcts = [t["pct"] for t in trades]
+    wins = [p for p in pcts if p > 0]
+    losses = [p for p in pcts if p <= 0]
+    equity, peak, max_dd = 0.0, 0.0, 0.0
+    for p in pcts:
+        equity += p
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+    return {
+        "trades": len(pcts), "wins": len(wins),
+        "win_rate_pct": round(len(wins) / len(pcts) * 100, 1) if pcts else None,
+        "total_pct": round(sum(pcts), 2), "avg_pct": round(sum(pcts) / len(pcts), 3) if pcts else None,
+        "best_pct": round(max(pcts), 2) if pcts else None, "worst_pct": round(min(pcts), 2) if pcts else None,
+        "profit_factor": (round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None),
+        "max_drawdown_pct": round(max_dd, 2),
+        "avg_minutes": round(sum(t["minutes"] for t in trades) / len(trades)) if trades else None,
+        "open_trade": open_trade, "last_trades": trades[-5:],
+    }
+
+
+def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], timeframe: str, *,
+        exit_settings=None, fee_pct: float = DEFAULT_FEE_PCT, progress: Callable[[int, int], None] | None = None,
+        yield_every: int = 25) -> dict[str, Any]:
+    """Replay every strategy on every pair and rank them (the advisor)."""
+    results: dict[str, dict[str, dict]] = {}
+    total = len(pairs) * len(factories)
+    done = 0
+    for instrument, candles in pairs.items():
+        results[instrument] = {}
+        for key, factory in factories.items():
+            exits = ExitManager(_MemoryStore(), copy.deepcopy(exit_settings), namespace="BACKTEST") \
+                if exit_settings is not None else None
+            try:
+                results[instrument][key] = replay(instrument, candles, factory(), timeframe, exits=exits,
+                                                  fee_pct=fee_pct, yield_every=yield_every)
+            except Exception as exc:     # one broken pair/strategy must not stop the report
+                results[instrument][key] = {"error": f"{type(exc).__name__}: {exc}"[:200], "trades": 0}
+            done += 1
+            if progress:
+                progress(done, total)
+    return {"pairs": results, "strategies": rank_strategies(results), "advice": advise(results)}
+
+
+def rank_strategies(results: dict[str, dict[str, dict]]) -> list[dict]:
+    keys = sorted({k for per in results.values() for k in per})
+    out = []
+    for key in keys:
+        rows = [per[key] for per in results.values() if key in per and "error" not in per[key]]
+        trades = sum(r["trades"] for r in rows)
+        wins = sum(r["wins"] for r in rows)
+        total = sum(r["total_pct"] for r in rows)
+        out.append({"strategy": key, "trades": trades, "wins": wins,
+                    "win_rate_pct": round(wins / trades * 100, 1) if trades else None,
+                    "total_pct": round(total, 2), "avg_pct": round(total / trades, 3) if trades else None,
+                    "pairs_positive": sum(1 for r in rows if r["total_pct"] > 0),
+                    "pairs": len(rows)})
+    return sorted(out, key=lambda r: r["total_pct"], reverse=True)
+
+
+def advise(results: dict[str, dict[str, dict]], min_trades: int = 2) -> list[dict]:
+    """Best strategy per pair: highest total % with at least ``min_trades`` trades."""
+    advice = []
+    for instrument, per in results.items():
+        ok = [(k, r) for k, r in per.items() if "error" not in r and r["trades"] >= min_trades]
+        if not ok:
+            advice.append({"instrument": instrument, "strategy": None, "note": "málo obchodov na vyhodnotenie"})
+            continue
+        key, best = max(ok, key=lambda kr: (kr[1]["total_pct"], kr[1]["win_rate_pct"] or 0))
+        advice.append({"instrument": instrument, "strategy": key, "total_pct": best["total_pct"],
+                       "trades": best["trades"], "win_rate_pct": best["win_rate_pct"],
+                       "note": "zisková" if best["total_pct"] > 0 else "žiadna stratégia tu nebola zisková"})
+    return sorted(advice, key=lambda a: a.get("total_pct") or -1e9, reverse=True)

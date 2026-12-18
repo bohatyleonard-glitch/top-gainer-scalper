@@ -287,6 +287,17 @@ class OKXClient:
         instrument = self.require_allowed_usdc_spot_pair(instrument)
         return self._request("GET", "/api/v5/market/ticker", params={"instId": instrument}, demo_market=demo)
 
+    def get_history_candles(self, instrument: str, bar: str = "15m", *, after: str | None = None,
+                            limit: int = 100) -> dict:
+        """Older LIVE candles (newest first), before the ``after`` timestamp. Read-only."""
+        instrument = self.require_allowed_usdc_spot_pair(instrument)
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("History candle limit must be between 1 and 100.")
+        params = {"instId": instrument, "bar": bar, "limit": int(limit)}
+        if after:
+            params["after"] = str(after)
+        return self._request("GET", "/api/v5/market/history-candles", params=params)
+
     def get_spot_tickers(self, *, demo: bool = False) -> dict:
         """All SPOT tickers in one request: LIVE by default, ``demo=True`` the DEMO books."""
         return self._request("GET", "/api/v5/market/tickers", params={"instType": "SPOT"}, demo_market=demo)

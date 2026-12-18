@@ -110,6 +110,8 @@ body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sa
 .movers{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:0 16px 8px}
 .movers .mvh{font:800 11px var(--mono);letter-spacing:.08em;margin:4px 0 6px}
 @media(max-width:900px){.movers{grid-template-columns:1fr}}
+.bar{height:6px;border-radius:6px;background:var(--line);overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .4s}
+#backtest .tbl+.tbl{border-top:1px solid var(--line)}
 .allst{display:flex;gap:4px;flex-wrap:wrap;min-width:150px;max-width:210px}
 .allst .st{font:600 10px var(--mono);padding:3px 6px;border-radius:6px;white-space:nowrap;cursor:help;opacity:.8}
 .allst .st b{font-weight:800;margin-right:2px}.allst .st.act{opacity:1;outline:1.5px solid currentColor;outline-offset:1px}
@@ -198,6 +200,22 @@ details.adv[open] summary{margin-bottom:10px}
      <div><div class="mvh down">▼ NAJVIAC KLESAJÚ</div><div class="tbl"><table><thead><tr><th>#</th><th>PÁR</th><th class="r">24H</th><th class="r">CENA</th><th class="r">OBJEM 24H</th></tr></thead><tbody id="mv-losers"><tr><td colspan="5" class="empty">Načítavam…</td></tr></tbody></table></div></div>
     </div>
     <div class="pb" style="padding-top:0"><div class="help">Iba čítanie skutočného trhu OKX, nič sa nekupuje. Zmena za posledných 24 h, bez stablecoinov a bez párov s objemom pod 50 000. Značka BOT = pár je v zozname bota (dá sa obchodovať a ručne kúpiť).</div><div class="msg" id="mv-msg"></div></div>
+   </section>
+
+   <section class="panel" id="backtest">
+    <div class="ph"><h3>VYHODNOTENIE STRATÉGIÍ · PORADCA</h3>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="bt-meta">—</span>
+      <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="7" selected>7 dní</option><option value="14">14 dní</option></select>
+      <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button></div></div>
+    <div class="pb">
+     <div class="msg" id="bt-msg">Bot prehrá všetky 4 stratégie s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a pre každý pár odporučí najlepšiu. Nič sa nekupuje. Trvá to niekoľko minút.</div>
+     <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
+    </div>
+    <div id="bt-out" style="display:none">
+     <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th></tr></thead><tbody id="bt-strats"></tbody></table></div>
+     <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
+     <div class="pb"><div class="help" id="bt-note"></div></div>
+    </div>
    </section>
 
 
@@ -622,6 +640,43 @@ async function loadMovers(manual){const q=$('mv-quote').value||'USDC';
   moverRows('mv-gainers',d.gainers);moverRows('mv-losers',d.losers);
   $('mv-meta').textContent=(d.pairs_checked||0)+' párov '+q+' · '+new Date(d.updated_at_ms).toLocaleTimeString('sk-SK');$('mv-msg').textContent='';}
  catch(e){$('mv-msg').textContent='Top pohyby sa nepodarilo načítať ('+e.message+').';}}
+let btTimer=null;
+const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA'];
+function pctCell(v){return td(v==null?'—':signed(v,' %'),'r num '+cls(v));}
+function renderBacktest(st){
+ const run=st.status==='running';$('bt-run').disabled=run;
+ $('bt-bar').style.display=run?'':'none';
+ if(run){const p=st.total?Math.round(100*st.done/st.total):0;$('bt-fill').style.width=p+'%';
+  $('bt-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · môžeš pokojne robiť niečo iné.';}
+ else if(st.status==='error'){$('bt-msg').textContent='Vyhodnotenie zlyhalo: '+(st.error||'neznáma chyba');}
+ if(st.status!=='done'||!st.result){if(!run&&st.status!=='error')$('bt-out').style.display='none';return;}
+ const r=st.result;$('bt-out').style.display='';
+ $('bt-meta').textContent=st.days+' dní · '+st.timeframe+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
+ $('bt-msg').textContent='Hotovo. Výsledky sú v percentách z jedného obchodu (napr. 100 USDC → +1 % = +1 USDC), po poplatkoch '+st.fee_pct+' % pri nákupe aj predaji.';
+ const sb=$('bt-strats');sb.innerHTML='';
+ (r.strategies||[]).forEach((x,i)=>{const tr=document.createElement('tr');
+  const c=document.createElement('td');c.appendChild(badge((STRAT_SHORT[x.strategy]||x.strategy)+(i===0&&x.total_pct>0?' ★':''),x.total_pct>0?'b-buy':'b-wait'));tr.appendChild(c);
+  tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
+  tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));sb.appendChild(tr);});
+ const ab=$('bt-advice');ab.innerHTML='';const rowsBy={};((scanData&&scanData.rows)||[]).forEach(x=>rowsBy[x.instrument]=x);
+ (r.advice||[]).forEach(a=>{const tr=document.createElement('tr');tr.appendChild(pairCell(a.instrument));
+  const c=document.createElement('td');
+  if(a.strategy){c.appendChild(badge(STRAT_SHORT[a.strategy]||a.strategy,a.total_pct>0?'b-buy':'b-wait'));if(a.total_pct<=0){const m=document.createElement('small');m.className='muted';m.textContent=' '+a.note;c.appendChild(m);}}
+  else{c.textContent=a.note;c.className='muted';}
+  tr.appendChild(c);tr.appendChild(pctCell(a.total_pct));tr.appendChild(td(a.trades==null?'—':String(a.trades),'r num'));
+  tr.appendChild(td(a.win_rate_pct==null?'—':a.win_rate_pct+' %','r num'));
+  const live=a.strategy&&rowsBy[a.instrument]&&rowsBy[a.instrument].strategies?rowsBy[a.instrument].strategies[a.strategy]:null;
+  tr.appendChild(tdNode(live?badge(live.signal||'—',signalKind(live.signal)):document.createTextNode('—')));
+  const per=(r.pairs||{})[a.instrument]||{};
+  BT_KEYS.forEach(k=>{const x=per[k];const cell=pctCell(x&&!x.error?x.total_pct:null);if(x&&!x.error)cell.title=x.trades+' obchodov · úspešnosť '+(x.win_rate_pct??'—')+' % · najhorší '+(x.worst_pct??'—')+' %';if(k===a.strategy)cell.style.fontWeight='800';tr.appendChild(cell);});
+  ab.appendChild(tr);});
+ $('bt-note').textContent='Ako čítať: SPOLU = súčet % všetkých obchodov za obdobie. Odporúčaná stratégia = najvyšší súčet pri aspoň 2 obchodoch. SIGNÁL TERAZ = čo tá stratégia hovorí práve teraz (zo skenera). Zjednodušenia: nákup a predaj za otváraciu cenu nasledujúcej sviečky, stop-loss za cenu stopu, jedna pozícia na pár, bez sklzu. Minulé výsledky nezaručujú budúce – ber to ako porovnanie stratégií, nie sľub zisku.'
+  +((st.missing||[]).length?' Bez dát: '+st.missing.join(', ')+'.':'');}
+async function loadBacktest(){try{const st=await getJSON('/api/backtest');renderBacktest(st);
+ clearTimeout(btTimer);if(st.status==='running')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+').';}}
+async function runBacktest(){$('bt-run').disabled=true;
+ try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value)})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
+ catch(e){$('bt-run').disabled=false;$('bt-msg').textContent='Spustenie zlyhalo: '+e.message;}}
 async function loadScanner(){try{scanData=await getJSON('/api/scanner');renderScanner();clearLoadError('signals-msg','Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.');}catch(e){$('signals-msg').textContent='Skener sa nepodarilo načítať ('+e.message+').';}}
 async function refreshScanner(){
  $('signals-msg').textContent='Kontrolujem všetky páry na živom trhu… (iba čítanie, nič sa nekupuje)';
@@ -859,6 +914,6 @@ async function manualSell(x){
  catch(e){manAlert('Predaj neodoslaný: '+e.message);}
 }
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
-refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();loadMovers();setInterval(loadMovers,60000);
+refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();loadMovers();setInterval(loadMovers,60000);loadBacktest();
 setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);setInterval(loadScanner,20000);
 </script></body></html>
