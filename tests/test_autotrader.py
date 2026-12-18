@@ -200,6 +200,31 @@ class AutoTraderTests(unittest.TestCase):
         self.assertEqual(len(sell), 1, sent)
         self.assertIn("po kúskoch", sell[0])
 
+    def test_pause_blocks_new_buys_but_still_sells(self):
+        trader, _ = self.make_trader()
+        sent = []
+        trader.notifier = sent.append
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()
+        trader.set_paused(True)
+        self.assertTrue(trader.status()["paused"])
+        self.assertIn("PAUZA", sent[-1])
+        self.orders._last_submit_monotonic = 0.0
+        trader.manual_sell(PAIR)                     # selling still works while paused
+        trader.run_cycle()
+        self.assertIsNone(trader.positions.get_open_position(PAIR))
+        placed = len(self.okx.placed)
+        self.next_candle()
+        self.rsi = (34.0, 36.0)                      # fresh BUY signal is ignored
+        result = trader.run_cycle()
+        self.assertEqual(len(self.okx.placed), placed)
+        self.assertIn("Pauza", result["signals"][PAIR]["block_reason"])
+        trader.set_paused(False)
+        self.assertFalse(trader.status()["paused"])
+
     def test_broken_notifier_never_breaks_trading(self):
         trader, _ = self.make_trader()
 

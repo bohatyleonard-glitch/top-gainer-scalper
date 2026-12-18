@@ -301,6 +301,10 @@ class AutoTraderSwitchRequest(BaseModel):
     confirmation: str = Field(default="", max_length=80)
 
 
+class AutoTraderPauseRequest(BaseModel):
+    paused: bool
+
+
 class ExitPreviewRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     timeframe: str = Field(default="15m", pattern="^(3m|5m|8m|10m|15m|30m|1H|2H|4H|1h|2h|4h)$")
@@ -872,6 +876,16 @@ def autotrader_enable(payload: AutoTraderSwitchRequest, _: str = Depends(require
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse({"status": "enabled", **_autotrader.status()}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/autotrader/pause")
+def autotrader_pause(payload: AutoTraderPauseRequest, _: str = Depends(require_dashboard_auth)):
+    """Pause only new automatic BUYs; exits and manual trades keep working."""
+    if _autotrader is None:
+        raise HTTPException(status_code=503, detail="Auto-trader nie je inicializovaný.")
+    _autotrader.set_paused(bool(payload.paused))
+    return JSONResponse({"status": "paused" if payload.paused else "running", **_autotrader.status()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/autotrader/disable")
