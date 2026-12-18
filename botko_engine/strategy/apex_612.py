@@ -31,6 +31,11 @@ class Apex612Settings:
     require_fresh_buy_after_exit: bool = True
     reentry_cooldown_sec: float = 120.0
     rsi_15m_filter_enabled: bool = True
+    # Entry mode A: one BUY per flat-position cycle (lowest crossed zone).
+    # Entry mode B: up to one BUY per enabled zone, strictly in order
+    # BUY1 -> BUY2 -> BUY3. Entry n is triggered only by a crossover of zone n
+    # and only after entry n-1 has a reconciled fill (see mark_buy).
+    entry_mode: str = "A"
 
     def validate(self) -> None:
         if not 2 <= int(self.rsi_len) <= 100:
@@ -41,6 +46,8 @@ class Apex612Settings:
             raise ValueError("Nepodporovaný typ sviečok.")
         if str(self.rsi_smooth_type).upper() not in {"SMA", "EMA", "RMA"}:
             raise ValueError("Nepodporovaný RSI smoothing.")
+        if str(self.entry_mode).upper() not in {"A", "B"}:
+            raise ValueError("Režim vstupov musí byť A alebo B.")
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -130,8 +137,12 @@ class Apex612Strategy:
         self.awaiting_fresh_buy: dict[str, bool] = {}
         self.rsi_was_below_buy: dict[str, bool] = {}
         self.active_positions: set[str] = set()
+        self.entries_filled: dict[str, int] = {}
         self.last_signal: dict[str, dict] = {}
         self.state_store = state_store
+        # Optional callable(instrument, Decimal quantity) -> True when the
+        # remaining quantity is untradeable dust. Dust does not keep a coin active.
+        self.dust_checker: Callable[[str, Any], bool] | None = None
         self._restore_persistent_state()
 
     def _restore_persistent_state(self) -> None:
@@ -153,6 +164,10 @@ class Apex612Strategy:
                     self.last_sell_candle[coin] = str(state["last_sell_candle"])
                 self.awaiting_fresh_buy[coin] = bool(state.get("awaiting_fresh_buy", False))
                 self.rsi_was_below_buy[coin] = bool(state.get("rsi_was_below_buy", False))
+                try:
+                    self.entries_filled[coin] = max(0, int(state.get("entries_filled") or 0))
+                except (TypeError, ValueError):
+                    self.entries_filled[coin] = 0
         self.refresh_active_positions()
 
     def _persist_coin_state(self, coin: str) -> None:
@@ -167,6 +182,7 @@ class Apex612Strategy:
             "last_sell_candle": self.last_sell_candle.get(coin, ""),
             "awaiting_fresh_buy": bool(self.awaiting_fresh_buy.get(coin, False)),
             "rsi_was_below_buy": bool(self.rsi_was_below_buy.get(coin, False)),
+            "entries_filled": int(self.entries_filled.get(coin, 0)),
         })
 
     def refresh_active_positions(self) -> None:
@@ -187,6 +203,8 @@ class Apex612Strategy:
             if not amount.is_finite():
                 raise ValueError(f"Invalid persisted strategy position for {instrument}")
             if amount > 0:
+                if self.dust_checker is not None and self.dust_checker(str(instrument).upper(), amount):
+                    continue
                 active.add(str(instrument).split("-")[0].upper())
         self.active_positions = active
 
@@ -262,21 +280,37 @@ class Apex612Strategy:
         elif not zones:
             block = "Všetky 3 BUY hladiny sú vypnuté"
         elif crossed:
-            if coin in self.active_positions:
+            mode_b = str(s.entry_mode).upper() == "B"
+            active = coin in self.active_positions
+            if active and not mode_b:
                 block = "Token už je nakúpený"
+            elif active:
+                filled = int(self.entries_filled.get(coin, 0))
+                if filled >= len(zones):
+                    block = "Režim B: všetky BUY stupne sú už nakúpené"
+                elif zones[filled] not in crossed:
+                    block = f"Režim B: čakám na pretnutie {zones[filled][0]}"
+                elif self.last_buy_candle.get(coin) == candle_ts:
+                    block = "Na tejto sviečke už bol BUY"
+                elif since < cooldown:
+                    block = f"Pauza po obchode ({int(cooldown - since)}s)"
+                else:
+                    matched = zones[filled]
+                    buy = True
+            elif mode_b and zones[0] not in crossed:
+                block = f"Režim B: prvý nákup iba pri pretnutí {zones[0][0]}"
             elif self.last_buy_candle.get(coin) == candle_ts:
                 block = "Čakám na nový RSI BUY signál po predaji"
             elif s.require_fresh_buy_after_exit and self.awaiting_fresh_buy.get(coin, False):
+                # The gate is consumed in mark_buy() after a reconciled fill,
+                # never by a signal that did not become a filled order.
                 if self.rsi_was_below_buy.get(coin, False) and since >= cooldown:
-                    self.awaiting_fresh_buy[coin] = False
-                    self.rsi_was_below_buy[coin] = False
                     buy = True
                 else:
                     block = "Po predaji čakám na pokles RSI pod BUY hladinu a nový BUY"
             elif since < cooldown:
                 block = f"Pauza po obchode ({int(cooldown - since)}s)"
             else:
-                self.rsi_was_below_buy[coin] = False
                 buy = True
         if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
             c15 = self._candles(symbol, "15m")
@@ -309,7 +343,14 @@ class Apex612Strategy:
             and self.last_sell_candle.get(coin) != candle_ts
         )
         if coin in self.active_positions:
-            signal = "SELL" if sell else "HOLD"
+            if sell:
+                buy = False
+                signal = "SELL"
+            elif buy and not exit_only_for_active:
+                signal = "BUY"
+            else:
+                buy = False
+                signal = "HOLD"
         elif buy and not exit_only_for_active:
             signal = "BUY"
         elif block:
@@ -331,6 +372,8 @@ class Apex612Strategy:
             "rsi": curr,
             "rsi_previous": prev,
             "timeframe": tf,
+            "entry_mode": str(s.entry_mode).upper(),
+            "entries_filled": int(self.entries_filled.get(coin, 0)) if coin in self.active_positions else 0,
             "strategy": "APEX 6.12 RSI 3 ZONES",
         }
         self.last_signal[coin] = result
@@ -340,9 +383,14 @@ class Apex612Strategy:
     def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
         """Record a BUY only after its OKX fills have been reconciled and stored."""
         coin = symbol.split("-")[0].upper()
+        was_active = coin in self.active_positions
         self.last_trade_time[coin] = time.time()
         if candle_ts:
             self.last_buy_candle[coin] = candle_ts
+        # A filled BUY consumes the post-exit fresh-signal gate.
+        self.awaiting_fresh_buy[coin] = False
+        self.rsi_was_below_buy[coin] = False
+        self.entries_filled[coin] = (int(self.entries_filled.get(coin, 0)) if was_active else 0) + 1
         if self.state_store is None:
             # In isolated unit tests without persistence, retain the explicit state transition.
             self.active_positions.add(coin)
@@ -362,6 +410,8 @@ class Apex612Strategy:
             self.active_positions.discard(coin)
         else:
             self.refresh_active_positions()
+        if coin not in self.active_positions:
+            self.entries_filled[coin] = 0
         self._persist_coin_state(coin)
 
     def _result(self, symbol: str, signal: str, note: str, **extra) -> dict:

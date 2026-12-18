@@ -1,4 +1,8 @@
-"""Guarded OKX DEMO SPOT order execution; no strategy or automatic signals."""
+"""Guarded OKX DEMO SPOT order execution.
+
+Manual dashboard orders use the BKO clOrdId prefix; the DEMO auto-trader uses
+BKS so strategy-owned positions can be rebuilt from the fill ledger.
+"""
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import secrets
 import time
@@ -27,6 +31,14 @@ def _fmt(value: Decimal) -> str:
     return format(value, "f")
 
 
+# OKX: "Order does not exist".
+OKX_ORDER_NOT_FOUND = "51603"
+# An intent without ordId is treated as never accepted only when OKX reports
+# it missing well after the POST deadline (OKX rejects requests past expTime).
+MISSING_ORDER_GRACE_MS = 120_000
+ALLOWED_CLIENT_ID_PREFIXES = {"BKO", "BKS"}
+
+
 class OrderOutcomeUnknown(OKXError):
     """POST outcome is uncertain; clOrdId must be reconciled before another order."""
 
@@ -36,8 +48,12 @@ class OrderOutcomeUnknown(OKXError):
 
 
 class OrderService:
-    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100"), state_store=None):
+    def __init__(self, okx_client, accounting_service, *, max_quote_per_order: Decimal = Decimal("100"), state_store=None,
+                 dust_value_usdc: Decimal = Decimal("1")):
         self.okx = okx_client
+        self.dust_value_usdc = Decimal(dust_value_usdc)
+        if not self.dust_value_usdc.is_finite() or self.dust_value_usdc < 0:
+            raise ValueError("dust_value_usdc must be a finite non-negative amount")
         self.accounting = accounting_service
         self.state_store = state_store
         self.max_quote_per_order = Decimal(max_quote_per_order)
@@ -59,8 +75,15 @@ class OrderService:
         instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
         if not client_order_id or len(client_order_id) > 32:
             raise ValueError("Neplatný clOrdId.")
-        payload = self.okx.get_order_by_client_id(instrument, client_order_id)
+        try:
+            payload = self.okx.get_order_by_client_id(instrument, client_order_id)
+        except OKXError as exc:
+            if getattr(exc, "code", None) == OKX_ORDER_NOT_FOUND:
+                return self._resolve_missing_order(instrument, client_order_id)
+            raise
         rows = payload.get("data") or []
+        if not rows:
+            return self._resolve_missing_order(instrument, client_order_id)
         if len(rows) != 1:
             return {"resolved": False, "mode": "DEMO", "instrument": instrument,
                     "clOrdId": client_order_id, "message": "OKX zatiaľ nevrátilo jednoznačný order. Neodosielaj nový príkaz."}
@@ -81,6 +104,25 @@ class OrderService:
                 "clOrdId": client_order_id, "ordId": order_id, "accounting": accounting,
                 "message": "Objednávka a účtovníctvo zosúladené." if complete else "Účtovníctvo ešte nie je úplné; ďalšie objednávky ostávajú zablokované."}
 
+    def _resolve_missing_order(self, instrument: str, client_order_id: str) -> dict:
+        """Close an intent whose order OKX reports as non-existent, after the grace period.
+
+        Without this an order that was never accepted (connection refused,
+        crash between persisting the intent and POST) would block all trading
+        forever. An intent that already received an ordId is never closed here.
+        """
+        intent = self.state_store.get_order_intent(client_order_id) if self.state_store is not None else None
+        now_ms = int(time.time() * 1000)
+        if (intent and not str(intent.get("order_id") or "")
+                and intent.get("status") in {"PENDING", "UNKNOWN"}
+                and now_ms - int(intent.get("created_at_ms") or now_ms) >= MISSING_ORDER_GRACE_MS):
+            self._mark_order_intent(client_order_id, "REJECTED", error_code="NOT_FOUND")
+            return {"resolved": True, "rejected": True, "mode": "DEMO", "instrument": instrument,
+                    "clOrdId": client_order_id,
+                    "message": "OKX order neexistuje ani po bezpečnostnej lehote; zámer uzavretý ako neodoslaný."}
+        return {"resolved": False, "mode": "DEMO", "instrument": instrument, "clOrdId": client_order_id,
+                "message": "OKX order zatiaľ nenašlo. Neodosielaj nový príkaz; kontrola sa zopakuje."}
+
     def reconcile_pending_order(self) -> dict | None:
         """Automatically reconcile the oldest persisted uncertain order; never submits an order."""
         if self.state_store is None:
@@ -94,7 +136,10 @@ class OrderService:
                 client_order_id=str(pending["client_order_id"]),
             )
 
-    def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+    def submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str,
+                         client_id_prefix: str = "BKO") -> dict:
+        if client_id_prefix not in ALLOWED_CLIENT_ID_PREFIXES:
+            raise ValueError("Neplatný prefix clOrdId.")
         with self._submission_lock:
             unresolved = self.state_store.get_unresolved_order_intent() if self.state_store is not None else None
             pending_id = (unresolved or {}).get("client_order_id") or self._pending_client_order_id
@@ -103,7 +148,12 @@ class OrderService:
             now = time.monotonic()
             if now - self._last_submit_monotonic < 2.0:
                 raise ValueError("Bezpečnostná pauza: medzi manuálnymi DEMO objednávkami počkaj aspoň 2 sekundy.")
-            return self._submit_limit_ioc(instrument=instrument, side=side, size=size, price=price)
+            return self._submit_limit_ioc(instrument=instrument, side=side, size=size, price=price,
+                                          client_id_prefix=client_id_prefix)
+
+    def submission_pause_remaining(self) -> float:
+        """Seconds until the global 2-second pause between submissions has elapsed."""
+        return max(0.0, 2.0 - (time.monotonic() - self._last_submit_monotonic))
 
     def _mark_order_intent(self, client_order_id: str, status: str, *, order_id: str = "", error_code: str = "") -> None:
         if status in {"PENDING", "UNKNOWN"}:
@@ -155,12 +205,15 @@ class OrderService:
 
         current_total = sum(position_values.values(), Decimal("0"))
         current_position = position_values.get(instrument, Decimal("0"))
+        # Untradeable leftovers (below the dust value) are still counted in
+        # exposure, but must not occupy an open-position slot forever.
+        counted_positions = {pair for pair, value in position_values.items() if value >= self.dust_value_usdc}
         if current_position + proposed_quote > max_position:
             raise ValueError(
                 f"BUY prekročí limit jednej pozície {max_position} USDC "
                 f"(aktuálne {current_position}, nová objednávka {proposed_quote})."
             )
-        if instrument not in position_values and len(position_values) >= max_open_positions:
+        if instrument not in counted_positions and len(counted_positions) >= max_open_positions:
             raise ValueError(f"Dosiahnutý maximálny počet otvorených pozícií: {max_open_positions}.")
         if current_total + proposed_quote > max_exposure:
             raise ValueError(
@@ -182,7 +235,8 @@ class OrderService:
             "market_prices": {pair: _fmt(price) for pair, price in market_prices.items()},
         }
 
-    def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
+    def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str,
+                          client_id_prefix: str = "BKO") -> dict:
         if self.state_store is not None:
             saved_limits = self.state_store.get_engine_settings()
             if saved_limits.get("max_order_usdc"):
@@ -228,7 +282,7 @@ class OrderService:
         if available < required:
             raise ValueError(f"Nedostatočný dostupný zostatok {currency}: {available}; potrebné približne {required}.")
 
-        client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
+        client_id = (client_id_prefix + secrets.token_hex(10).upper())[:32]
         created_at_ms = int(time.time() * 1000)
         if self.state_store is not None:
             if side == "buy":
@@ -239,6 +293,7 @@ class OrderService:
                     quote_amount=_fmt(quote_value),
                     market_prices=risk_snapshot["market_prices"],
                     created_at_ms=created_at_ms,
+                    dust_value_usdc=_fmt(self.dust_value_usdc),
                 )
             else:
                 self.state_store.create_order_intent(
@@ -249,6 +304,13 @@ class OrderService:
         # POST is intentionally never retried. Ambiguous outcomes persist and block later orders.
         try:
             ack = self.okx.place_limit_ioc_order(instrument, side, _fmt(normalized_size), _fmt(normalized_price), client_id)
+        except OKXError as exc:
+            if getattr(exc, "code", None) is not None:
+                # OKX answered with an application error: the order was not accepted.
+                self._mark_order_intent(client_id, "REJECTED", error_code=str(exc.code))
+                raise
+            self._mark_order_intent(client_id, "UNKNOWN")
+            raise OrderOutcomeUnknown(client_id) from exc
         except Exception as exc:
             self._mark_order_intent(client_id, "UNKNOWN")
             raise OrderOutcomeUnknown(client_id) from exc

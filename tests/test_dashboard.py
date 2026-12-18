@@ -172,6 +172,29 @@ class DashboardTests(unittest.TestCase):
             else:
                 os.environ["BOTKO_ORDER_EXECUTION_ENABLED"] = old
 
+    def test_autotrader_endpoints_require_auth(self):
+        self.assertEqual(self.client.get("/api/autotrader").status_code, 401)
+        self.assertEqual(self.client.post("/api/autotrader/enable", json={}).status_code, 401)
+        self.assertEqual(self.client.post("/api/autotrader/disable", json={}).status_code, 401)
+
+    def test_autotrader_enable_requires_exact_confirmation(self):
+        response = self.client.post("/api/autotrader/enable", auth=self.auth,
+                                    json={"confirmation": "yes please"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_autotrader_status_and_kill_switch_are_always_available(self):
+        status_response = self.client.get("/api/autotrader", auth=self.auth)
+        self.assertEqual(status_response.status_code, 200)
+        self.assertFalse(status_response.json()["active"])
+        response = self.client.post("/api/autotrader/disable", auth=self.auth, json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "disabled")
+
+    def test_dashboard_has_autotrader_kill_switch(self):
+        response = self.client.get("/", auth=self.auth)
+        self.assertIn("AUTOMATICKÉ DEMO OBCHODOVANIE", response.text)
+        self.assertIn("KILL SWITCH", response.text)
+
     def test_tax_export_requires_auth(self):
         response = self.client.get("/api/export-tax-csv")
         self.assertEqual(response.status_code, 401)

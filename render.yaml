@@ -15,6 +15,20 @@ services:
         value: DEMO
       - key: BOTKO_ORDER_EXECUTION_ENABLED
         value: "0"
+      - key: BOTKO_AUTO_TRADING_ENABLED
+        value: "0"
+      - key: BOTKO_AUTO_INSTRUMENTS
+        value: ""
+      - key: BOTKO_AUTO_TIMEFRAME
+        value: 15m
+      - key: BOTKO_AUTO_ORDER_USDC
+        value: "50"
+      - key: BOTKO_AUTO_ENTRY_MODE
+        value: A
+      - key: BOTKO_AUTO_MAX_SLIPPAGE_PCT
+        value: "0.5"
+      - key: BOTKO_DUST_USDC
+        value: "1"
       - key: BOTKO_MARKET_TYPE
         value: SPOT
       - key: BOTKO_QUOTE_CURRENCY

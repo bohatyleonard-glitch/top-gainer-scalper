@@ -580,7 +580,7 @@ class SQLiteStore:
 
     def create_buy_order_intent_with_reservation(
         self, *, client_order_id: str, instrument: str, quote_amount: str,
-        market_prices: dict[str, str], created_at_ms: int,
+        market_prices: dict[str, str], created_at_ms: int, dust_value_usdc: str = "0",
     ) -> None:
         """Atomically rebuild Botko exposure, validate reservations, and persist a BUY intent."""
         from decimal import Decimal, InvalidOperation
@@ -595,6 +595,7 @@ class SQLiteStore:
             return result
 
         proposed = amount(quote_amount, "quote_amount")
+        dust_value = amount(dust_value_usdc, "dust_value_usdc")
         pair = str(instrument).upper()
         prices = {str(key).upper(): amount(value, f"{key}.price")
                   for key, value in (market_prices or {}).items()}
@@ -676,7 +677,8 @@ class SQLiteStore:
 
                 if current_position + reserved_by_pair.get(pair, Decimal("0")) + proposed > max_position:
                     raise ValueError("BUY prekročí limit jednej pozície po započítaní čakajúcich rezervácií.")
-                active_pairs = set(open_balances) | reserved_pairs | {pair}
+                counted_open = {name for name, value in position_values.items() if value >= dust_value}
+                active_pairs = counted_open | reserved_pairs | {pair}
                 if len(active_pairs) > max_positions:
                     raise ValueError("BUY prekročí maximálny počet pozícií po započítaní rezervácií.")
                 if current_total + reserved_total + proposed > max_exposure:

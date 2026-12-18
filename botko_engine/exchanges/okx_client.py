@@ -14,7 +14,19 @@ from botko_engine.config import Settings
 
 
 class OKXError(RuntimeError):
-    """An HTTP, transport, or OKX application-level error."""
+    """An HTTP, transport, or OKX application-level error.
+
+    ``code`` is set only when OKX itself answered with a non-zero application
+    code. For order placement that means the exchange definitively did not
+    accept the order, unlike a timeout or HTTP failure whose outcome is unknown.
+    """
+
+    def __init__(self, message: str = "", *, code: str | None = None):
+        super().__init__(message)
+        self.code = code
+
+# Order POSTs carry this request deadline; OKX rejects a request received later.
+ORDER_REQUEST_EXPIRY_MS = 15_000
 
 
 class OKXClient:
@@ -88,6 +100,10 @@ class OKXClient:
                 # Required on every private DEMO request. Never inferred from credentials.
                 "x-simulated-trading": "1",
             })
+            if method == "POST" and path == "/api/v5/trade/order":
+                # A delayed/retransmitted order request must never execute late.
+                # This bounds the window in which an unknown POST can still appear.
+                headers["expTime"] = str(int(time.time() * 1000) + ORDER_REQUEST_EXPIRY_MS)
 
         # Only GET calls are retried. Mutating requests are sent once because a
         # timeout can leave the exchange outcome uncertain; blindly retrying may duplicate orders.
@@ -126,7 +142,10 @@ class OKXClient:
                 if retryable_method and code in {"50011", "50013"} and attempt < self.max_retries:
                     time.sleep(min(0.5 * (2 ** attempt), 4.0))
                     continue
-                raise OKXError(f"OKX API error {payload.get('code')}: {payload.get('msg', 'unknown error')}")
+                raise OKXError(
+                    f"OKX API error {payload.get('code')}: {payload.get('msg', 'unknown error')}",
+                    code=code,
+                )
             return payload
 
         raise OKXError(f"OKX request failed after retries: {last_error or 'temporary server error'}")

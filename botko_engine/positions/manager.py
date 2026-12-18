@@ -52,10 +52,14 @@ class Position:
 class PositionManager:
     """Derive open positions from Botko-tagged, fully reconciled fill rows."""
 
-    def __init__(self, state_store):
+    def __init__(self, state_store, *, prefixes: tuple[str, ...] = BOTKO_PREFIXES):
         if state_store is None or not callable(getattr(state_store, "list_fills", None)):
             raise ValueError("PositionManager vyžaduje SQLite store s list_fills().")
+        normalized = tuple(str(prefix).upper() for prefix in prefixes)
+        if not normalized or any(prefix not in BOTKO_PREFIXES for prefix in normalized):
+            raise ValueError("PositionManager povoľuje iba Botko prefixy BKO/BKS.")
         self.store = state_store
+        self.prefixes = normalized
 
     def list_open_positions(self) -> list[Position]:
         positions: dict[str, dict[str, Any]] = {}
@@ -68,7 +72,7 @@ class PositionManager:
             if not instrument.endswith("-USDC"):
                 continue
             client_id = str(fill.get("client_order_id", "")).upper()
-            if not client_id.startswith(BOTKO_PREFIXES):
+            if not client_id.startswith(self.prefixes):
                 continue
             side = str(fill.get("side", "")).lower()
             if side not in {"buy", "sell"}:

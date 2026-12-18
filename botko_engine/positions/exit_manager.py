@@ -66,8 +66,9 @@ class ExitDecision:
 class ExitManager:
     """Evaluate stops conservatively; candle highs affect the next candle, never the same one."""
 
-    def __init__(self, state_store, settings: ExitSettings | None = None):
+    def __init__(self, state_store, settings: ExitSettings | None = None, *, namespace: str = STATE_NAMESPACE):
         self.store = state_store
+        self.namespace = str(namespace)
         self.settings = settings or ExitSettings()
         self.settings.validate()
         if self.store is None or not callable(getattr(self.store, "load_strategy_states", None)):
@@ -93,7 +94,7 @@ class ExitManager:
             raise ValueError("OHLC sviečky je nekonzistentné.")
         entry = _number(position.average_entry_price, "average_entry_price", allow_zero=False)
 
-        states = self.store.load_strategy_states(STATE_NAMESPACE)
+        states = self.store.load_strategy_states(self.namespace)
         previous = states.get(instrument, {})
         # An additional BUY can change the weighted entry while the original
         # opened_at_ms remains unchanged. Peaks from the old cost basis must
@@ -155,7 +156,7 @@ class ExitManager:
             stop_price=best_stop, peak_price=max(previous_peak, high),
             observed_high=high, observed_low=low, candle_timestamp_ms=timestamp,
         )
-        self.store.save_strategy_state(STATE_NAMESPACE, instrument, {
+        self.store.save_strategy_state(self.namespace, instrument, {
             "opened_at_ms": int(position.opened_at_ms),
             "average_entry_price": format(entry, "f"),
             "peak_price": format(decision.peak_price, "f"),
