@@ -195,6 +195,49 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("AUTOMATICKÉ DEMO OBCHODOVANIE", response.text)
         self.assertIn("KILL SWITCH", response.text)
 
+    def test_live_dashboard_requires_auth(self):
+        self.assertEqual(self.client.get("/api/dashboard/live").status_code, 401)
+
+    def test_live_dashboard_positions_trades_and_pnl(self):
+        import time
+        from decimal import Decimal
+        from unittest import mock
+        from botko_engine.core.models import ExecutionFill
+        now = int(time.time() * 1000)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "live.sqlite3"))
+            rows = [("BTC-USDC", "buy", "0.001", "50000", "BKS1", now - 60_000),
+                    ("ETH-USDC", "buy", "0.01", "3000", "BKS2", now - 50_000),
+                    ("ETH-USDC", "sell", "0.01", "3100", "BKS3", now - 40_000),
+                    ("SOL-USDC", "buy", "1", "100", "BKO4", now - 30_000),
+                    ("XRP-USDC", "buy", "10", "1", "FOREIGN5", now - 20_000)]
+            for i, (inst, side, qty, px, cid, ts) in enumerate(rows):
+                store.insert_fill(ExecutionFill(
+                    "OKX", "DEMO", inst, f"o{i}", cid + "X", str(100 + i), side, Decimal(qty), Decimal(px),
+                    Decimal("0"), "USDC", ts, base_currency=inst.split("-")[0], quote_currency="USDC",
+                    net_base_qty=Decimal(qty)))
+            self.assertEqual(len(store.list_botko_fills()), 4)
+            self.assertEqual(store.list_botko_fills(limit=2)[0]["client_order_id"], "BKO4X")
+            prices = {"BTC-USDC": Decimal("51000"), "SOL-USDC": Decimal("90")}
+            with mock.patch.object(main, "_store", store), \
+                    mock.patch.object(main, "_ticker_last", lambda inst: prices.get(inst)):
+                response = self.client.get("/api/dashboard/live", auth=self.auth)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["mode"], "DEMO")
+        self.assertEqual(data["errors"], [])
+        by_pair = {p["instrument"]: p for p in data["positions"]}
+        self.assertEqual(set(by_pair), {"BTC-USDC", "SOL-USDC"})
+        self.assertEqual(by_pair["BTC-USDC"]["owner"], "AUTO")
+        self.assertEqual(by_pair["SOL-USDC"]["owner"], "MANUAL")
+        self.assertEqual(Decimal(by_pair["BTC-USDC"]["unrealized_pnl_usdc"]), Decimal("1.00"))
+        self.assertEqual(Decimal(by_pair["SOL-USDC"]["unrealized_pnl_usdc"]), Decimal("-10.00"))
+        self.assertEqual(len(data["recent_trades"]), 4)
+        self.assertEqual(Decimal(data["pnl"]["realized_total_usdc"]), Decimal("1.00"))
+        self.assertEqual(Decimal(data["pnl"]["unrealized_usdc"]), Decimal("-9.00"))
+        self.assertEqual(data["pnl"]["closed_sells"], 1)
+        self.assertEqual(data["pnl"]["winning_sells"], 1)
+
     def test_tax_export_requires_auth(self):
         response = self.client.get("/api/export-tax-csv")
         self.assertEqual(response.status_code, 401)
