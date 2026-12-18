@@ -25,7 +25,7 @@ class OrderServiceTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         store = SQLiteStore(os.path.join(tmp.name, "botko.sqlite3"))
         store.save_engine_settings({
-            "capital_usdc": "1000", "max_order_usdc": "1000",
+            "capital_usdc": "1000", "max_order_usdc": "100",
             "max_position_usdc": "1000", "max_exposure_usdc": "1000",
             "max_open_positions": "4",
         }, 1000)
@@ -116,7 +116,7 @@ class OrderServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
             store.save_engine_settings({
-                "capital_usdc": "2000", "max_order_usdc": "1000",
+                "capital_usdc": "2000", "max_order_usdc": "500",
                 "max_position_usdc": "500", "max_exposure_usdc": "1500",
                 "max_open_positions": "4",
             }, 1000)
