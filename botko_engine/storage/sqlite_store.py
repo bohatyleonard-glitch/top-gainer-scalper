@@ -710,6 +710,64 @@ class SQLiteStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def runtime_storage_diagnostics(self) -> dict:
+        """Read-only health summary for the persistent SQLite runtime state."""
+        from decimal import Decimal
+
+        database_exists = os.path.isfile(self.database_path)
+        database_size = os.path.getsize(self.database_path) if database_exists else 0
+        with closing(self.connect()) as conn:
+            integrity_rows = conn.execute("PRAGMA quick_check").fetchall()
+            integrity = [str(row[0]) for row in integrity_rows]
+            journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0])
+            reservations = conn.execute(
+                """SELECT instrument, quote_amount FROM order_reservations
+                WHERE account_mode='DEMO' AND exchange='OKX' AND status='ACTIVE'
+                ORDER BY instrument"""
+            ).fetchall()
+            unresolved = conn.execute(
+                """SELECT status, COUNT(*) AS count FROM order_intents
+                WHERE account_mode='DEMO' AND exchange='OKX' AND status IN ('PENDING','UNKNOWN')
+                GROUP BY status ORDER BY status"""
+            ).fetchall()
+            settings_rows = conn.execute(
+                """SELECT setting_key, setting_value FROM engine_settings
+                WHERE setting_key IN ('capital_usdc','max_order_usdc','max_position_usdc',
+                                      'max_exposure_usdc','max_open_positions')
+                ORDER BY setting_key"""
+            ).fetchall()
+
+        reserved_by_instrument: dict[str, Decimal] = {}
+        for row in reservations:
+            instrument = str(row["instrument"]).upper()
+            reserved_by_instrument[instrument] = (
+                reserved_by_instrument.get(instrument, Decimal("0"))
+                + Decimal(str(row["quote_amount"]))
+            )
+        unresolved_counts = {str(row["status"]): int(row["count"]) for row in unresolved}
+        return {
+            "database": {
+                "path": self.database_path,
+                "exists": database_exists,
+                "size_bytes": database_size,
+                "integrity_check": "ok" if integrity == ["ok"] else integrity,
+                "journal_mode": journal_mode,
+            },
+            "active_reservations": {
+                "count": len(reservations),
+                "total_quote_usdc": format(sum(reserved_by_instrument.values(), Decimal("0")), "f"),
+                "by_instrument_usdc": {
+                    key: format(value, "f") for key, value in sorted(reserved_by_instrument.items())
+                },
+            },
+            "unresolved_order_intents": {
+                "pending": unresolved_counts.get("PENDING", 0),
+                "unknown": unresolved_counts.get("UNKNOWN", 0),
+                "total": sum(unresolved_counts.values()),
+            },
+            "risk_settings": {str(row["setting_key"]): str(row["setting_value"]) for row in settings_rows},
+        }
+
     def create_order_intent(self, *, client_order_id: str, instrument: str, side: str, created_at_ms: int) -> None:
         """Persist a DEMO order intent before POST so unknown outcomes survive restarts."""
         with closing(self.connect()) as conn:

@@ -972,6 +972,7 @@ class AccountingService:
             "mode": "DEMO",
             "source": "OKX fills-history rows retained in Botko SQLite accounting_sync_queue",
             "queue": self.store.accounting_order_queue_summary(),
+            "runtime_storage": self.store.runtime_storage_diagnostics(),
             "raw_discovery_fill_rows": len(raw_rows),
             "raw_unique_instrument_trade_ids": len(raw_trade_keys),
             "raw_by_instrument": dict(sorted(raw_by_instrument.items())),
