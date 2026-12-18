@@ -354,6 +354,29 @@ class AutoTraderTests(unittest.TestCase):
         result = trader.run_cycle()
         self.assertEqual(result["reason"], "LIVE_STOP")
 
+    def test_scanner_shows_every_strategy_with_one_candle_download_per_pair(self):
+        from botko_engine.strategy.trend import HmaStrategy, PsarStrategy
+        trader, _ = self.make_trader()
+        calls = []
+        original = self.okx.get_candles
+
+        def counting(inst, bar, limit):
+            calls.append((inst, bar))
+            return original(inst, bar, limit)
+
+        self.okx.get_candles = counting
+        for key, cls in (("PSAR", PsarStrategy), ("HMA", HmaStrategy)):
+            trader.strategies[key] = cls(lambda inst, bar, limit: self.okx.get_candles(inst, bar, limit))
+        trader.strategies["APEX_RSI"].candle_reader = lambda inst, bar, limit: self.okx.get_candles(inst, bar, limit)
+        self.rsi = (34.0, 36.0)
+        row = trader.scan_market([PAIR])["rows"][0]
+        self.assertEqual(list(row["strategies"]), ["APEX_RSI", "PSAR", "HMA"])
+        self.assertTrue(row["strategies"]["APEX_RSI"]["active"])
+        self.assertIn("RSI 36.0", row["strategies"]["APEX_RSI"]["summary"])
+        self.assertIn(row["strategies"]["PSAR"]["signal"], {"WAIT", "BUY", "BLOCKED", "NO_DATA"})
+        self.assertEqual(len(calls), 1)          # shared by all three strategies
+        self.assertEqual(self.okx.placed, [])    # scanner never orders
+
     def test_psar_strategy_slot_and_live_take_profit(self):
         trader, _ = self.make_trader()
         sar = self._fake_volume_fib()

@@ -271,47 +271,33 @@ class AutoTrader:
             except ValueError:
                 positions = {}
             rows = []
-            for instrument in sorted(dict.fromkeys(str(i).upper() for i in instruments)):
-                row: dict[str, Any] = {"instrument": instrument,
-                                       "traded": instrument in self.config.instruments}
-                try:
-                    ev = self.strategy.evaluate(instrument, self.config.timeframe)
-                    row.update({
-                        "signal": str(ev.get("signal") or ""), "rsi": ev.get("rsi"),
-                        "rsi_previous": ev.get("rsi_previous"), "price": ev.get("price"),
-                        "buy_zone": ev.get("buy_zone") or "", "block_reason": ev.get("block_reason") or "",
-                        "candle_ts": ev.get("signal_candle_ts") or "",
-                        "entries_filled": ev.get("entries_filled") or 0,
-                        "note": ev.get("signal_note") or "",
-                        "volume_bullish": ev.get("volume_bullish"), "volume_crossover": ev.get("volume_crossover"),
-                        "above_ema": ev.get("above_ema"), "fib_target": ev.get("fib_target"),
-                        "oscillator": ev.get("oscillator"), "signal_line": ev.get("signal_line"),
-                        "hma_rising": ev.get("hma_rising"), "hma_value": ev.get("hma_value"),
-                        "hma_turned": ev.get("hma_turned"), "sar_bull": ev.get("sar_bull"),
-                        "sar_value": ev.get("sar_value"), "sar_turned": ev.get("sar_turned"),
-                        "t3_bull": ev.get("t3_bull"),
-                    })
-                except Exception as exc:
-                    row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
-                position = positions.get(instrument)
-                if position is not None and position.quantity > 0:
-                    info = {"quantity": format(position.quantity, "f"),
-                            "entry_price": format(position.average_entry_price, "f"),
-                            "cost_usdc": format(position.remaining_cost_usdc, "f"),
-                            "opened_at_ms": position.opened_at_ms}
+            # One OKX candle download per pair and timeframe, shared by all strategies.
+            cache: dict[tuple, Any] = {}
+            originals = {key: item.candle_reader for key, item in self.strategies.items()
+                         if hasattr(item, "candle_reader")}
+
+            def cached_reader(original):
+                def read(inst, bar, limit):
+                    key = (str(inst).upper(), str(bar).lower(), int(limit))
+                    if key not in cache:
+                        cache[key] = original(inst, bar, limit)
+                    return cache[key]
+                return read
+
+            for key, original in originals.items():
+                self.strategies[key].candle_reader = cached_reader(original)
+            for key, item in self.strategies.items():
+                if key != str(self.config.strategy):
                     try:
-                        price = Decimal(str(row.get("price")))
-                        value = position.quantity * price
-                        info["value_usdc"] = format(value.quantize(Decimal("0.01")), "f")
-                        if position.remaining_cost_usdc > 0:
-                            pnl = value - position.remaining_cost_usdc
-                            info["pnl_usdc"] = format(pnl.quantize(Decimal("0.01")), "f")
-                            info["pnl_pct"] = format((pnl / position.remaining_cost_usdc * HUNDRED)
-                                                     .quantize(Decimal("0.01")), "f")
-                    except (InvalidOperation, TypeError, ValueError):
+                        item.refresh_active_positions()   # inactive strategies see the bot's holdings too
+                    except Exception:
                         pass
-                    row["position"] = info
-                rows.append(row)
+            try:
+                for instrument in sorted(dict.fromkeys(str(i).upper() for i in instruments)):
+                    rows.append(self._scan_row(instrument, positions))
+            finally:
+                for key, original in originals.items():
+                    self.strategies[key].candle_reader = original
             self.last_scan = {
                 "updated_at_ms": started, "timeframe": self.config.timeframe,
                 "candle_type": (str(settings.candle_type) if is_apex else
@@ -320,6 +306,7 @@ class AutoTrader:
                                if is_apex else None),
                 "strategy": str(self.config.strategy),
                 "strategy_label": STRATEGY_LABELS.get(str(self.config.strategy), ""),
+                "strategies": [{"key": key, "label": STRATEGY_LABELS.get(key, key)} for key in self.strategies],
                 "zones": zones, "sell_level": float(settings.rsi_sell_level),
                 "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
                 "max_parallel_trades": int(self.config.max_parallel_trades),
@@ -328,6 +315,82 @@ class AutoTrader:
             return self.last_scan
         finally:
             self._cycle_lock.release()
+
+    @staticmethod
+    def _strategy_summary(key: str, ev: dict) -> str:
+        """Short human text of one strategy's state for the scanner overview."""
+        def arrow(value, up, down):
+            return "—" if value is None else (up if value else down)
+        if key == "APEX_RSI":
+            rsi = ev.get("rsi")
+            text = f"RSI {rsi:.1f}" if isinstance(rsi, (int, float)) else "RSI —"
+            if ev.get("hma_rising") is not None:
+                text += " · HMA " + arrow(ev.get("hma_rising"), "▲", "▼")
+            return text
+        if key == "VOLUME_FIB":
+            return ("objem " + arrow(ev.get("volume_bullish"), "silný", "slabý") + " · "
+                    + arrow(ev.get("above_ema"), "nad EMA", "pod EMA"))
+        if key == "PSAR":
+            return "SAR " + arrow(ev.get("sar_bull"), "modrý", "červený")
+        if key == "HMA":
+            return "HMA " + arrow(ev.get("hma_rising"), "zelená", "červená")
+        return ""
+
+    def _scan_row(self, instrument: str, positions: dict) -> dict[str, Any]:
+        row: dict[str, Any] = {"instrument": instrument, "traded": instrument in self.config.instruments}
+        overview: dict[str, dict] = {}
+        for key, item in self.strategies.items():
+            if key == str(self.config.strategy):
+                continue
+            try:
+                other = item.evaluate(instrument, self.config.timeframe)
+                overview[key] = {"signal": str(other.get("signal") or ""),
+                                 "summary": self._strategy_summary(key, other),
+                                 "reason": str(other.get("block_reason") or other.get("buy_zone") or "")}
+            except Exception as exc:
+                overview[key] = {"signal": "ERROR", "summary": "", "reason": f"{type(exc).__name__}"[:80]}
+        try:
+            ev = self.strategy.evaluate(instrument, self.config.timeframe)
+            row.update({
+                "signal": str(ev.get("signal") or ""), "rsi": ev.get("rsi"),
+                "rsi_previous": ev.get("rsi_previous"), "price": ev.get("price"),
+                "buy_zone": ev.get("buy_zone") or "", "block_reason": ev.get("block_reason") or "",
+                "candle_ts": ev.get("signal_candle_ts") or "",
+                "entries_filled": ev.get("entries_filled") or 0,
+                "note": ev.get("signal_note") or "",
+                "volume_bullish": ev.get("volume_bullish"), "volume_crossover": ev.get("volume_crossover"),
+                "above_ema": ev.get("above_ema"), "fib_target": ev.get("fib_target"),
+                "oscillator": ev.get("oscillator"), "signal_line": ev.get("signal_line"),
+                "hma_rising": ev.get("hma_rising"), "hma_value": ev.get("hma_value"),
+                "hma_turned": ev.get("hma_turned"), "sar_bull": ev.get("sar_bull"),
+                "sar_value": ev.get("sar_value"), "sar_turned": ev.get("sar_turned"),
+                "t3_bull": ev.get("t3_bull"),
+            })
+        except Exception as exc:
+            row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
+        position = positions.get(instrument)
+        if position is not None and position.quantity > 0:
+            info = {"quantity": format(position.quantity, "f"),
+                    "entry_price": format(position.average_entry_price, "f"),
+                    "cost_usdc": format(position.remaining_cost_usdc, "f"),
+                    "opened_at_ms": position.opened_at_ms}
+            try:
+                price = Decimal(str(row.get("price")))
+                value = position.quantity * price
+                info["value_usdc"] = format(value.quantize(Decimal("0.01")), "f")
+                if position.remaining_cost_usdc > 0:
+                    pnl = value - position.remaining_cost_usdc
+                    info["pnl_usdc"] = format(pnl.quantize(Decimal("0.01")), "f")
+                    info["pnl_pct"] = format((pnl / position.remaining_cost_usdc * HUNDRED)
+                                             .quantize(Decimal("0.01")), "f")
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+            row["position"] = info
+        # The active strategy first, then the others (read-only overview).
+        row["strategies"] = {str(self.config.strategy): {
+            "signal": row.get("signal", ""), "summary": self._strategy_summary(str(self.config.strategy), row),
+            "reason": str(row.get("block_reason") or row.get("buy_zone") or ""), "active": True}, **overview}
+        return row
 
     def has_open_strategy_exposure(self, *, offline: bool = False) -> bool:
         """True while a BKS order is in flight or a sellable BKS position is open.

@@ -102,6 +102,9 @@ body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sa
 .mrow select,.mrow input{background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
 .btn.danger{background:var(--red2);border-color:#8a2f3a;color:#ffd9de}.btn.danger:hover{filter:brightness(1.2)}
 .btn.sm{padding:4px 10px;font-size:11px}
+.allst{display:flex;gap:4px;flex-wrap:wrap;min-width:200px;max-width:260px}
+.allst .st{font:600 10px var(--mono);padding:3px 6px;border-radius:6px;white-space:nowrap;cursor:help;opacity:.8}
+.allst .st b{font-weight:800;margin-right:2px}.allst .st.act{opacity:1;outline:1.5px solid currentColor;outline-offset:1px}
 .hmaf{margin-top:10px;padding-top:10px;border-top:1px dashed #23324a}
 /* strategy editor */
 .sgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
@@ -172,9 +175,10 @@ details.adv[open] summary{margin-bottom:10px}
      <span class="chip" id="scan-parallel">PARALELNÉ: —</span>
      <label class="chk" style="margin-left:auto"><input type="checkbox" id="scan-only-traded" onchange="renderScanner()">Iba páry bota</label>
     </div></div>
-    <div class="tbl"><table><thead><tr><th>PÁR</th><th>BOT</th><th>SIGNÁL</th><th id="scan-ind-head">RSI A ZÓNY</th><th>ĎALŠÍ KROK</th><th class="r">CENA (LIVE)</th><th class="r">POZÍCIA</th><th>DÔVOD</th></tr></thead>
-    <tbody id="signals-body"><tr><td colspan="8" class="empty">Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.</td></tr></tbody></table></div>
-    <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.</div></div>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>BOT</th><th>SIGNÁL</th><th>VŠETKY STRATÉGIE</th><th id="scan-ind-head">RSI A ZÓNY</th><th>ĎALŠÍ KROK</th><th class="r">CENA (LIVE)</th><th class="r">POZÍCIA</th><th>DÔVOD</th></tr></thead>
+    <tbody id="signals-body"><tr><td colspan="9" class="empty">Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.</td></tr></tbody></table></div>
+    <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.</div>
+     <div class="help">VŠETKY STRATÉGIE: orámovaná značka = stratégia, podľa ktorej bot obchoduje. Ostatné sú iba na porovnanie, bot podľa nich nenakupuje. Po podržaní myši na značke uvidíš detail.</div></div>
    </section>
 
 
@@ -489,9 +493,22 @@ function zoneAdvice(row,zones,sell,sellOn){
  const z=above[0];return 'nákup nad '+z.level+' ('+z.name+') · +'+(z.level-r).toFixed(1);
 }
 function rowRank(r){if(r.position)return 0;if(r.signal==='BUY')return 1;if(r.signal==='SELL')return 1;if(r.signal==='BLOCKED')return 3;return 2;}
+const STRAT_SHORT={APEX_RSI:'RSI',VOLUME_FIB:'OBJ+FIB',PSAR:'SAR',HMA:'HMA'};
+function allStratCell(r){
+ const c=document.createElement('td');const w=document.createElement('div');w.className='allst';
+ const all=r.strategies||{};
+ Object.keys(STRAT_SHORT).filter(k=>all[k]).forEach(k=>{const v=all[k];
+  const b=document.createElement('span');b.className='st '+signalKind(v.signal)+(v.active?' act':'');
+  const n=document.createElement('b');n.textContent=STRAT_SHORT[k];b.appendChild(n);
+  b.appendChild(document.createTextNode(' '+(v.signal||'—')));
+  b.title=(SP_STRAT[k]||k)+(v.active?' (podľa nej bot obchoduje)':'')+'\n'+(v.summary||'')+(v.reason?'\n'+v.reason:'');
+  w.appendChild(b);});
+ if(!w.childNodes.length)w.textContent='—';
+ c.appendChild(w);return c;
+}
 function renderScanner(){
  const body=$('signals-body');
- if(!scanData||!(scanData.rows||[]).length){emptyRow(body,8,scanData&&scanData.error?('Skener: '+scanData.error):'Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.');return;}
+ if(!scanData||!(scanData.rows||[]).length){emptyRow(body,9,scanData&&scanData.error?('Skener: '+scanData.error):'Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.');return;}
  const zones=scanData.zones||[], sell=Number(scanData.sell_level||70), sellOn=scanData.sell_enabled!==false;
  let rows=(scanData.rows||[]).map(r=>{const c=cycleSignals[r.instrument];
   return (c&&cycleAt>(scanData.updated_at_ms||0))?Object.assign({},r,{signal:c.signal,rsi:c.rsi,rsi_previous:c.rsi_previous,price:c.price||r.price,buy_zone:c.buy_zone,block_reason:c.block_reason||''}):r;});
@@ -503,6 +520,7 @@ function renderScanner(){
   tr.appendChild(pairCell(r.instrument));
   tr.appendChild(tdNode(badge(r.traded?'ON':'—',r.traded?'b-buy':'b-wait')));
   tr.appendChild(tdNode(badge(r.signal||'—',signalKind(r.signal))));
+  tr.appendChild(allStratCell(r));
   if(scanData.strategy==='PSAR'||scanData.strategy==='HMA'){
    const sar=scanData.strategy==='PSAR';
    const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:190px';
