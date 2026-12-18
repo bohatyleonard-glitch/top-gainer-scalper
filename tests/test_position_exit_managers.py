@@ -88,7 +88,7 @@ class ExitManagerTests(unittest.TestCase):
         self.assertFalse(result.order_submitted)
 
     def test_break_even_reserve_activates_after_half_percent_gain(self):
-        result = self.manager.evaluate(self.position, self.candle(2000, "100.6", "100.1", "100.3"))
+        result = self.manager.evaluate(self.position, self.candle(2000, "100.6", "100.5", "100.55"))
         self.assertEqual(result.action, "HOLD")
         self.assertEqual(result.reason, "NO_EXIT")
         self.assertEqual(result.stop_price, Decimal("100.4500"))
