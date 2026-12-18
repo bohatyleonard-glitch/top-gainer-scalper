@@ -533,6 +533,20 @@ def get_risk_settings(_: str = Depends(require_dashboard_auth)):
     return JSONResponse(current_risk_settings(), headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/runtime-storage-diagnostics")
+def runtime_storage_diagnostics(_: str = Depends(require_dashboard_auth)):
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Persistentné úložisko nie je pripravené.")
+    try:
+        result = _store.runtime_storage_diagnostics()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Diagnostika SQLite nie je dostupná ({type(exc).__name__}).",
+        ) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
+
+
 @app.put("/api/settings/risk")
 def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_dashboard_auth)):
     if _store is None:
@@ -823,7 +837,7 @@ h1{font-size:20px;letter-spacing:.13em;margin:0}.sub{color:var(--muted);font-siz
 .pairs{display:flex;flex-wrap:wrap;gap:8px}.pair{padding:7px 10px;background:#0d1725;border:1px solid #26364d;border-radius:8px;font-size:12px;color:#c5d5e9}
 .notice{color:var(--muted);font-size:13px;margin:0}.notice strong{color:var(--amber)}.bottom{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:18px}
 button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer}button:hover{background:#194455}
- .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:flex;flex-direction:column;gap:6px}.field label{font-size:12px;color:var(--muted);font-weight:700}.field input{width:100%;background:#0b1421;border:1px solid #2b3a50;border-radius:9px;color:var(--text);padding:11px;font:inherit}.field input:focus{outline:2px solid #286a7a}.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.actions .notice{min-height:20px}@media(max-width:480px){.settings-grid{grid-template-columns:1fr}}
+ .diag-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.diag-card{background:#0d1725;border:1px solid #26364d;border-radius:10px;padding:13px}.diag-card .k{font-size:11px;color:var(--muted);font-weight:700}.diag-card .v{font-size:20px;font-weight:800;margin:8px 0}.diag-card .hint{font-size:11px;color:var(--muted)}@media(max-width:850px){.diag-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.diag-grid{grid-template-columns:1fr}.settings-grid{grid-template-columns:1fr}}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:flex;flex-direction:column;gap:6px}.field label{font-size:12px;color:var(--muted);font-weight:700}.field input{width:100%;background:#0b1421;border:1px solid #2b3a50;border-radius:9px;color:var(--text);padding:11px;font:inherit}.field input:focus{outline:2px solid #286a7a}.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.actions .notice{min-height:20px}@media(max-width:480px){.settings-grid{grid-template-columns:1fr}}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.wrap{padding:18px 13px}.grid{grid-template-columns:1fr 1fr;gap:9px}.card{padding:13px;min-height:112px}.v{font-size:20px}.hero{padding:18px}.hero-status{text-align:left}}
 </style></head>
 <body><main class="wrap">
@@ -854,6 +868,16 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
  </div>
  <div class="actions"><button onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button><span class="notice" id="settings-message" aria-live="polite"></span></div>
  </section>
+ <section class="section" id="runtime-storage">
+  <div class="section-head"><h3>STAV DATABÁZY A REZERVÁCIÍ</h3><button onclick="loadRuntimeStorageDiagnostics()">OBNOVIŤ DIAGNOSTIKU ↻</button></div>
+  <div class="diag-grid">
+   <div class="diag-card"><div class="k">INTEGRITA SQLITE</div><div class="v" id="storage-integrity">—</div><div class="hint" id="storage-journal">Journal: —</div></div>
+   <div class="diag-card"><div class="k">VEĽKOSŤ DATABÁZY</div><div class="v" id="storage-size">—</div><div class="hint" id="storage-wal">WAL: —</div></div>
+   <div class="diag-card"><div class="k">AKTÍVNE REZERVÁCIE</div><div class="v" id="reservation-count">—</div><div class="hint" id="reservation-total">Rezervované: — USDC</div></div>
+   <div class="diag-card"><div class="k">NEVYRIEŠENÉ OBJEDNÁVKY</div><div class="v" id="intent-count">—</div><div class="hint" id="intent-breakdown">PENDING: — · UNKNOWN: —</div></div>
+  </div>
+  <p class="notice" id="storage-message" aria-live="polite" style="margin-top:12px">Diagnostika sa načíta po prihlásení. Tento panel nič nemení v databáze.</p>
+ </section>
 <section class="section" id="tax-archives">
  <div class="section-head"><h3>MESAČNÉ DAŇOVÉ ARCHÍVY</h3><button onclick="loadTaxArchives()">OBNOVIŤ ARCHÍVY ↻</button></div>
  <p class="notice" style="margin-bottom:14px">Mesačné CSV výpisy sa ukladajú na trvalý disk. Ak archív chýba, Botko ho obnoví z účtovnej SQLite databázy.</p>
@@ -867,6 +891,31 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
+function formatStorageBytes(value){
+ const bytes=Number(value||0);
+ if(!Number.isFinite(bytes)||bytes<0) return '—';
+ if(bytes<1024) return bytes+' B';
+ if(bytes<1024*1024) return (bytes/1024).toFixed(1)+' KB';
+ return (bytes/(1024*1024)).toFixed(2)+' MB';
+}
+async function loadRuntimeStorageDiagnostics(){
+ const msg=document.getElementById('storage-message');
+ try{
+  const r=await fetch('/api/runtime-storage-diagnostics',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json();
+  document.getElementById('storage-integrity').textContent=String(d.database?.integrity_check??'neznáme').toUpperCase();
+  document.getElementById('storage-journal').textContent='Journal: '+(d.database?.journal_mode??'—');
+  document.getElementById('storage-size').textContent=formatStorageBytes(d.database?.size_bytes);
+  document.getElementById('storage-wal').textContent='WAL: '+formatStorageBytes(d.database?.wal_size_bytes);
+  document.getElementById('reservation-count').textContent=String(d.active_reservations?.count??0);
+  document.getElementById('reservation-total').textContent='Rezervované: '+(d.active_reservations?.total_quote_usdc??'0')+' USDC';
+  const intents=d.unresolved_order_intents||{};
+  document.getElementById('intent-count').textContent=String(intents.total??0);
+  document.getElementById('intent-breakdown').textContent='PENDING: '+(intents.pending??0)+' · UNKNOWN: '+(intents.unknown??0);
+  msg.textContent='Diagnostika načítaná. Iba čítanie; žiadne objednávky sa neposielajú.';
+ }catch(e){msg.textContent='Diagnostiku sa nepodarilo načítať ('+e.message+').';}
+}
 async function loadRiskSettings(){
  const msg=document.getElementById('settings-message');
  try{
@@ -944,6 +993,7 @@ async function refreshStatus(){
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
 loadRiskSettings();
+loadRuntimeStorageDiagnostics();
 loadTaxArchives();
 refreshStatus();
 </script></body></html>"""

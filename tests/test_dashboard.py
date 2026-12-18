@@ -77,6 +77,33 @@ class DashboardTests(unittest.TestCase):
         response = self.client.get("/api/settings/risk")
         self.assertEqual(response.status_code, 401)
 
+    def test_runtime_storage_diagnostics_requires_auth(self):
+        response = self.client.get("/api/runtime-storage-diagnostics")
+        self.assertEqual(response.status_code, 401)
+
+    def test_runtime_storage_diagnostics_returns_read_only_health_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "runtime.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "1000", "max_order_usdc": "500",
+                "max_position_usdc": "700", "max_exposure_usdc": "900",
+                "max_open_positions": "4",
+            }, 1000)
+            old_store = main._store
+            main._store = store
+            try:
+                response = self.client.get("/api/runtime-storage-diagnostics", auth=self.auth)
+                self.assertEqual(response.status_code, 200, response.text)
+                payload = response.json()
+                self.assertTrue(payload["database"]["exists"])
+                self.assertEqual(payload["database"]["integrity_check"], "ok")
+                self.assertIn("wal_size_bytes", payload["database"])
+                self.assertEqual(payload["active_reservations"]["count"], 0)
+                self.assertEqual(payload["unresolved_order_intents"]["total"], 0)
+                self.assertEqual(payload["risk_settings"]["capital_usdc"], "1000")
+            finally:
+                main._store = old_store
+
     def test_risk_settings_are_persisted_and_returned(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))

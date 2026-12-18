@@ -716,6 +716,8 @@ class SQLiteStore:
 
         database_exists = os.path.isfile(self.database_path)
         database_size = os.path.getsize(self.database_path) if database_exists else 0
+        wal_path = self.database_path + "-wal"
+        wal_size = os.path.getsize(wal_path) if os.path.isfile(wal_path) else 0
         with closing(self.connect()) as conn:
             integrity_rows = conn.execute("PRAGMA quick_check").fetchall()
             integrity = [str(row[0]) for row in integrity_rows]
@@ -750,6 +752,8 @@ class SQLiteStore:
                 "path": self.database_path,
                 "exists": database_exists,
                 "size_bytes": database_size,
+                "wal_size_bytes": wal_size,
+                "total_size_bytes": database_size + wal_size,
                 "integrity_check": "ok" if integrity == ["ok"] else integrity,
                 "journal_mode": journal_mode,
             },
