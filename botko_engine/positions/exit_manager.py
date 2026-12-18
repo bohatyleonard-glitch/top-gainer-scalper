@@ -95,8 +95,13 @@ class ExitManager:
 
         states = self.store.load_strategy_states(STATE_NAMESPACE)
         previous = states.get(instrument, {})
+        # An additional BUY can change the weighted entry while the original
+        # opened_at_ms remains unchanged. Peaks from the old cost basis must
+        # not activate BE/TTP for the newly averaged position.
         same_position = bool(
-            previous and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms)
+            previous
+            and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms)
+            and previous.get("average_entry_price") == format(entry, "f")
         )
         previous_peak = (
             _number(previous.get("peak_price"), "peak_price", allow_zero=False)
