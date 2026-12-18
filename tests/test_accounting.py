@@ -155,6 +155,38 @@ class AccountingTests(unittest.TestCase):
         self.assertIsNotNone(call["begin"])
         self.assertIsNotNone(call["end"])
 
+    def test_historical_reconciliation_can_return_all_unmatched_bill_rows_read_only(self):
+        now_ms = int(__import__("time").time() * 1000)
+        start_ms = now_ms - 10_000
+        bill_rows = [
+            {"billId": "base-u1", "ts": str(now_ms - 1000), "ccy": "BTC",
+             "type": "2", "subType": "1", "instId": "BTC-USDC",
+             "ordId": "order-unmatched", "tradeId": "trade-unmatched",
+             "sz": "0.01", "px": "60000", "fee": "-0.00001", "balChg": "0.00999"},
+            {"billId": "quote-u1", "ts": str(now_ms - 1000), "ccy": "USDC",
+             "type": "2", "subType": "1", "instId": "BTC-USDC",
+             "ordId": "order-unmatched", "tradeId": "trade-unmatched",
+             "sz": "-600", "px": "60000", "fee": "0", "balChg": "-600"},
+        ]
+        client = Mock()
+        client.get_account_bills_page.return_value = {"data": bill_rows}
+        store = Mock()
+        store.list_accounting_discovery_fills.return_value = []
+        with patch("botko_engine.accounting.service.time.sleep"):
+            result = AccountingService(client, store).historical_account_bills_reconciliation(
+                start_ms=start_ms, end_ms=now_ms, include_unmatched_details=True,
+            )
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["okx_groups_without_local_fill"], 1)
+        self.assertEqual(result["okx_groups_without_local_fill_details_count"], 1)
+        detail = result["okx_groups_without_local_fill_details"][0]
+        self.assertEqual(detail["instId"], "BTC-USDC")
+        self.assertEqual(detail["ordId"], "order-unmatched")
+        self.assertEqual(detail["tradeId"], "trade-unmatched")
+        self.assertEqual(len(detail["bill_rows"]), 2)
+        self.assertEqual({row["billId"] for row in detail["bill_rows"]}, {"base-u1", "quote-u1"})
+        store.list_accounting_discovery_fills.assert_called_once_with()
+
     def test_historical_account_bills_reconciliation_returns_safe_continuation(self):
         now_ms = int(__import__("time").time() * 1000)
         start_ms = now_ms - 2 * 60 * 60 * 1000

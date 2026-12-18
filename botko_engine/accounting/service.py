@@ -602,7 +602,7 @@ class AccountingService:
     def historical_account_bills_reconciliation(
         self, *, days_back: int = 90, start_ms: int | None = None,
         end_ms: int | None = None, max_pages_per_window: int = 50,
-        max_total_pages: int = 100,
+        max_total_pages: int = 100, include_unmatched_details: bool = False,
     ) -> dict:
         """Read-only, resumable reconciliation of SPOT trade bills in bounded hourly windows."""
         if self.okx is None or not hasattr(self.okx, "get_account_bills_page"):
@@ -756,6 +756,24 @@ class AccountingService:
         def examples(keys: list[tuple[str, str, str]], limit: int = 50) -> list[dict]:
             return [{"instId": key[0], "ordId": key[1], "tradeId": key[2]} for key in keys[:limit]]
 
+        unmatched_details = []
+        if include_unmatched_details:
+            detail_fields = (
+                "billId", "ts", "type", "subType", "ccy", "instId",
+                "ordId", "tradeId", "sz", "px", "fee", "feeCcy",
+                "balChg", "notes",
+            )
+            for key in bill_only:
+                unmatched_details.append({
+                    "instId": key[0],
+                    "ordId": key[1],
+                    "tradeId": key[2],
+                    "bill_rows": [
+                        {field: row.get(field) for field in detail_fields}
+                        for row in bill_groups[key]
+                    ],
+                })
+
         timestamps = [
             int(row.get("ts")) for row in bills
             if str(row.get("ts") or "").isdigit()
@@ -788,6 +806,8 @@ class AccountingService:
             "local_groups_outside_window_without_okx_bill": len(local_outside - bill_keys),
             "local_groups_unknown_time_without_okx_bill": len(local_unknown - bill_keys),
             "okx_groups_without_local_fill_examples": examples(bill_only),
+            "okx_groups_without_local_fill_details_count": len(unmatched_details),
+            "okx_groups_without_local_fill_details": unmatched_details,
             "local_groups_in_window_without_okx_bill_examples": examples(local_only_scanned),
             "note": (
                 "This is a read-only chunk. If complete is false, repeat the same endpoint "
