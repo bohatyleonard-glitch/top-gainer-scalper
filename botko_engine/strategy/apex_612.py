@@ -279,7 +279,14 @@ class Apex612Strategy:
         crossed = [(name, level) for name, level in zones if prev <= level and curr > level]
         matched = crossed[0] if crossed else ("", 0.0)
         sell_cross = prev >= float(s.rsi_sell_level) and curr < float(s.rsi_sell_level)
-        if zones and (curr <= max(x[1] for x in zones) or prev <= max(x[1] for x in zones)):
+        # Only candles that closed AFTER the last sell may re-arm or trigger a new BUY;
+        # the crossing that existed before the sell must never buy again.
+        last_sell = self.last_sell_candle.get(coin, "")
+        try:
+            after_sell = not last_sell or int(candle_ts) > int(last_sell)
+        except (TypeError, ValueError):
+            after_sell = candle_ts != last_sell
+        if after_sell and zones and (curr <= max(x[1] for x in zones) or prev <= max(x[1] for x in zones)):
             self.rsi_was_below_buy[coin] = True
         cooldown = max(0.0, float(s.reentry_cooldown_sec))
         since = time.time() - self.last_trade_time.get(coin, 0.0)
@@ -307,6 +314,8 @@ class Apex612Strategy:
                 else:
                     matched = zones[filled]
                     buy = True
+            elif not after_sell:
+                block = "Po predaji čakám na novú sviečku a nový BUY signál"
             elif mode_b and zones[0] not in crossed:
                 block = f"Režim B: prvý nákup iba pri pretnutí {zones[0][0]}"
             elif self.last_buy_candle.get(coin) == candle_ts:
@@ -439,6 +448,9 @@ class Apex612Strategy:
         """Record a SELL only after its OKX fills have been reconciled and stored."""
         coin = symbol.split("-")[0].upper()
         self.last_trade_time[coin] = time.time()
+        # A manual / live-stop sell has no candle: use the newest evaluated one.
+        candle_ts = candle_ts or str((self.last_signal.get(coin) or self.last_signal.get(symbol.split("-")[0]) or {})
+                                     .get("signal_candle_ts") or "")
         if candle_ts:
             self.last_sell_candle[coin] = candle_ts
         self.awaiting_fresh_buy[coin] = bool(self.settings.require_fresh_buy_after_exit)
