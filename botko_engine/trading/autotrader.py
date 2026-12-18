@@ -294,9 +294,12 @@ class AutoTrader:
                         item.refresh_active_positions()   # inactive strategies see the bot's holdings too
                     except Exception:
                         pass
+            books = self._scan_books()
             try:
                 for instrument in sorted(dict.fromkeys(str(i).upper() for i in instruments)):
-                    rows.append(self._scan_row(instrument, positions))
+                    row = self._scan_row(instrument, positions)
+                    row["book"] = self._book_gap(books, instrument)
+                    rows.append(row)
             finally:
                 for key, original in originals.items():
                     self.strategies[key].candle_reader = original
@@ -313,10 +316,52 @@ class AutoTrader:
                 "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
                 "max_parallel_trades": int(self.config.max_parallel_trades),
                 "open_auto_positions": sum(1 for r in rows if r.get("position")),
+                "max_slippage_pct": format(Decimal(self.config.max_slippage_pct), "f"),
             }
             return self.last_scan
         finally:
             self._cycle_lock.release()
+
+    def _scan_books(self) -> dict[str, dict]:
+        """LIVE and DEMO SPOT tickers, two requests per scan. Empty when unavailable."""
+        books: dict[str, dict] = {}
+        reader = getattr(self.okx, "get_spot_tickers", None)
+        if reader is None:
+            return books
+        for name, demo in (("live", False), ("demo", True)):
+            try:
+                rows = reader(demo=demo).get("data") or []
+            except Exception:
+                rows = []
+            books[name] = {str(r.get("instId") or "").upper(): r for r in rows}
+        return books
+
+    def _book_gap(self, books: dict, instrument: str) -> dict | None:
+        """How far the DEMO book (where orders fill) is from the LIVE market (signals).
+
+        buy_gap_pct: DEMO ask vs LIVE ask (+ = a BUY pays more than LIVE).
+        sell_gap_pct: DEMO bid vs LIVE bid (- = a SELL gets less than LIVE).
+        ok: both inside the max slippage, so DEMO fills match the LIVE chart.
+        """
+        live = (books.get("live") or {}).get(instrument)
+        demo = (books.get("demo") or {}).get(instrument)
+        if not live or not demo:
+            return None
+        try:
+            live_ask, live_bid = Decimal(str(live["askPx"])), Decimal(str(live["bidPx"]))
+            demo_ask, demo_bid = Decimal(str(demo["askPx"])), Decimal(str(demo["bidPx"]))
+        except (InvalidOperation, KeyError, TypeError, ValueError):
+            return None
+        if min(live_ask, live_bid, demo_ask, demo_bid) <= 0:
+            return None
+        buy_gap = (demo_ask / live_ask - 1) * HUNDRED
+        sell_gap = (demo_bid / live_bid - 1) * HUNDRED
+        limit = Decimal(self.config.max_slippage_pct)
+        return {"live_ask": format(live_ask, "f"), "live_bid": format(live_bid, "f"),
+                "demo_ask": format(demo_ask, "f"), "demo_bid": format(demo_bid, "f"),
+                "buy_gap_pct": format(buy_gap.quantize(Decimal("0.01")), "f"),
+                "sell_gap_pct": format(sell_gap.quantize(Decimal("0.01")), "f"),
+                "ok": buy_gap <= limit and sell_gap >= -limit}
 
     @staticmethod
     def _strategy_summary(key: str, ev: dict) -> str:
