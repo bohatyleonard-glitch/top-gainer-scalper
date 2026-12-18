@@ -561,11 +561,12 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <dt>Čakajúca objednávka</dt><dd id="auto-pending">—</dd>
       <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
+      <dt>Pauza nákupov</dt><dd id="auto-paused">—</dd>
       <dt>Dnes (denný limit)</dt><dd id="auto-daily">—</dd>
       <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
      <div class="alert err" id="auto-halt"></div>
-     <div class="actions"><button class="btn go" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn kill" onclick="disableAutoTrader()">■ VYPNÚŤ (KILL SWITCH)</button></div>
+     <div class="actions"><button class="btn go" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn" id="pause-btn" onclick="togglePause()">⏸ PAUZA</button><button class="btn kill" onclick="disableAutoTrader()">■ VYPNÚŤ (KILL SWITCH)</button></div>
      <div class="msg" id="auto-message">Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.</div>
     </div>
    </section>
@@ -854,7 +855,10 @@ async function loadAutoTrader(){
   const d=await getJSON('/api/autotrader');
   const on=!!d.active;
   ['auto-dot','auto-dot-big'].forEach(id=>$(id).className='dot '+(on?'on':(d.halted_reason?'err':'off')));
-  $('auto-chip-text').textContent=on?'AUTO ON':'AUTO OFF';
+  const pz=!!d.paused;window.botPaused=pz;
+  $('auto-chip-text').textContent=on?(pz?'AUTO PAUZA':'AUTO ON'):'AUTO OFF';
+  $('pause-btn').textContent=pz?'▶ POKRAČOVAŤ':'⏸ PAUZA';$('pause-btn').classList.toggle('go',pz);
+  $('auto-paused').textContent=pz?'ÁNO – nekupuje, pozície stráži':'nie';$('auto-paused').className=pz?'warn':'up';
   $('auto-state').textContent=on?'ON':'OFF';$('auto-state').className='v '+(on?'up':'warn');
   $('auto-big').textContent=on?'ON':'OFF';$('auto-big').className='big '+(on?'up':'warn');
   if(!d.available){$('auto-sub').textContent='Nedostupný';$('auto-state-hint').textContent='Auto-trader nie je dostupný';
@@ -888,6 +892,13 @@ async function enableAutoTrader(){
  if(phrase===null)return;
  try{await getJSON('/api/autotrader/enable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmation:phrase})});
   $('auto-message').textContent='Auto DEMO obchodovanie ZAPNUTÉ. Prvý cyklus do 20 s.';}
+ catch(e){$('auto-message').textContent=e.message;}
+ loadAutoTrader();
+}
+async function togglePause(){
+ const want=!window.botPaused;
+ try{await getJSON('/api/autotrader/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:want})});
+  $('auto-message').textContent=want?'PAUZA: bot nič nové nekúpi. Otvorené pozície ďalej stráži a predá (stop-loss, TTP).':'Pauza skončila – bot znova nakupuje podľa stratégie.';}
  catch(e){$('auto-message').textContent=e.message;}
  loadAutoTrader();
 }

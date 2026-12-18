@@ -34,6 +34,7 @@ STATE_NAMESPACE = "BOTKO_AUTOTRADER_V1"
 PENDING_KEY = "__PENDING__"
 ENGINE_KEY = "__ENGINE__"
 SETTING_ENABLED = "auto_trading_enabled"
+SETTING_PAUSED = "auto_buy_paused"
 ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 
 # OKX bar names. Lower-case hour bars are not valid OKX values.
@@ -240,6 +241,17 @@ class AutoTrader:
         engine.update({"disabled_reason": reason, "disabled_at_ms": now_ms})
         self._save(ENGINE_KEY, engine)
         self._notify(f"⏸ Auto obchodovanie VYPNUTÉ (DEMO)\n{reason}")
+
+    def paused(self) -> bool:
+        """Pause = no new automatic BUYs; open positions are still guarded and sold."""
+        return str(self.store.get_engine_settings().get(SETTING_PAUSED) or "0") == "1"
+
+    def set_paused(self, paused: bool) -> None:
+        if paused == self.paused():
+            return
+        self.store.save_engine_settings({SETTING_PAUSED: "1" if paused else "0"}, int(self.clock() * 1000))
+        self._notify("⏸ PAUZA (DEMO)\nBot nekupuje nič nové. Otvorené pozície ďalej stráži a predá podľa stratégie."
+                     if paused else "▶️ PAUZA SKONČILA (DEMO)\nBot znova nakupuje podľa stratégie.")
 
     def halt(self, reason: str) -> None:
         now_ms = int(self.clock() * 1000)
@@ -893,6 +905,7 @@ class AutoTrader:
         engine = states.get(ENGINE_KEY, {})
         return {
             "daily_loss": self.daily_loss_status(),
+            "paused": self.paused(),
             "mode": "DEMO",
             "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
             "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
@@ -1029,6 +1042,12 @@ class AutoTrader:
             if not evaluation.get("buy"):
                 continue
             open_coins = {p.instrument for p in positions}
+            if self.paused():
+                signals[instrument].update({
+                    "signal": "BLOCKED",
+                    "block_reason": "Pauza – nové nákupy sú pozastavené (pozície bot stráži)",
+                })
+                continue
             daily = self.daily_loss_status()
             if daily.get("blocked"):
                 signals[instrument].update({
