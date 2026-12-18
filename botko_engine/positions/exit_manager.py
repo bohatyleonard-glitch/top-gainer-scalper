@@ -98,19 +98,18 @@ class ExitManager:
         # An additional BUY can change the weighted entry while the original
         # opened_at_ms remains unchanged. Peaks from the old cost basis must
         # not activate BE/TTP for the newly averaged position.
-        same_position = bool(
-            previous
-            and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms)
-            and previous.get("average_entry_price") == format(entry, "f")
+        same_open_position = bool(
+            previous and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms)
         )
-        previous_peak = (
-            _number(previous.get("peak_price"), "peak_price", allow_zero=False)
-            if same_position else entry
+        same_cost_basis = (
+            same_open_position and previous.get("average_entry_price") == format(entry, "f")
         )
-        last_ts = int(previous.get("last_candle_timestamp_ms") or 0) if same_position else 0
+        last_ts = int(previous.get("last_candle_timestamp_ms") or 0) if same_open_position else 0
         if timestamp < last_ts:
             raise ValueError("Exit Manager odmieta staršiu sviečku.")
         if timestamp == last_ts:
+            if not same_cost_basis:
+                raise ValueError("Vážená nákupná cena pozície sa zmenila; počkaj na ďalšiu potvrdenú sviečku.")
             cached = previous.get("last_decision")
             if not isinstance(cached, dict):
                 # Older persisted states may contain a peak but not the decision
@@ -124,6 +123,14 @@ class ExitManager:
                 observed_low=_number(cached["observed_low"], "observed_low", allow_zero=False),
                 candle_timestamp_ms=timestamp,
             )
+        # An additional BUY can change the weighted entry while the original
+        # opened_at_ms remains unchanged. Peaks from the old cost basis must
+        # not activate BE/TTP for the newly averaged position.
+        same_position = same_cost_basis
+        previous_peak = (
+            _number(previous.get("peak_price"), "peak_price", allow_zero=False)
+            if same_position else entry
+        )
 
         # A candle's high/low ordering is unknowable from OHLC data. Evaluate
         # its low only against the stop derived from the peak known BEFORE this
