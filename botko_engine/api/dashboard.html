@@ -251,6 +251,7 @@ td{padding:12px 10px!important}th{padding:12px 10px!important}
 main.wrap{padding:24px 24px 40px!important}
 @media(max-width:900px){.kpi .v{font-size:22px!important}.kpi{padding:14px!important}.pgtitle{font-size:26px!important}}
 /* one page, no sidebar */
+.trades-box .tbl,.trades-box .pb{max-height:430px;overflow-y:auto}.trades-box thead th{position:sticky;top:0;background:var(--panel)!important;z-index:1}
 #side{display:none!important}body{padding-left:0!important}.pghead,.pgsub{display:none!important}
 header.topbar .logo{background:var(--accent)!important}
 #theme-btn,#side #theme-btn{width:auto!important;margin:0!important;padding:6px 14px!important;border-radius:20px!important;font-size:14px!important;white-space:nowrap}
@@ -1098,10 +1099,11 @@ function sectionPages(sec){const id=sec.id||'',h=((sec.querySelector('h3')||{}).
  return ['nast'];}
 function showPage(){
  const rank=sec=>{const h=((sec.querySelector('h3')||{}).textContent||'').toUpperCase();
-  if(sec.classList.contains('kpis'))return 0;if(h.includes('OTVORENÉ POZÍCIE'))return 1;if(sec.id==='scanner')return 2;
-  if(sec.id==='autotrader')return 3;if(h.includes('POSLEDNÉ OBCHODY'))return 4;if(sec.id==='movers')return 5;
+  if(sec.classList.contains('kpis'))return 0;if(h.includes('OTVORENÉ POZÍCIE'))return 1;if(h.includes('POSLEDNÉ OBCHODY'))return 2;
+  if(sec.id==='scanner')return 3;if(sec.id==='autotrader')return 4;if(sec.id==='movers')return 5;
   if(sec.id==='strategy-editor')return 6;if(sec.id==='backtest')return 7;if(sec.id==='tax-archives')return 8;return 9;};
- document.querySelectorAll('main.wrap section').forEach(sec=>{sec.classList.remove('pg-hide','half');sec.style.order=rank(sec);});}
+ document.querySelectorAll('main.wrap section').forEach(sec=>{sec.classList.remove('pg-hide','half');sec.style.order=rank(sec);
+  if(((sec.querySelector('h3')||{}).textContent||'').toUpperCase().includes('POSLEDNÉ OBCHODY'))sec.classList.add('trades-box');});}
 showPage();
 
 function themeLabel(){const b=document.getElementById("theme-btn");if(b)b.textContent=document.documentElement.classList.contains("light")?"☾ Tmavý vzhľad":"☀ Svetlý vzhľad";}
