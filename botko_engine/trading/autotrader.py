@@ -838,10 +838,42 @@ class AutoTrader:
             self._cycle_lock.release()
 
     # ------------------------------------------------------------------ cycle
+    def daily_loss_status(self, *, max_age_s: float = 30.0) -> dict[str, Any]:
+        """Today's realized P&L against the daily loss limit (cached; never raises).
+
+        When the loss reaches capital x max_daily_loss_pct, new automatic BUYs stop
+        until local midnight. Exits, stops and manual trades are never blocked.
+        """
+        from botko_engine.trading.daily import daily_loss_limit, day_stats
+        now = self.clock()
+        cached = getattr(self, "_daily_cache", None)
+        if cached and now - cached[0] < max_age_s:
+            return cached[1]
+        try:
+            limit = daily_loss_limit(self.store.get_engine_settings())
+            stats = day_stats(self.store.list_botko_fills(), now)
+            realized = stats["realized_usdc"]
+            blocked = limit > 0 and realized <= -limit
+            result = {"day": stats["day"], "limit_usdc": format(limit, "f"),
+                      "realized_usdc": format(realized.quantize(Decimal("0.01")), "f"),
+                      "closed_trades": stats["closed_trades"], "blocked": blocked}
+        except Exception as exc:   # unknown P&L must not invent a block or crash the cycle
+            result = {"blocked": False, "error": f"{type(exc).__name__}"}
+        if result.get("blocked"):
+            # Kept in engine settings: enable() rewrites the engine state and must not re-arm it.
+            if self.store.get_engine_settings().get("daily_loss_notified_day") != result["day"]:
+                self.store.save_engine_settings({"daily_loss_notified_day": result["day"]}, int(now * 1000))
+                self._notify(f"⛔ Denný limit straty dosiahnutý (DEMO)\nDnes {result['realized_usdc']} USDC, "
+                             f"limit −{result['limit_usdc']} USDC.\nBot do polnoci nekupuje. Otvorené pozície "
+                             "ďalej stráži a predá podľa stratégie.")
+        self._daily_cache = (now, result)
+        return result
+
     def status(self) -> dict[str, Any]:
         states = self._states()
         engine = states.get(ENGINE_KEY, {})
         return {
+            "daily_loss": self.daily_loss_status(),
             "mode": "DEMO",
             "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
             "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
@@ -978,6 +1010,13 @@ class AutoTrader:
             if not evaluation.get("buy"):
                 continue
             open_coins = {p.instrument for p in positions}
+            daily = self.daily_loss_status()
+            if daily.get("blocked"):
+                signals[instrument].update({
+                    "signal": "BLOCKED",
+                    "block_reason": f"Denný limit straty dosiahnutý ({daily['realized_usdc']} USDC) – nové nákupy až zajtra",
+                })
+                continue
             if instrument not in open_coins and len(open_coins) >= int(self.config.max_parallel_trades):
                 signals[instrument].update({
                     "signal": "BLOCKED",
