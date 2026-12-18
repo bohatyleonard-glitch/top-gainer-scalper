@@ -211,7 +211,6 @@ class Apex612Strategy:
         candles = self._candles(symbol, tf)
         if len(candles) < min_needed:
             return self._result(symbol, "NO_DATA", "CHYBA DAT", reason="Nedostatok sviečok pre RSI")
-        current_price = _f(candles[-1][4])
         if s.rsi_only_confirmed:
             # OKX confirm="1" is authoritative: include every closed candle,
             # even when the newest returned row is already marked confirmed.
@@ -226,10 +225,14 @@ class Apex612Strategy:
                     "NO_DATA",
                     "Nedostatok potvrdených sviečok pre RSI",
                     reason="Nedostatok potvrdených sviečok",
-                    price=current_price,
+                    price=_f(candles[-1][4]),
                 )
         else:
             eval_candles = candles
+        # The displayed/execution reference price must belong to the same candle
+        # that produced the RSI signal. Never pair a confirmed-candle signal with
+        # the close of a still-forming candle.
+        current_price = _f(eval_candles[-1][4]) if eval_candles else _f(candles[-1][4])
         closes = compute_heikin_ashi_closes(eval_candles) if s.candle_type == "heikin_ashi" else [_f(c[4]) for c in eval_candles]
         rsi = self._rsi(closes)
         curr = rsi[-1] if rsi else None
