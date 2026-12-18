@@ -97,6 +97,11 @@ tr.dim td{opacity:.62}
 .trend-up{color:var(--green)}.trend-down{color:var(--red)}
 .stratpick{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;margin-bottom:12px;padding:12px;border:1px solid #1f6f8a;border-radius:12px;background:#08141c}
 body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sar) .only-sar,body:not(.strat-hma) .only-hma{display:none!important}
+.manual{border-top:1px solid var(--line,#1c2638)}.manual .mt{font-size:11px;letter-spacing:.12em;color:var(--muted);font-weight:700;margin-bottom:8px}
+.mrow{display:flex;gap:8px;flex-wrap:wrap}.mrow select{flex:2;min-width:140px}.mrow input{flex:1;min-width:90px}
+.mrow select,.mrow input{background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
+.btn.danger{background:var(--red2);border-color:#8a2f3a;color:#ffd9de}.btn.danger:hover{filter:brightness(1.2)}
+.btn.sm{padding:4px 10px;font-size:11px}
 .hmaf{margin-top:10px;padding-top:10px;border-top:1px dashed #23324a}
 /* strategy editor */
 .sgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
@@ -144,8 +149,18 @@ details.adv[open] summary{margin-bottom:10px}
   <div class="col">
    <section class="panel">
     <div class="ph"><h3>OTVORENÉ POZÍCIE</h3><span class="tag">AUTO = stratégia (BKS) · MANUAL = ručné (BKO)</span></div>
-    <div class="tbl"><table><thead><tr><th>PÁR</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">VSTUP</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">P&amp;L</th><th class="r">OTVORENÉ</th></tr></thead>
-    <tbody id="positions-body"><tr><td colspan="8" class="empty">Načítavam…</td></tr></tbody></table></div>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">VSTUP</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">P&amp;L</th><th class="r">OTVORENÉ</th><th class="r">AKCIA</th></tr></thead>
+    <tbody id="positions-body"><tr><td colspan="9" class="empty">Načítavam…</td></tr></tbody></table></div>
+    <div class="pb manual">
+     <div class="mt">RUČNÝ NÁKUP (DEMO)</div>
+     <div class="mrow">
+      <select id="man-pair" aria-label="Pár na ručný nákup"></select>
+      <input id="man-usdc" type="number" min="1" max="1000" step="1" aria-label="Suma v USDC" placeholder="USDC">
+      <button class="btn go" id="man-buy" onclick="manualBuy()">KÚPIŤ</button>
+     </div>
+     <div class="help">Ručne kúpenú pozíciu potom stráži bot podľa vybranej stratégie (stop-loss a predaj). Ktorúkoľvek pozíciu môžeš kedykoľvek predať tlačidlom PREDAŤ v tabuľke vyššie.</div>
+     <div class="alert" id="man-alert"></div>
+    </div>
    </section>
 
    <section class="panel" id="scanner">
@@ -439,14 +454,16 @@ async function loadLive(){
   $('kpi-winrate').textContent=p.win_rate_pct==null?'—':p.win_rate_pct+' %';
   $('kpi-closed').textContent='Uzavreté predaje: '+(p.closed_sells??0)+' · ziskové '+(p.winning_sells??0);
   const pb=$('positions-body');
-  if(!pos.length){emptyRow(pb,8,'Žiadne otvorené Botko pozície.');}
+  if(!pos.length){emptyRow(pb,9,'Žiadne otvorené Botko pozície.');}
   else{pb.innerHTML='';pos.forEach(x=>{const tr=document.createElement('tr');
    tr.appendChild(pairCell(x.instrument));
    tr.appendChild(tdNode(badge(x.owner,x.owner==='AUTO'?'b-auto':'b-man')));
    tr.appendChild(td(smart(x.quantity),'r num'));tr.appendChild(td(smart(x.average_entry_price),'r num'));
    tr.appendChild(td(smart(x.last_price),'r num'));tr.appendChild(td(num(x.market_value_usdc,2),'r num'));
    const pnl=td(x.unrealized_pnl_usdc==null?'—':signed(x.unrealized_pnl_usdc)+' ('+signed(x.unrealized_pnl_pct,' %')+')','r num '+cls(x.unrealized_pnl_usdc));
-   tr.appendChild(pnl);tr.appendChild(td(ago(x.opened_at_ms),'r muted'));pb.appendChild(tr);});}
+   tr.appendChild(pnl);tr.appendChild(td(ago(x.opened_at_ms),'r muted'));
+   const ac=document.createElement('td');ac.className='r';const sb=document.createElement('button');sb.className='btn danger sm';sb.textContent='PREDAŤ';
+   sb.onclick=()=>manualSell(x);ac.appendChild(sb);tr.appendChild(ac);pb.appendChild(tr);});}
   const tb=$('trades-body'), trades=d.recent_trades||[];
   if(!trades.length){emptyRow(tb,9,'Zatiaľ žiadne Botko obchody.');}
   else{tb.innerHTML='';trades.forEach(t=>{const tr=document.createElement('tr');
@@ -458,7 +475,7 @@ async function loadLive(){
    tr.appendChild(td(num(t.value_usdc,2),'r num'));tr.appendChild(td(smart(t.fee)+' '+(t.fee_currency||''),'r num muted'));
    tr.appendChild(td(t.realized_pnl_usdc==null?'—':signed(t.realized_pnl_usdc),'r num '+cls(t.realized_pnl_usdc)));tb.appendChild(tr);});}
   if((d.errors||[]).length) $('message').textContent=d.errors.join(' · ');
- }catch(e){emptyRow($('positions-body'),8,'Pozície sa nepodarilo načítať ('+e.message+').');}
+ }catch(e){emptyRow($('positions-body'),9,'Pozície sa nepodarilo načítať ('+e.message+').');}
 }
 
 function signalKind(s){return s==='BUY'?'b-buy':s==='SELL'?'b-sell':s==='HOLD'?'b-hold':s==='BLOCKED'?'b-blk':'b-wait';}
@@ -717,7 +734,7 @@ async function loadStrategy(force){
   const lock=Boolean(spData.has_open_strategy_exposure);
   $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-strategy').disabled=lock;$('sp-lock').className='lock'+(lock?' show':'');
   $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ŠTANDARD APEX 6.12';
-  spDirty=false;spRenderPairs();spHints();spRenderHistory();
+  spDirty=false;spRenderPairs();spHints();spRenderHistory();manFillPairs();
   if(force)spAlert('');
  }catch(e){spAlert('Nastavenia sa nepodarilo načítať ('+e.message+').');}
 }
@@ -743,6 +760,34 @@ async function resetStrategy(){
 }
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
+function manAlert(text,kind){const a=$('man-alert');a.textContent=text||'';a.className='alert'+(text?' show '+(kind||'err'):'');}
+function manFillPairs(){
+ const sel=$('man-pair');if(!spData)return;
+ const pairs=Array.from(new Set([...(spData.allowed_pairs||[]),...((spData.profile||{}).instruments||[])])).sort();
+ if(sel.options.length===pairs.length)return;
+ const cur=sel.value;sel.innerHTML='';pairs.forEach(p=>{const o=document.createElement('option');o.value=p;o.textContent=p;sel.appendChild(o);});
+ if(cur&&pairs.includes(cur))sel.value=cur;
+ if(!$('man-usdc').value)$('man-usdc').value=(spData.profile||{}).order_usdc||'20';
+}
+async function manualBuy(){
+ const pair=$('man-pair').value, usdc=String($('man-usdc').value).trim();
+ if(!pair){manAlert('Vyber pár.');return;}
+ if(!(Number(usdc)>=1&&Number(usdc)<=1000)){manAlert('Suma musí byť 1 až 1000 USDC.');return;}
+ if(!confirm('RUČNÝ NÁKUP (DEMO)\n\nPár: '+pair+'\nSuma: '+usdc+' USDC\nCena: aktuálna ponuka + max. sklz\n\nPozíciu potom stráži bot podľa vybranej stratégie. Kúpiť?'))return;
+ $('man-buy').disabled=true;manAlert('Odosielam nákup…','info');
+ try{const d=await getJSON('/api/manual/buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instrument:pair,usdc:usdc,confirmation:'BOTKO_DEMO_MANUAL'})});
+  manAlert('Nákup odoslaný ✔ ('+(d.clOrdId||'')+'). Pozícia sa zobrazí do 20 s, keď ju bot zosúladí s OKX.','info');setTimeout(loadLive,4000);setTimeout(loadLive,22000);}
+ catch(e){manAlert('Nákup neodoslaný: '+e.message);}
+ finally{$('man-buy').disabled=false;}
+}
+async function manualSell(x){
+ const msg='RUČNÝ PREDAJ (DEMO)\n\nPár: '+x.instrument+' ('+(x.owner==='AUTO'?'pozícia bota':'ručná pozícia')+')\nMnožstvo: '+x.quantity+'\nCena: aktuálny dopyt − max. sklz\n\nPredať celú pozíciu teraz?';
+ if(!confirm(msg))return;
+ manAlert('Odosielam predaj '+x.instrument+'…','info');
+ try{const d=await getJSON('/api/manual/sell',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instrument:x.instrument,owner:x.owner,confirmation:'BOTKO_DEMO_MANUAL'})});
+  manAlert('Predaj odoslaný ✔ ('+(d.clOrdId||'')+'). Ak sa predá iba časť, bot dopredá zvyšok v ďalších kolách.','info');setTimeout(loadLive,4000);setTimeout(loadLive,22000);}
+ catch(e){manAlert('Predaj neodoslaný: '+e.message);}
+}
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
 refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();
 setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);setInterval(loadScanner,20000);
