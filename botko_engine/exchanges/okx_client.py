@@ -82,13 +82,17 @@ class OKXClient:
 
     def _request(
         self, method: str, path: str, *, params: dict | None = None, private: bool = False,
-        body: dict | None = None,
+        body: dict | None = None, demo_market: bool = False,
     ) -> dict:
         method = method.upper()
         query = f"?{urlencode(params)}" if params else ""
         request_path = f"{path}{query}"
         body_text = json.dumps(body, separators=(",", ":"), ensure_ascii=False) if body is not None else ""
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if demo_market and not private:
+            # Public market data of the DEMO environment (its own order book).
+            # Without this header OKX returns LIVE market data.
+            headers["x-simulated-trading"] = "1"
         if private:
             self.settings.require_credentials()
             timestamp = self._timestamp()
@@ -271,9 +275,10 @@ class OKXClient:
             )
         return normalized
 
-    def get_ticker(self, instrument: str) -> dict:
+    def get_ticker(self, instrument: str, *, demo: bool = False) -> dict:
+        """LIVE ticker by default (signals, valuation); ``demo=True`` reads the DEMO order book."""
         instrument = self.require_allowed_usdc_spot_pair(instrument)
-        return self._request("GET", "/api/v5/market/ticker", params={"instId": instrument})
+        return self._request("GET", "/api/v5/market/ticker", params={"instId": instrument}, demo_market=demo)
 
     def get_candles(self, instrument: str, bar: str = "15m", limit: int = 100) -> dict:
         instrument = self.require_allowed_usdc_spot_pair(instrument)

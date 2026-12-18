@@ -21,6 +21,25 @@ class FoundationTests(unittest.TestCase):
             if old is None: os.environ.pop("BOTKO_MODE", None)
             else: os.environ["BOTKO_MODE"] = old
 
+    def test_market_data_is_live_unless_demo_book_requested(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        session = Mock()
+        response = Mock()
+        response.json.return_value = {"code": "0", "data": []}
+        session.request.return_value = response
+        client = OKXClient(settings, session=session)
+        client.require_allowed_usdc_spot_pair = lambda inst: inst
+        client.get_ticker("BTC-USDC")
+        live = session.request.call_args.kwargs["headers"]
+        self.assertNotIn("x-simulated-trading", live)
+        self.assertNotIn("OK-ACCESS-KEY", live)
+        client.get_candles("BTC-USDC", "15m", 10)
+        self.assertNotIn("x-simulated-trading", session.request.call_args.kwargs["headers"])
+        client.get_ticker("BTC-USDC", demo=True)
+        demo = session.request.call_args.kwargs["headers"]
+        self.assertEqual(demo["x-simulated-trading"], "1")
+        self.assertNotIn("OK-ACCESS-KEY", demo)
+
     def test_private_request_has_demo_header(self):
         settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
         session = Mock()
