@@ -141,17 +141,17 @@ details.adv[open] summary{margin-bottom:10px}
 
 /* ===== Glass theme + sidebar (pages) ===== */
 :root{--bg:#0b0a1f;--panel:rgba(255,255,255,.055);--panel2:rgba(255,255,255,.075);--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);--text:#f3f1ff;--muted:#a9a3d6;--dim:#7f79a8;--accent:#ff7a59;--accent2:rgba(255,122,89,.16);--violet:#a78bfa;--cyan:#67e8f9;--green:#4ade80;--red:#fb7185}
-body{display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:auto 1fr auto;min-height:100vh;
+body{display:block;padding-left:240px;min-height:100vh;
 background:radial-gradient(900px 600px at 15% 10%,rgba(124,58,237,.33),transparent 60%),radial-gradient(800px 600px at 90% 20%,rgba(255,122,89,.22),transparent 60%),radial-gradient(900px 700px at 60% 100%,rgba(14,165,233,.2),transparent 60%),#0b0a1f!important;background-attachment:fixed!important}
-#side{grid-row:1/span 3;position:sticky;top:0;height:100vh;padding:20px 14px;display:flex;flex-direction:column;gap:4px;background:rgba(255,255,255,.04);backdrop-filter:blur(20px);border-right:1px solid var(--line);z-index:30}
+#side{position:fixed;left:0;top:0;bottom:0;width:240px;overflow-y:auto;padding:20px 14px;display:flex;flex-direction:column;gap:6px;background:linear-gradient(180deg,#1c1640,#120f2b);border-right:1px solid rgba(255,255,255,.14);box-shadow:4px 0 30px rgba(0,0,0,.35);z-index:40}
 #side .sbrand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.08em;font-size:15px;padding:2px 10px 22px}
 #side .sbrand i{width:30px;height:30px;border-radius:10px;background:linear-gradient(135deg,#ff7a59,#a78bfa)}
-#side a{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:14px;color:var(--muted);font-weight:700;font-size:13.5px;text-decoration:none;cursor:pointer}
-#side a span{width:18px;text-align:center}
-#side a:hover{color:#fff;background:rgba(255,255,255,.06)}
-#side a.on{background:linear-gradient(90deg,rgba(255,122,89,.28),rgba(167,139,250,.18));color:#fff}
-#side .foot{margin-top:auto;padding:12px;border:1px solid var(--line);border-radius:14px;font-size:11.5px;color:var(--muted);line-height:1.7}
-header.topbar,main.wrap,footer{grid-column:2;min-width:0}
+#side a{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;color:#ddd8ff;font-weight:700;font-size:15px;text-decoration:none;cursor:pointer;border:1px solid transparent}
+#side a span{width:20px;text-align:center;font-size:16px;color:#ffb199}
+#side a:hover{color:#fff;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12)}
+#side a.on{background:linear-gradient(90deg,#ff7a59,#b05cff);color:#fff;box-shadow:0 6px 20px rgba(255,122,89,.35)}#side a.on span{color:#fff}
+#side .foot{margin-top:auto;padding:12px;border:1px solid rgba(255,255,255,.14);border-radius:14px;font-size:12px;color:#c9c3ee;line-height:1.7;background:rgba(255,255,255,.04)}
+header.topbar,main.wrap,footer{min-width:0}
 header.topbar{background:rgba(11,10,31,.45)!important;backdrop-filter:blur(16px)}
 main.wrap{max-width:1320px;width:100%;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:16px;align-content:start}
 main.wrap>.full,main.wrap>.grid,main.wrap>.grid>div{display:contents}
@@ -167,11 +167,11 @@ input,select,textarea{background:rgba(255,255,255,.06)!important;border-color:va
 select option{background:#1a1838;color:#fff}
 .grp,.switch,.mini>div,.pairs span{background:rgba(255,255,255,.035)!important;border-radius:14px}
 .pairs span{border-radius:9px}.pairs span.on{background:rgba(74,222,128,.1)!important}
-#side{align-self:start}
+
 .btn{border-radius:12px!important}
 .btn.primary,.btn.buy,#man-buy{color:#1a0d02!important}
 @media(max-width:1100px){main.wrap section.half{grid-column:1/-1}}
-@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}#side{grid-row:auto;grid-column:1;position:sticky;height:auto;flex-direction:row;overflow-x:auto;padding:8px;gap:4px;top:0}#side .sbrand,#side .foot{display:none}#side a{white-space:nowrap;padding:8px 12px}header.topbar{position:static}header.topbar,main.wrap,footer{grid-column:1}}
+@media(max-width:900px){body{padding-left:0}#side{position:sticky;top:0;bottom:auto;width:auto;height:auto;flex-direction:row;overflow-x:auto;padding:8px;gap:4px}#side .sbrand,#side .foot{display:none}#side a{white-space:nowrap;padding:9px 13px;font-size:14px}header.topbar{position:static}}
 </style></head>
 <body class="strat-apex">
 <nav id="side"><div class="sbrand"><i></i>BOTKO</div>
