@@ -310,7 +310,7 @@ class OrderReservationTests(unittest.TestCase):
     def test_active_reservation_prevents_exposure_overcommit(self):
         self.reserve("BKO_FIRST")
         with self.assertRaisesRegex(ValueError, "celkovú expozíciu"):
-            self.reserve("BKO_SECOND")
+            self.reserve("BKO_SECOND", pair="ETH-USDC")
         self.assertEqual(len(self.store.active_order_reservations()), 1)
 
     def test_reservation_survives_store_restart_and_releases_on_resolution(self):
