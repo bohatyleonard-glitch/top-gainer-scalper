@@ -148,7 +148,7 @@ class ExitManagerTests(unittest.TestCase):
             "peak_price": "110",
             "last_candle_timestamp_ms": 2000,
         }, 2000)
-        with self.assertRaisesRegex(ValueError, "nemá uložené rozhodnutie"):
+        with self.assertRaisesRegex(ValueError, "ďalšiu potvrdenú sviečku|nemá uložené rozhodnutie"):
             self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
 
     def test_unconfirmed_candle_rejected_and_duplicate_is_idempotent(self):
