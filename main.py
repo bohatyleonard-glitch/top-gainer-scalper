@@ -836,6 +836,7 @@ def _strategy_profile_payload() -> dict[str, Any]:
         "allowed_pairs": list(_runtime_status.get("pairs") or []),
         "locked_while_open": ["timeframe", "entry_mode"],
         "has_open_strategy_exposure": bool(_autotrader and _autotrader.has_open_strategy_exposure(offline=True)),
+        "order_in_flight": bool(_autotrader and _autotrader.has_order_in_flight()),
         "history": load_history(_store)[:10],
         "applied": _autotrader is not None,
     }

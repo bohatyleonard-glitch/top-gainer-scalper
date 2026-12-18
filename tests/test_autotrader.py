@@ -388,14 +388,36 @@ class AutoTraderTests(unittest.TestCase):
         self.rsi = (50.0, 50.0)
         trader.run_cycle()               # settle -> mark_buy on the Volume+Fib strategy
         self.assertEqual(vf.marks, [("buy", PAIR)])
-        # Strategy switch is locked while its position is open.
+        # Timeframe stays locked while the position is open.
         with self.assertRaises(ValueError):
-            trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "APEX_RSI"}))
+            trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "VOLUME_FIB",
+                                                            "timeframe": "1H"}))
         self.orders._last_submit_monotonic = 0.0
         self.assertEqual(trader.run_cycle()["state"], "idle")   # no exit yet (APEX SL is not used)
         vf.exit_reason = "HA_EXIT"
         result = trader.run_cycle()
         self.assertEqual((result["action"], result["reason"]), ("SELL_SUBMITTED", "HA_EXIT"))
+
+    def test_strategy_switch_with_open_position_hands_it_to_new_strategy(self):
+        trader, apex = self.make_trader()
+        vf = self._fake_volume_fib()
+        trader.strategies["VOLUME_FIB"] = vf
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")   # APEX buys
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()                                                 # settle the BUY
+        self.assertTrue(trader.has_open_strategy_exposure())
+        trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "VOLUME_FIB"}))
+        self.assertIs(trader.strategy, vf)
+        self.orders._last_submit_monotonic = 0.0
+        vf.exit_reason = "HA_EXIT"                                         # the new strategy sells it
+        result = trader.run_cycle()
+        self.assertEqual((result["action"], result["reason"]), ("SELL_SUBMITTED", "HA_EXIT"))
+        # While that SELL waits to be reconciled, the strategy cannot be switched.
+        self.assertTrue(trader.has_order_in_flight())
+        with self.assertRaises(ValueError):
+            trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "APEX_RSI"}))
 
     def test_volume_fib_live_fixed_stop(self):
         trader, _ = self.make_trader()

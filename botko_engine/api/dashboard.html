@@ -205,7 +205,8 @@ details.adv[open] summary{margin-bottom:10px}
         <div class="field"><label for="sp-max_slippage_pct">MAX. SKLZ (%)</label><input id="sp-max_slippage_pct" type="number" min="0.05" max="2" step="0.05"><div class="hint" id="h-max_slippage_pct"></div></div>
         <div class="field full"><label for="sp-max_parallel_trades">PARALELNÉ OBCHODY (naraz otvorené pozície)</label><select id="sp-max_parallel_trades"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select><div class="hint" id="h-max_parallel_trades"></div></div>
        </div>
-       <div class="lock" id="sp-lock">Stratégia, timeframe a režim sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
+       <div class="lock" id="sp-lock">Timeframe a režim nákupu sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
+       <div class="help" id="sp-switch-note" style="display:none">Stratégiu môžeš prepnúť aj teraz: otvorené pozície potom stráži a predá nová stratégia (jej stop-loss a pravidlá predaja).</div>
        <div class="help only-apex">Režim A: na jeden pár kúpi raz a čaká na predaj. Režim B: dokupuje postupne v zónach 1 → 2 → 3.</div>
       </div>
       <div class="grp only-apex"><h4>NÁKUP · RSI ZÓNY</h4>
@@ -763,7 +764,7 @@ async function loadStrategy(force){
   spFieldIds().forEach(k=>{const el=$('sp-'+k);if(!el)return;if(el.type==='checkbox')el.checked=Boolean(p[k]);else el.value=p[k];});
   $('sp-ha').checked=p.candle_type==='heikin_ashi';
   const lock=Boolean(spData.has_open_strategy_exposure);
-  $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-strategy').disabled=lock;$('sp-lock').className='lock'+(lock?' show':'');
+  $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-strategy').disabled=Boolean(spData.order_in_flight);$('sp-lock').className='lock'+(lock?' show':'');$('sp-switch-note').style.display=lock?'':'none';
   $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ŠTANDARD APEX 6.12';
   spDirty=false;spRenderPairs();spHints();spRenderHistory();manFillPairs();
   if(force||spLoadFailed)spAlert('');spLoadFailed=false;
