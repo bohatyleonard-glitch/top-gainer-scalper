@@ -303,8 +303,7 @@ class OrderReservationTests(unittest.TestCase):
     def reserve(self, client_id, pair="BTC-USDC", amount="60"):
         self.store.create_buy_order_intent_with_reservation(
             client_order_id=client_id, instrument=pair, quote_amount=amount,
-            current_total="0", current_position="0", open_instruments=[],
-            created_at_ms=1000,
+            market_prices={pair: "1"}, created_at_ms=1000,
         )
 
     def test_active_reservation_prevents_exposure_overcommit(self):
@@ -321,6 +320,21 @@ class OrderReservationTests(unittest.TestCase):
             "BKO_RESTART", status="RESOLVED", order_id="ord-1", updated_at_ms=2000
         )
         self.assertEqual(restarted.active_order_reservations(), [])
+
+    def test_transaction_rechecks_latest_botko_fill_ledger(self):
+        self.store.insert_fill(ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="filled", client_order_id="BKO_FILLED", trade_id="fill-1",
+            side="buy", quantity=Decimal("0.5"), price=Decimal("100"),
+            fee=Decimal("0"), fee_currency="USDC", timestamp_ms=1500,
+            base_currency="BTC", quote_currency="USDC", net_base_qty=Decimal("0.5"),
+        ))
+        with self.assertRaisesRegex(ValueError, "limit jednej pozície"):
+            self.store.create_buy_order_intent_with_reservation(
+                client_order_id="BKO_AFTER_FILL", instrument="BTC-USDC",
+                quote_amount="60", market_prices={"BTC-USDC": "100"},
+                created_at_ms=2000,
+            )
 
     def test_unknown_order_keeps_capacity_reserved(self):
         self.reserve("BKO_UNKNOWN")
