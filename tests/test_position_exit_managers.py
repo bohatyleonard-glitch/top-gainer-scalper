@@ -93,14 +93,25 @@ class ExitManagerTests(unittest.TestCase):
         self.assertEqual(result.reason, "NO_EXIT")
         self.assertEqual(result.stop_price, Decimal("100.4500"))
 
-    def test_trailing_stop_tracks_peak_and_gap(self):
+    def test_trailing_stop_uses_only_peaks_from_prior_confirmed_candles(self):
         first = self.manager.evaluate(self.position, self.candle(2000, "101", "100.8", "100.9"))
-        self.assertEqual(first.stop_price, Decimal("100.6465"))
+        # The first candle's high cannot activate a stop before its low is evaluated.
+        self.assertEqual(first.stop_price, Decimal("97.4500"))
+        self.assertEqual(first.action, "HOLD")
         second = self.manager.evaluate(self.position, self.candle(3000, "101.5", "101.0", "101.2"))
-        self.assertEqual(second.stop_price, Decimal("101.14475"))
+        # The prior candle's high activates TTP for this candle.
+        self.assertEqual(second.stop_price, Decimal("100.6465"))
         third = self.manager.evaluate(self.position, self.candle(4000, "101.5", "100.9", "101.0"))
+        self.assertEqual(third.stop_price, Decimal("101.14475"))
         self.assertEqual(third.action, "EXIT_SIGNAL")
         self.assertEqual(third.reason, "TRAILING_TTP")
+
+    def test_same_candle_high_cannot_create_a_false_trailing_exit(self):
+        result = self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
+        self.assertEqual(result.action, "HOLD")
+        self.assertEqual(result.reason, "NO_EXIT")
+        repeated = self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
+        self.assertEqual(result.as_dict(), repeated.as_dict())
 
     def test_unconfirmed_candle_rejected_and_duplicate_is_idempotent(self):
         with self.assertRaisesRegex(ValueError, "potvrdené"):

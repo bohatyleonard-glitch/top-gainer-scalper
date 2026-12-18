@@ -64,7 +64,7 @@ class ExitDecision:
 
 
 class ExitManager:
-    """Evaluate confirmed candle highs/lows against persistent protective-stop state."""
+    """Evaluate stops conservatively; candle highs affect the next candle, never the same one."""
 
     def __init__(self, state_store, settings: ExitSettings | None = None):
         self.store = state_store
@@ -95,38 +95,54 @@ class ExitManager:
 
         states = self.store.load_strategy_states(STATE_NAMESPACE)
         previous = states.get(instrument, {})
-        if previous and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms):
-            peak = max(_number(previous.get("peak_price"), "peak_price", allow_zero=False), high)
-            last_ts = int(previous.get("last_candle_timestamp_ms") or 0)
-            if timestamp < last_ts:
-                raise ValueError("Exit Manager odmieta staršiu sviečku.")
-            # Reprocessing the same confirmed candle is idempotent: keep the
-            # persisted peak and return the same decision rather than losing a
-            # signal when an API response is retried.
-        else:
-            peak = high
-        self.store.save_strategy_state(STATE_NAMESPACE, instrument, {
-            "opened_at_ms": int(position.opened_at_ms),
-            "peak_price": format(peak, "f"),
-            "last_candle_timestamp_ms": timestamp,
-        }, timestamp)
+        same_position = bool(
+            previous and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms)
+        )
+        previous_peak = (
+            _number(previous.get("peak_price"), "peak_price", allow_zero=False)
+            if same_position else entry
+        )
+        last_ts = int(previous.get("last_candle_timestamp_ms") or 0) if same_position else 0
+        if timestamp < last_ts:
+            raise ValueError("Exit Manager odmieta staršiu sviečku.")
+        if timestamp == last_ts and isinstance(previous.get("last_decision"), dict):
+            cached = previous["last_decision"]
+            return ExitDecision(
+                instrument=instrument, action=str(cached["action"]), reason=str(cached["reason"]),
+                stop_price=_number(cached["stop_price"], "stop_price", allow_zero=False),
+                peak_price=_number(cached["peak_price"], "peak_price", allow_zero=False),
+                observed_high=_number(cached["observed_high"], "observed_high", allow_zero=False),
+                observed_low=_number(cached["observed_low"], "observed_low", allow_zero=False),
+                candle_timestamp_ms=timestamp,
+            )
 
+        # A candle's high/low ordering is unknowable from OHLC data. Evaluate
+        # its low only against the stop derived from the peak known BEFORE this
+        # candle. Apply this candle's new high to the next confirmed candle.
         settings = self.settings
         stop = entry * (HUNDRED - settings.stop_loss_pct) / HUNDRED
         reason = "STOP_LOSS"
         best_stop = stop
-        if peak >= entry * (HUNDRED + settings.break_even_activation_pct) / HUNDRED:
+        if previous_peak >= entry * (HUNDRED + settings.break_even_activation_pct) / HUNDRED:
             be_stop = entry * (HUNDRED + settings.break_even_reserve_pct) / HUNDRED
             if be_stop > best_stop:
                 best_stop, reason = be_stop, "BREAK_EVEN"
-        if peak >= entry * (HUNDRED + settings.trailing_activation_pct) / HUNDRED:
-            trailing_stop = peak * (HUNDRED - settings.trailing_gap_pct) / HUNDRED
+        if previous_peak >= entry * (HUNDRED + settings.trailing_activation_pct) / HUNDRED:
+            trailing_stop = previous_peak * (HUNDRED - settings.trailing_gap_pct) / HUNDRED
             if trailing_stop > best_stop:
                 best_stop, reason = trailing_stop, "TRAILING_TTP"
 
         action = "EXIT_SIGNAL" if low <= best_stop else "HOLD"
-        return ExitDecision(
-            instrument=instrument, action=action, reason=reason if action == "EXIT_SIGNAL" else "NO_EXIT",
-            stop_price=best_stop, peak_price=peak, observed_high=high, observed_low=low,
-            candle_timestamp_ms=timestamp,
+        decision = ExitDecision(
+            instrument=instrument, action=action,
+            reason=reason if action == "EXIT_SIGNAL" else "NO_EXIT",
+            stop_price=best_stop, peak_price=max(previous_peak, high),
+            observed_high=high, observed_low=low, candle_timestamp_ms=timestamp,
         )
+        self.store.save_strategy_state(STATE_NAMESPACE, instrument, {
+            "opened_at_ms": int(position.opened_at_ms),
+            "peak_price": format(decision.peak_price, "f"),
+            "last_candle_timestamp_ms": timestamp,
+            "last_decision": decision.as_dict(),
+        }, timestamp)
+        return decision
