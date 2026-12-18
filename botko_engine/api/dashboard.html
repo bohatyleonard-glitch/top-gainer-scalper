@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BOTKO ENGINE · Trading Terminal</title>
+<script>try{if(localStorage.getItem("botkoTheme")==="light")document.documentElement.classList.add("light")}catch(e){}</script>
 <style>
 :root{color-scheme:dark;--bg:#05070c;--bg2:#0a0e17;--panel:#0d121c;--panel2:#111827;--line:#1b2433;--line2:#263247;
 --text:#e8eef9;--muted:#7d8ba3;--dim:#56627a;--green:#1fe0a0;--green2:#0b3d2e;--red:#ff4d6d;--red2:#3d1220;
@@ -190,13 +191,109 @@ select option{background:#151515;color:#eee}
 footer{color:#5a5a5a}
 @media(max-width:1100px){main.wrap section.half{grid-column:1/-1}}
 @media(max-width:900px){body{padding-left:0}#side{position:sticky;top:0;bottom:auto;width:auto;height:auto;flex-direction:row;overflow-x:auto;padding:8px;gap:4px}#side .sbrand,#side .foot,#side .sec{display:none}#side a{white-space:nowrap;padding:9px 13px;font-size:14px}header.topbar{position:static}}
+
+/* ===== Readable theme (dark default, html.light = light) ===== */
+:root{--sans:Inter,"Segoe UI",Roboto,Arial,sans-serif;--mono:var(--sans)}
+body{font:16px/1.55 var(--sans)!important;letter-spacing:0}
+*{letter-spacing:0!important;text-transform:none!important}
+.num,.mono,td,dd,.kpi .v,.big,.mini .v,.chip,.pgsub,.kpi .s,.ph .tag,#side .sec,#side .foot{font-family:var(--sans)!important;font-variant-numeric:tabular-nums}
+header.topbar .brand,header.topbar .logo{display:none!important}
+header.topbar{background:var(--bg)!important;backdrop-filter:none}
+.topbar-in{justify-content:flex-end!important}
+.chip{font-size:13.5px!important;border-radius:20px!important;padding:5px 12px!important}
+main.wrap{max-width:1180px;grid-template-columns:minmax(0,1fr)!important;gap:22px;padding:28px 32px 40px!important}
+main.wrap section.half{grid-column:1/-1!important}
+.pgtitle{font-size:32px!important;font-weight:700!important}
+.pgsub{font-size:16px!important;margin-top:-10px}
+.kpis{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:16px!important}
+.kpi{padding:18px 20px!important;border-radius:14px!important}
+.kpi .k{background:none!important;border:0!important;padding:0!important;font-size:15px!important;font-weight:500!important;color:var(--muted)!important;border-radius:0!important}
+.kpi .v{padding:0!important;font-size:30px!important;font-weight:700!important;margin:6px 0 4px!important}
+.kpi .s{padding:0!important;font-size:14px!important;color:var(--muted)!important}
+.ph{padding:18px 24px!important}
+.ph h3{font-size:20px!important;font-weight:700!important}
+.ph .tag{font-size:14px!important}
+.pb{padding:20px 24px!important}
+th{font-size:14px!important;font-weight:600!important;color:var(--muted)!important;padding:12px 14px!important}
+td{font-size:15.5px!important;padding:14px!important}
+.badge{font-size:13px!important;padding:4px 9px!important}
+.btn{font-size:15px!important;padding:10px 16px!important}
+.btn.sm{font-size:14px!important;padding:7px 12px!important}
+label,.field label,.zone label{font-size:15px!important;font-weight:600!important;color:var(--text)!important}
+input,select,textarea{font-size:16px!important;padding:11px 13px!important}
+.hint,.help,.msg{font-size:14.5px!important;line-height:1.5!important;color:var(--muted)!important}
+.kv dt,.kv dd{font-size:15.5px!important;padding:6px 0}
+.big{font-size:34px!important}
+.mini .k{font-size:14px!important;font-weight:600!important}.mini .v{font-size:19px!important}
+#side a{font-size:17px!important}
+#side .sec{font-size:13px!important;font-weight:700!important}
+#side .foot{font-size:13.5px!important}
+footer{font-size:13.5px!important}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}main.wrap{padding:16px 12px 30px!important}}
+main.wrap{max-width:1320px!important}
+.grp h4{font-size:14px!important;font-weight:700!important;color:var(--text)!important;margin-bottom:6px!important}
+.chk{font-size:15px!important}
+.stratpick{border-color:var(--line2)!important;background:var(--panel2)!important}
+.stratpick label,.stratpick .k{color:var(--text)!important}
+.tbl{overflow-x:auto}
+:root{color-scheme:dark;--bg:#111315;--bg2:#15181b;--panel:#1a1d21;--panel2:#202429;--line:#2b3036;--line2:#373d45;--text:#f1f3f5;--muted:#a9b1bb;--dim:#8a929c;--accent:#ff7a2f;--green:#4cc57a;--red:#f06a62}
+#side{background:#15181b!important}
+.kpi,.panel{background:var(--panel)!important}
+td{border-color:#262a30!important}
+tbody tr:hover td{background:#1f2328!important}
+input,select,textarea{background:#121417!important}
+.grp,.switch,.mini>div{background:#16191c!important}
+.st{font-size:12.5px!important;padding:4px 8px!important;opacity:.9}
+.allst{gap:5px!important;max-width:260px!important}
+.gap{font-size:12.5px!important}
+main.wrap{max-width:1500px!important}
+html.light .zbar{background:#e3e6ea!important}html.light .zbar i{background:#16191d!important;box-shadow:none!important}
+html.light .zbar .fill{background:linear-gradient(90deg,#9fd3e6,#0b7fa5)!important}
+td{padding:12px 10px!important}th{padding:12px 10px!important}
+main.wrap{padding:24px 24px 40px!important}
+@media(max-width:900px){.kpi .v{font-size:22px!important}.kpi{padding:14px!important}.pgtitle{font-size:26px!important}}
+#theme-btn{margin:0 0 10px;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line2);background:var(--panel2);color:var(--text);font:600 15px var(--sans);cursor:pointer}
+#side #theme-btn{margin-top:auto}#theme-btn+.foot{margin-top:0!important}
+#theme-btn:hover{border-color:var(--accent)}
+@media(max-width:900px){#theme-btn{width:auto;margin:0;white-space:nowrap;padding:8px 12px;font-size:14px}}
+html.light{color-scheme:light;--bg:#f4f5f7;--bg2:#eceef1;--panel:#ffffff;--panel2:#f7f8fa;--line:#e3e6ea;--line2:#d4d8de;--text:#16191d;--muted:#5d6672;--dim:#7a838e;--accent:#e8621a;--accent2:#fdeee5;--green:#17883f;--green2:#e6f5ec;--red:#d23b33;--red2:#fcebea;--amber:#b7791f;--violet:#5b4bd6;--cyan:#0b7fa5}
+html.light body{background:var(--bg)!important;color:var(--text)!important}
+html.light #side{background:#ffffff!important;border-right:1px solid var(--line)!important}
+html.light #side .sbrand{color:#16191d!important}
+html.light #side a{color:#2a2f36!important}
+html.light #side a span{color:#6b7480!important}
+html.light #side a:hover{background:#f1f2f4!important;color:#000!important}
+html.light #side a.on{background:#fdeee5!important;color:#16191d!important;box-shadow:none!important}
+html.light #side .sec{color:#7a838e!important}
+html.light #side .foot{color:#4a525c!important;border-color:var(--line)!important}
+html.light header.topbar{background:var(--bg)!important;border-bottom:1px solid var(--line)!important}
+html.light .pgtitle,html.light .ph h3,html.light .big{color:#16191d!important}
+html.light .kpi,html.light .panel{background:#fff!important;border:1px solid var(--line)!important;box-shadow:0 1px 2px rgba(16,24,40,.05)!important}
+html.light th{background:none!important}
+html.light td{border-color:#eceef1!important;color:#1d2126}
+html.light tbody tr:hover td{background:#f7f8fa!important}
+html.light input,html.light select,html.light textarea,html.light .mrow select,html.light .mrow input,html.light .field input,html.light .field select,html.light .zone input[type=number]{background:#fff!important;color:#16191d!important;border-color:var(--line2)!important}
+html.light select option{background:#fff;color:#16191d}
+html.light .btn{color:#2a2f36!important;border-color:var(--line2)!important;background:#fff!important}
+html.light .btn:hover{background:#f1f2f4!important}
+html.light .btn.go{background:var(--accent)!important;color:#fff!important;border-color:var(--accent)!important}
+html.light .btn.kill,html.light .btn.danger{background:#fcebea!important;color:#b42318!important;border-color:#f3b8b3!important}
+html.light .grp,html.light .switch,html.light .mini>div{background:#f7f8fa!important;border-color:var(--line)!important}
+html.light .chip{color:#2a2f36!important;border-color:var(--line2)!important;background:#fff!important}
+html.light .pairs span{background:#fff!important;color:#2a2f36!important;border-color:var(--line2)!important}
+html.light .pairs span.on{background:#e6f5ec!important;border-color:#9fd8b3!important;color:#17883f!important}
+html.light footer{color:#7a838e}
+html.light .b-hold{background:#e3f4fa!important;color:#0b7fa5!important}
+html.light .b-wait,html.light .b-man{background:#eef0f3!important;color:#3d4550!important}
+html.light .b-blk{background:#fbf1de!important;color:#a16207!important}
+html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
 </style></head>
 <body class="strat-apex">
 <nav id="side"><div class="sbrand"><i></i>BOTKO</div>
 <div class="sec first">HLAVNÉ</div><a data-p="prehlad"><span>▦</span>Prehľad</a>
 <div class="sec">OBCHODOVANIE</div><a data-p="skener"><span>⌕</span>Skener</a><a data-p="strategia"><span>⚙</span>Stratégia</a>
 <div class="sec">ÚČET</div><a data-p="dane"><span>€</span>Dane</a><a data-p="nast"><span>☰</span>Nastavenia</a>
-<div class="foot" id="side-foot">Režim <b style="color:var(--green)">DEMO</b> · OKX EEA<br>SPOT / USDC</div></nav>
+<button type="button" id="theme-btn" onclick="toggleTheme()"></button><div class="foot" id="side-foot">Režim <b style="color:var(--green)">DEMO</b> · OKX EEA<br>SPOT / USDC</div></nav>
 <header class="topbar"><div class="topbar-in">
  <div class="brand"><div class="logo">B</div><div><h1>BOTKO ENGINE</h1><small>APEX 6.12 · OKX EEA · SPOT / USDC</small></div></div>
  <span class="chip demo"><span class="dot on"></span>DEMO ONLY</span>
@@ -1007,4 +1104,8 @@ function showPage(k){if(!PAGES[k])k='prehlad';
 document.querySelectorAll('#side a').forEach(a=>a.addEventListener('click',()=>showPage(a.dataset.p)));
 window.addEventListener('hashchange',()=>showPage(location.hash.slice(1)));
 showPage(location.hash.slice(1)||(()=>{try{return localStorage.getItem('botkoPage')}catch(e){return ''}})()||'prehlad');
+
+function themeLabel(){const b=document.getElementById("theme-btn");if(b)b.textContent=document.documentElement.classList.contains("light")?"☾ Tmavý vzhľad":"☀ Svetlý vzhľad";}
+function toggleTheme(){const l=document.documentElement.classList.toggle("light");try{localStorage.setItem("botkoTheme",l?"light":"dark")}catch(e){}themeLabel();}
+themeLabel();
 </script></body></html>
