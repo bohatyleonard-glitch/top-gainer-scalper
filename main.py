@@ -700,6 +700,8 @@ def build_live_dashboard() -> dict[str, Any]:
             result["errors"].append(f"{owner} pozície: {type(exc).__name__}: {exc}")
             continue
         for position in positions:
+            if _autotrader is not None and _autotrader.is_dust_cached(position.instrument, position.quantity):
+                continue  # fee-rounding remainder below the OKX minimum: not a sellable position
             item = {**position.as_dict(), "owner": owner, "last_price": None,
                     "market_value_usdc": None, "unrealized_pnl_usdc": None, "unrealized_pnl_pct": None}
             last = _ticker_last(position.instrument)

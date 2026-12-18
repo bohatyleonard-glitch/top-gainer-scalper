@@ -267,7 +267,9 @@ class AutoTrader:
             zones = [{"name": f"BUY{n}", "level": float(getattr(settings, f"rsi_buy{n}_level"))}
                      for n in (1, 2, 3) if is_apex and getattr(settings, f"rsi_buy{n}_enabled")]
             try:
-                positions = {p.instrument: p for p in self.positions.list_open_positions()}
+                # Unsellable remainders (fee rounding dust) are not positions.
+                positions = {p.instrument: p for p in self.positions.list_open_positions()
+                             if not self.is_dust(p.instrument, p.quantity)}
             except ValueError:
                 positions = {}
             rows = []
@@ -438,6 +440,18 @@ class AutoTrader:
             return _floor(Decimal(str(quantity)), lot) < minimum
         except Exception:
             return False  # Unknown -> not dust -> keeps the coin active (blocks new BUY).
+
+    def is_dust_cached(self, instrument: str, quantity) -> bool:
+        """Like is_dust, but only from already-cached lot rules (never calls OKX)."""
+        cached = self._rules_cache.get(str(instrument).upper())
+        if not cached:
+            return False
+        try:
+            rules = cached[1]
+            return _floor(Decimal(str(quantity)), _decimal(rules.get("lotSz"), "lotSz")) \
+                < _decimal(rules.get("minSz"), "minSz")
+        except Exception:
+            return False
 
     def _book(self, instrument: str, *, execution: bool = False) -> dict[str, Decimal]:
         """LIVE ticker for decisions; ``execution`` prices orders off the DEMO book they fill in."""
