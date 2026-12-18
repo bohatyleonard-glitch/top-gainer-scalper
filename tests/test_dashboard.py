@@ -296,6 +296,33 @@ class DashboardTests(unittest.TestCase):
         with mock.patch.object(main, "_autotrader", None):
             self.assertEqual(self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7}).status_code, 503)
 
+    def test_backtest_runs_on_chosen_timeframe(self):
+        from unittest import mock
+        started = {}
+
+        class FakeService:
+            def __init__(self, client):
+                pass
+
+            def start(self, **kw):
+                started.update(kw)
+                return {"status": "running"}
+
+        auto = mock.Mock()
+        auto.config.timeframe = "15m"
+        auto.strategies = {}
+        with mock.patch.object(main, "_autotrader", auto), mock.patch.object(main, "_client", object()), \
+                mock.patch.object(main, "_backtest_service", None), \
+                mock.patch("botko_engine.backtest.service.BacktestService", FakeService), \
+                mock.patch.object(main, "_scanner_pairs", lambda: ["BTC-USDC"]):
+            r = self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7, "timeframe": "1h"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual((started["timeframe"], started["bar"]), ("1H", "1H"))
+            self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7})
+            self.assertEqual(started["timeframe"], "15m")
+            bad = self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7, "timeframe": "1m"})
+            self.assertEqual(bad.status_code, 400)
+
     def test_risk_settings_daily_loss_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))

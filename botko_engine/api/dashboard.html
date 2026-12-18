@@ -364,10 +364,11 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
    <section class="panel" id="backtest">
     <div class="ph"><h3>Vyhodnotenie stratégií · poradca</h3>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="bt-meta">—</span>
+      <select id="bt-tf" aria-label="Timeframe testu"><option value="">TF ako bot</option><option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
       <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="7" selected>7 dní</option><option value="14">14 dní</option></select>
       <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button></div></div>
     <div class="pb">
-     <div class="msg" id="bt-msg">Bot prehrá všetky 4 stratégie s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a pre každý pár odporučí najlepšiu. Nič sa nekupuje. Trvá to niekoľko minút.</div>
+     <div class="msg" id="bt-msg">Bot prehrá všetky 4 stratégie s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a timeframe (15m, 30m, 1H…) a pre každý pár odporučí najlepšiu. Test nemení nastavenia bota. Nič sa nekupuje. Trvá to niekoľko minút.</div>
      <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
     </div>
     <div id="bt-out" style="display:none">
@@ -839,7 +840,7 @@ function renderBacktest(st){
 async function loadBacktest(){try{const st=await getJSON('/api/backtest');renderBacktest(st);
  clearTimeout(btTimer);if(st.status==='running')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,15000);}}
 async function runBacktest(){$('bt-run').disabled=true;
- try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value)})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
+ try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value),timeframe:$('bt-tf').value})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
  catch(e){$('bt-run').disabled=false;$('bt-msg').textContent='Spustenie zlyhalo: '+e.message;}}
 async function telegramTest(){$('auto-message').textContent='Posielam testovaciu správu…';
  try{await getJSON('/api/telegram/test',{method:'POST'});$('auto-message').textContent='Testovacia správa odoslaná ✔ Pozri Telegram v mobile.';loadAutoTrader();}
