@@ -59,6 +59,30 @@ class BacktestService:
         with self._lock:
             self.state.update(values)
 
+    def _fetch_feeds(self, data: dict, factories: dict, days: int, missing: list) -> dict:
+        """Extra candle series (e.g. 4H trend of the pair and BTC) some strategies read."""
+        wanted = []
+        for factory in factories.values():
+            lister = getattr(factory(), "extra_feeds", None)
+            if callable(lister):
+                for instrument in data:
+                    wanted.extend((str(i).upper(), str(b)) for i, b in lister(instrument))
+        wanted = list(dict.fromkeys(wanted))
+        feeds = {}
+        if wanted:
+            self._update(phase="Sťahujem sviečky pre trend", done=0, total=len(wanted))
+        for n, (instrument, bar) in enumerate(wanted, 1):
+            bar_ms = TF_MS.get(bar.lower())
+            if bar_ms is None:
+                continue
+            try:
+                feeds[(instrument, bar.lower())] = fetch_closed_candles(
+                    self.client, instrument, bar, days * 86_400_000 // bar_ms + WINDOW)
+            except Exception as exc:
+                missing.append(f"{instrument} {bar}: {type(exc).__name__}")
+            self._update(done=n, total=len(wanted))
+        return feeds
+
     def _job(self, pairs, timeframe, bar, days, factories, exit_settings, fee_pct):
         try:
             count = days * 86_400_000 // TF_MS[str(timeframe).lower()] + WINDOW
@@ -74,8 +98,9 @@ class BacktestService:
                 else:
                     missing.append(f"{instrument}: málo histórie")
                 self._update(done=i, total=len(pairs))
+            feeds = self._fetch_feeds(data, factories, days, missing)
             self._update(phase="Prehrávam stratégie na histórii", done=0, total=len(data) * len(factories))
-            result = run(data, factories, timeframe, exit_settings=exit_settings, fee_pct=fee_pct,
+            result = run(data, factories, timeframe, exit_settings=exit_settings, fee_pct=fee_pct, feeds=feeds,
                          progress=lambda done, total: self._update(done=done, total=total))
             self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
                          result=result, missing=missing)

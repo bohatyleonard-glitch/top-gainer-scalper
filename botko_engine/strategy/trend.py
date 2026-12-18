@@ -7,6 +7,14 @@ PSAR  ("Bjorgum SAR Strategy (Blue=Buy, Red=Sell)")
   fixed % stop-loss. SPOT only, so the script's SHORT side is never traded:
   a red SAR only closes the long position.
 
+TREND_PULLBACK ("Botko Trend + spätný pokles")
+  BUY  = the pair (and BTC) close above EMA 200 on the higher timeframe (4H),
+         price dipped to EMA 50 on the chart timeframe in the last candles and
+         the closed candle turns up: green, above EMA 50 and above the previous high.
+  SELL = stop under the recent swing low (clamped), an ATR trailing stop once
+         the gain reaches 1x the initial risk, or the pair's 4H close drops
+         below EMA 200 (trend ended).
+
 HMA   ("BOTKO HMA BUY / SELL")
   BUY  = the HMA turns rising (green) on a closed candle.
   SELL = the HMA turns falling (red) on a closed candle.
@@ -19,12 +27,13 @@ the candles that closed after it, so a restart never loses anything.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable
 
 from botko_engine.strategy.indicators import (
-    SOURCES, atr, heikin_ashi, hma, parse_okx_candles, psar, source, t3,
+    SOURCES, atr, ema, heikin_ashi, hma, parse_okx_candles, psar, source, t3,
 )
 
 TF_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
@@ -349,3 +358,172 @@ class HmaStrategy(_TrendStrategy):
                    for i in after):
                 reason = "HMA_RED"
         return {"reason": reason, "candle_ts": candle_ts, "live_stop": pct_stop, "detail": detail}
+
+
+HTF_CHOICES = ("1H", "2H", "4H")
+BTC_INSTRUMENT = "BTC-USDC"
+
+
+@dataclass
+class TrendPullbackSettings:
+    htf: str = "4H"
+    trend_len: int = 200
+    use_btc: bool = True
+    fast_len: int = 50
+    touch_pct: float = 0.3
+    lookback: int = 3
+    swing_len: int = 10
+    min_sl_pct: float = 1.5
+    max_sl_pct: float = 4.0
+    trail_r: float = 1.0
+    atr_len: int = 14
+    atr_mult: float = 4.0
+    exit_on_trend_end: bool = True
+    candle_type: str = "normal"   # pullback logic uses real candles only
+
+    def validate(self) -> None:
+        if str(self.htf) not in HTF_CHOICES:
+            raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
+        if not 20 <= int(self.trend_len) <= 250:
+            raise ValueError("EMA trendu musí byť 20 až 250 (OKX dá 300 sviečok).")
+        if not 5 <= int(self.fast_len) <= 200:
+            raise ValueError("EMA pre spätný pokles musí byť 5 až 200.")
+        if not 0 <= float(self.touch_pct) <= 3:
+            raise ValueError("Tolerancia dotyku EMA musí byť 0 až 3 %.")
+        if not 1 <= int(self.lookback) <= 20 or not 2 <= int(self.swing_len) <= 50:
+            raise ValueError("Počet sviečok pre dotyk 1 až 20, pre dno 2 až 50.")
+        if not 0.3 <= float(self.min_sl_pct) <= float(self.max_sl_pct) <= 15:
+            raise ValueError("Stop-loss: najmenší 0.3 %, najväčší 15 % a najmenší ≤ najväčší.")
+        if not 0 <= float(self.trail_r) <= 10 or not 0.5 <= float(self.atr_mult) <= 10:
+            raise ValueError("Posuvný stop: štart 0 až 10 × riziko, ATR násobok 0.5 až 10.")
+        if not 2 <= int(self.atr_len) <= 100:
+            raise ValueError("ATR dĺžka musí byť 2 až 100.")
+
+
+class TrendPullbackStrategy(_TrendStrategy):
+    """Buy pullbacks to EMA 50 only while the higher timeframe (and BTC) trend is up."""
+    STRATEGY_NAME = "BOTKO_TREND_PULLBACK_V1"
+    STRATEGY_KEY = "TREND_PULLBACK"
+    HTF_CACHE_SEC = 60
+
+    def __init__(self, *args, **kwargs):
+        self.clock = time.time
+        self._htf_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._symbol = ""
+        super().__init__(*args, **kwargs)
+
+    @staticmethod
+    def default_settings() -> TrendPullbackSettings:
+        return TrendPullbackSettings()
+
+    def extra_feeds(self, instrument: str) -> list[tuple[str, str]]:
+        """Other candle series this strategy reads (the backtest downloads them)."""
+        s = self.settings
+        feeds = [(instrument.upper(), str(s.htf))]
+        if s.use_btc and instrument.upper() != BTC_INSTRUMENT:
+            feeds.append((BTC_INSTRUMENT, str(s.htf)))
+        return feeds
+
+    def _min_candles(self) -> int:
+        s = self.settings
+        return min(250, max(int(s.fast_len), int(s.swing_len), int(s.atr_len), int(s.lookback)) + 5)
+
+    def htf_trend(self, symbol: str) -> dict:
+        """Last CLOSED higher-timeframe candle above its EMA (no look-ahead)."""
+        s = self.settings
+        key = (symbol.upper(), str(s.htf))
+        now = float(self.clock())
+        cached = self._htf_cache.get(key)
+        if cached and now - cached[0] < self.HTF_CACHE_SEC and cached[1].get("len") == int(s.trend_len):
+            return cached[1]
+        candles = self._candles(symbol, str(s.htf))
+        if len(candles) < int(s.trend_len) + 20:
+            out = {"up": None, "ema": None, "close": None, "ts": None, "len": int(s.trend_len)}
+        else:
+            closes = [c["close"] for c in candles]
+            value = ema(closes, int(s.trend_len))[-1]
+            out = {"up": closes[-1] > value, "ema": value, "close": closes[-1], "ts": candles[-1]["ts"],
+                   "len": int(s.trend_len)}
+        self._htf_cache[key] = (now, out)
+        return out
+
+    def evaluate(self, symbol: str, bar_tf: str = "15m", *, exit_only_for_active: bool = False) -> dict:
+        self._symbol = symbol
+        return super().evaluate(symbol, bar_tf, exit_only_for_active=exit_only_for_active)
+
+    def _signals(self, chart: list[dict]) -> dict:
+        s = self.settings
+        closes = [c["close"] for c in chart]
+        fast = ema(closes, int(s.fast_len))[-1]
+        last, prev = chart[-1], chart[-2]
+        low_recent = min(c["low"] for c in chart[-int(s.lookback):])
+        touched = low_recent <= fast * (1 + float(s.touch_pct) / 100)
+        reversal = last["close"] > fast and last["close"] > last["open"] and last["close"] > prev["high"]
+        pair = self.htf_trend(self._symbol) if self._symbol else {"up": None}
+        btc = self.htf_trend(BTC_INSTRUMENT) if s.use_btc and self._symbol.upper() != BTC_INSTRUMENT \
+            else {"up": True}
+        buy = touched and reversal
+        block = ""
+        if pair["up"] is None or btc["up"] is None:
+            block = f"Chýbajú {s.htf} sviečky pre trend"
+        elif not pair["up"]:
+            block = f"Trend {s.htf}: pár je pod EMA {s.trend_len}"
+        elif not btc["up"]:
+            block = f"BTC na {s.htf} je pod EMA {s.trend_len} – trh padá"
+        trend_txt = {True: "RASTIE", False: "PADÁ", None: "—"}
+        note = (f"Trend {s.htf}: pár {trend_txt[pair['up']]}"
+                + (f", BTC {trend_txt[btc['up']]}" if s.use_btc else "")
+                + f" · EMA {s.fast_len} = {fast:.6g}"
+                + (" · dotyk EMA" if touched else "") + (" · otočenie hore" if reversal else ""))
+        return {"buy": buy, "block": block, "buy_label": "Trend + pokles", "note": note,
+                "scanner": {"tp_pair_up": pair["up"], "tp_btc_up": btc["up"], "tp_touched": touched,
+                            "tp_reversal": reversal, "tp_ema_fast": fast}}
+
+    def _initial_stop(self, real: list[dict], entry: float, signal_index: int) -> float:
+        s = self.settings
+        if signal_index < 1:
+            return entry * (1 - float(s.max_sl_pct) / 100)
+        window = real[max(0, signal_index - int(s.swing_len) + 1):signal_index + 1]
+        swing = min(c["low"] for c in window)
+        pct = min(max((entry - swing) / entry * 100, float(s.min_sl_pct)), float(s.max_sl_pct))
+        return entry * (1 - pct / 100)
+
+    def exit_decision(self, position, bar_tf: str) -> dict:
+        s = self.settings
+        entry = float(position.average_entry_price)
+        tf = str(bar_tf or "15m")
+        real = self._candles(position.instrument, tf)
+        if entry <= 0 or len(real) < 3:
+            fallback = entry * (1 - float(s.max_sl_pct) / 100) if entry > 0 else None
+            return {"reason": "", "candle_ts": "", "live_stop": fallback, "detail": {"entry": entry}}
+        after = self._after_fill(real, position, tf)
+        signal_index = (after[0] - 1) if after else len(real) - 1
+        stop = self._initial_stop(real, entry, signal_index)
+        risk = entry - stop
+        trail = None
+        peak = None
+        if after:
+            atr_series = atr([c["high"] for c in real], [c["low"] for c in real],
+                             [c["close"] for c in real], int(s.atr_len))
+            for i in after:
+                peak = real[i]["high"] if peak is None else max(peak, real[i]["high"])
+                value = atr_series[i]
+                if value is not None and peak - entry >= float(s.trail_r) * risk:
+                    level = peak - float(s.atr_mult) * value
+                    trail = level if trail is None else max(trail, level)
+        live_stop = max(stop, trail) if trail is not None else stop
+        detail = {"entry": entry, "initial_stop": stop, "trailing_stop": trail, "peak": peak,
+                  "live_stop": live_stop}
+        if not after:
+            return {"reason": "", "candle_ts": "", "live_stop": live_stop, "detail": detail}
+        candle_ts = str(real[-1]["ts"])
+        reason = ""
+        if real[-1]["close"] <= live_stop:
+            reason = "TRAILING_STOP" if trail is not None and trail >= stop else "STOP_LOSS"
+        elif s.exit_on_trend_end:
+            trend = self.htf_trend(position.instrument)
+            htf_ms = TF_MS.get(str(s.htf).lower(), 14_400_000)
+            if trend["up"] is False and trend["ts"] is not None \
+                    and int(trend["ts"]) + htf_ms > int(position.opened_at_ms):
+                reason = "TREND_END"
+        return {"reason": reason, "candle_ts": candle_ts, "live_stop": live_stop, "detail": detail}

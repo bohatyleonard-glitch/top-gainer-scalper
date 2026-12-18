@@ -46,7 +46,7 @@ from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.strategy.volume_fib import VolumeFibStrategy
-from botko_engine.strategy.trend import HmaStrategy, PsarStrategy
+from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, TrendPullbackStrategy
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
@@ -130,6 +130,8 @@ def build_autotrader() -> AutoTrader | None:
                                      state_store=_store),
                 "HMA": HmaStrategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
                                    state_store=_store),
+                "TREND_PULLBACK": TrendPullbackStrategy(
+                    lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit), state_store=_store),
             },
         )
     except Exception as exc:
