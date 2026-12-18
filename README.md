@@ -10,7 +10,7 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - Strategy module has no access to the order service and cannot submit orders. `BOTKO_ORDER_EXECUTION_ENABLED` remains `0` by default.
 
 ## Important differences / not yet ported
-- This is the **RSI signal layer only**. APEX's position lifecycle and exit monitor (stop-loss, candle-wick stop, TTP/lock/trailing, position sizing, parallel trade limits, partial-fill recovery and sell execution) have not yet been connected to Botko's order/accounting lifecycle.
+- This remains a **signal-and-risk-management integration build**. Position accounting and protective exit decisions are now connected in read-only/preview mode; automated position scanning, execution of exit decisions, candle-wick lookback, partial-exit recovery and full sell lifecycle are not yet enabled.
 - The supplied APEX 6.12 file does not contain a working HMA calculation in the strategy evaluator. HMA is therefore not silently invented or enabled here.
 - APEX UI settings persistence, scanner loop, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
 - The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
