@@ -485,8 +485,27 @@ class AutoTrader:
         except (TypeError, ValueError):
             return False
         duration_ms = TIMEFRAME_SECONDS[self.config.timeframe] * 1000
-        # The signal candle closed at start+duration; act only during the next candle.
-        return int(self.clock() * 1000) < start_ms + 2 * duration_ms
+        # The signal candle closed at start+duration. Buy only shortly after the close
+        # (a fifth of the candle, at least 2 minutes): a late BUY pays a price the
+        # signal never saw, e.g. after a restart or when a pair is switched on mid-candle.
+        window_ms = min(duration_ms, max(120_000, duration_ms // 5))
+        return int(self.clock() * 1000) < start_ms + duration_ms + window_ms
+
+    def _entry_price(self, instrument: str, rules: dict) -> Decimal:
+        """IOC BUY limit off the DEMO book, refused when the DEMO book is above LIVE.
+
+        Signals come from the LIVE market; the order fills in the DEMO book, whose
+        prices can drift away from LIVE on thin pairs. Buying there would record an
+        entry the real chart never traded at, so such a BUY is skipped.
+        """
+        slip = Decimal(self.config.max_slippage_pct)
+        live_ask = self._book(instrument)["ask"]
+        demo_ask = self._book(instrument, execution=True)["ask"]
+        if live_ask > 0 and demo_ask > live_ask * (HUNDRED + slip) / HUNDRED:
+            gap = (demo_ask / live_ask - 1) * HUNDRED
+            raise ValueError(f"DEMO cena {format(demo_ask, 'f')} je o {gap:.2f} % vyššia ako LIVE "
+                             f"{format(live_ask, 'f')} (povolený sklz {format(slip, 'f')} %). Nákup preskočený.")
+        return _floor(demo_ask * (HUNDRED + slip) / HUNDRED, _decimal(rules.get("tickSz"), "tickSz"))
 
     # ----------------------------------------------------------------- orders
     def _submit(self, *, instrument: str, side: str, size: Decimal, price: Decimal,
@@ -640,9 +659,7 @@ class AutoTrader:
                 raise ValueError(f"Limit paralelných obchodov je naplnený ({len(open_positions)}/"
                                  f"{self.config.max_parallel_trades}). Zvýš ho v nastaveniach alebo niečo predaj.")
             rules = self.rules(instrument)
-            ask = self._book(instrument, execution=True)["ask"]
-            price = _floor(ask * (HUNDRED + Decimal(self.config.max_slippage_pct)) / HUNDRED,
-                           _decimal(rules.get("tickSz"), "tickSz"))
+            price = self._entry_price(instrument, rules)
             size = _floor(amount / price, _decimal(rules.get("lotSz"), "lotSz"))
             result = {"state": "order", **self._submit(instrument=instrument, side="buy", size=size, price=price,
                                                        purpose="ENTRY", candle_ts="", reason="MANUAL_BUY")}
@@ -851,15 +868,25 @@ class AutoTrader:
             if not candle_ts or coin_state.get("last_buy_attempt_candle") == candle_ts:
                 continue
             if not self._signal_is_fresh(candle_ts):
-                errors[instrument] = "BUY signál je zo starej sviečky; preskočený."
+                errors[instrument] = "BUY signál prišiel neskoro po zatvorení sviečky; preskočený."
+                signals[instrument].update({"signal": "BLOCKED",
+                                            "block_reason": "Signál je starý – nákup by bol za inú cenu"})
+                continue
+            try:
+                rules = self.rules(instrument)
+                # Checked before the attempt is recorded: the next cycle retries while
+                # the signal is still fresh and the DEMO book may have come back to LIVE.
+                price = self._entry_price(instrument, rules)
+            except ValueError as exc:
+                errors[instrument] = f"BUY zamietnutý pred odoslaním: {exc}"[:300]
+                signals[instrument].update({"signal": "BLOCKED", "block_reason": str(exc)[:200]})
+                continue
+            except Exception as exc:
+                errors[instrument] = f"{type(exc).__name__}: {exc}"[:300]
                 continue
             coin_state["last_buy_attempt_candle"] = candle_ts
             self._save(coin, coin_state)  # Persist before POST: never two BUYs per candle.
             try:
-                rules = self.rules(instrument)
-                ask = self._book(instrument, execution=True)["ask"]
-                price = ask * (HUNDRED + Decimal(self.config.max_slippage_pct)) / HUNDRED
-                price = _floor(price, _decimal(rules.get("tickSz"), "tickSz"))
                 size = _floor(Decimal(self.config.order_usdc) / price, _decimal(rules.get("lotSz"), "lotSz"))
                 return {"state": "order", "buy_zone": evaluation.get("buy_zone"), **self._submit(
                     instrument=instrument, side="buy", size=size, price=price, purpose="ENTRY",

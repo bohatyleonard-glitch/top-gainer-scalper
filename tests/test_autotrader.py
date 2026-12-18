@@ -109,7 +109,8 @@ class AutoTraderTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.now = time.time()
+        # 10 s into a candle: BUY signals of the just-closed candle are fresh.
+        self.now = (int(time.time() * 1000) // TF_MS * TF_MS + 10_000) / 1000
         self.candle_high = "100"
         self.candle_low = "100"
         self.env = {"BOTKO_ORDER_EXECUTION_ENABLED": True, "BOTKO_AUTO_TRADING_ENABLED": True}
@@ -213,12 +214,44 @@ class AutoTraderTests(unittest.TestCase):
     def test_order_price_uses_demo_book_signals_use_live(self):
         trader, _ = self.make_trader()
         trader.enable()
-        self.okx.demo_book = (Decimal("101"), Decimal("101.1"))
+        self.okx.demo_book = (Decimal("100.2"), Decimal("100.3"))
         self.rsi = (34.0, 36.0)
         self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
-        # 101.1 * 1.005 = 101.6055 -> tick 101.60 (DEMO ask, not LIVE 100.1)
-        self.assertEqual(self.okx.placed[0]["price"], "101.60")
+        # 100.3 * 1.005 = 100.8015 -> tick 100.80 (DEMO ask, not LIVE 100.1)
+        self.assertEqual(self.okx.placed[0]["price"], "100.80")
         self.assertIn(("DEMO", PAIR), self.okx.ticker_calls)
+
+    def test_no_buy_when_demo_book_is_above_live(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.okx.demo_book = (Decimal("101"), Decimal("101.1"))  # 1 % above LIVE 100.1
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(result["state"], "idle")
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("DEMO cena", result["errors"][PAIR])
+        self.assertEqual(result["signals"][PAIR]["signal"], "BLOCKED")
+        # The DEMO book comes back to LIVE while the signal is still fresh: BUY goes out.
+        self.okx.demo_book = (Decimal("100.1"), Decimal("100.2"))
+        self.now += 20
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+
+    def test_no_buy_on_late_signal(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.now += 14 * 60  # pair switched on 14 minutes after the signal candle closed
+        result = trader.run_cycle()
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("neskoro", result["errors"][PAIR])
+
+    def test_manual_buy_refused_when_demo_book_above_live(self):
+        trader, _ = self.make_trader()
+        self.okx.demo_book = (Decimal("102"), Decimal("102.1"))
+        with self.assertRaises(ValueError) as ctx:
+            trader.manual_buy(PAIR, "20")
+        self.assertIn("DEMO cena", str(ctx.exception))
+        self.assertEqual(self.okx.placed, [])
 
     def test_order_price_falls_back_to_live_when_demo_book_fails(self):
         trader, _ = self.make_trader()
