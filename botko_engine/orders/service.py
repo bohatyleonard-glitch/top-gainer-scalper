@@ -167,6 +167,11 @@ class OrderService:
             )
         if current_total + proposed_quote > capital:
             raise ValueError("BUY by prekročil pridelený kapitál Botka.")
+        return {
+            "current_total": current_total,
+            "current_position": current_position,
+            "open_instruments": list(position_values),
+        }
 
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         if self.state_store is not None:
@@ -216,7 +221,21 @@ class OrderService:
         client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
         created_at_ms = int(time.time() * 1000)
         if self.state_store is not None:
-            self.state_store.create_order_intent(client_order_id=client_id, instrument=instrument, side=side, created_at_ms=created_at_ms)
+            if side == "buy":
+                risk_snapshot = self._validate_portfolio_risk(instrument, quote_value)
+                self.state_store.create_buy_order_intent_with_reservation(
+                    client_order_id=client_id, instrument=instrument,
+                    quote_amount=_fmt(quote_value),
+                    current_total=_fmt(risk_snapshot["current_total"]),
+                    current_position=_fmt(risk_snapshot["current_position"]),
+                    open_instruments=risk_snapshot["open_instruments"],
+                    created_at_ms=created_at_ms,
+                )
+            else:
+                self.state_store.create_order_intent(
+                    client_order_id=client_id, instrument=instrument, side=side,
+                    created_at_ms=created_at_ms,
+                )
         self._last_submit_monotonic = time.monotonic()
         # POST is intentionally never retried. Ambiguous outcomes persist and block later orders.
         try:
