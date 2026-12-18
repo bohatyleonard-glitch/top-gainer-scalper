@@ -150,6 +150,7 @@ class ExitManager:
         )
         self.store.save_strategy_state(STATE_NAMESPACE, instrument, {
             "opened_at_ms": int(position.opened_at_ms),
+            "average_entry_price": format(entry, "f"),
             "peak_price": format(decision.peak_price, "f"),
             "last_candle_timestamp_ms": timestamp,
             "last_decision": decision.as_dict(),
