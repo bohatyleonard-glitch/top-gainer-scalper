@@ -41,14 +41,15 @@ ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                      "1H": 3600, "2H": 7200, "4H": 14400}
 HUNDRED = Decimal("100")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK")
 STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci",
-                   "PSAR": "Parabolic SAR", "HMA": "HMA trend"}
+                   "PSAR": "Parabolic SAR", "HMA": "HMA trend", "TREND_PULLBACK": "Trend + spätný pokles"}
 REASON_LABELS = {
     "STOP_LOSS": "stop-loss", "LIVE_STOP": "stop-loss (medzi sviečkami)", "RSI_SELL": "RSI predaj",
     "TAKE_PROFIT": "take-profit", "TRAILING_STOP": "posuvný stop", "TRAILING_TP": "sledovanie zisku (TTP)",
     "BE_STOP": "stop na nákupnej cene (BE)", "HA_EXIT": "červené HA sviečky", "FIB_STOP": "Fib stop",
     "ATR_STOP": "ATR stop", "SAR_RED": "SAR sa otočil na červený", "HMA_RED": "HMA sa otočila na červenú",
+    "TREND_END": "trend na vyššom timeframe skončil",
     "MANUAL_SELL": "ručný predaj", "MANUAL_BUY": "ručný nákup",
 }
 ZERO = Decimal("0")
@@ -274,7 +275,8 @@ class AutoTrader:
             exits = profile.exit_settings()
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
-                      (("PSAR", "psar_settings"), ("HMA", "hma_settings")) if key in self.strategies}
+                      (("PSAR", "psar_settings"), ("HMA", "hma_settings"),
+                       ("TREND_PULLBACK", "trend_pullback_settings")) if key in self.strategies}
             # Switching the strategy is allowed with open positions: they are then
             # protected and sold by the new strategy's exit rules. Only an order in
             # flight blocks it (its fill must be booked to the strategy that sent it).
@@ -425,6 +427,9 @@ class AutoTrader:
             return "SAR " + arrow(ev.get("sar_bull"), "modrý", "červený")
         if key == "HMA":
             return "HMA " + arrow(ev.get("hma_rising"), "zelená", "červená")
+        if key == "TREND_PULLBACK":
+            return ("trend " + arrow(ev.get("tp_pair_up"), "rastie", "padá") + " · BTC "
+                    + arrow(ev.get("tp_btc_up"), "rastie", "padá"))
         return ""
 
     def _scan_row(self, instrument: str, positions: dict) -> dict[str, Any]:

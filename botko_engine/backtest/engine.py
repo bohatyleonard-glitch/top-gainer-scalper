@@ -14,6 +14,7 @@ rules are exactly the live ones. Approximations (stated in the result):
 """
 from __future__ import annotations
 
+import bisect
 import copy
 import time
 from dataclasses import dataclass
@@ -57,14 +58,30 @@ def _row(c: list) -> dict:
 
 def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
            exits: ExitManager | None = None, fee_pct: float = DEFAULT_FEE_PCT,
-           warmup: int = WINDOW - 1, yield_every: int = 0) -> dict[str, Any]:
-    """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only."""
+           warmup: int = WINDOW - 1, yield_every: int = 0,
+           feeds: dict[tuple[str, str], list[list]] | None = None) -> dict[str, Any]:
+    """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only.
+
+    ``feeds`` holds other candle series a strategy reads, keyed (instrument, bar);
+    only candles that had CLOSED by the current candle's close are returned.
+    """
     tf = str(timeframe).lower()
     tf_ms = TF_MS.get(tf, 900_000)
     fee = fee_pct / 100
     state = {"cur": 0}
+    feed_index = {(str(i).upper(), str(b).lower()): (rows, [int(r[0]) for r in rows])
+                  for (i, b), rows in (feeds or {}).items()}
 
     def reader(inst, bar, limit):
+        key = (str(inst).upper(), str(bar).lower())
+        if key != (instrument.upper(), tf) and (key in feed_index or key[0] != instrument.upper()):
+            if key not in feed_index:
+                return {"code": "0", "data": []}
+            rows, stamps = feed_index[key]
+            closed_by = int(candles[state["cur"]][0]) + tf_ms - TF_MS.get(key[1], tf_ms)
+            end = bisect.bisect_right(stamps, closed_by)
+            part = rows[max(0, end - min(int(limit), WINDOW)):end]
+            return {"code": "0", "data": [list(r[:8]) + ["1"] for r in reversed(part)]}
         end = state["cur"] + 1
         rows = candles[max(0, end - min(int(limit), WINDOW)):end]
         return {"code": "0", "data": [list(r[:8]) + ["1"] for r in reversed(rows)]}
@@ -166,7 +183,7 @@ def summarize(trades: list[dict], open_trade: dict | None = None) -> dict[str, A
 
 def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], timeframe: str, *,
         exit_settings=None, fee_pct: float = DEFAULT_FEE_PCT, progress: Callable[[int, int], None] | None = None,
-        yield_every: int = 25) -> dict[str, Any]:
+        yield_every: int = 25, feeds: dict[tuple[str, str], list[list]] | None = None) -> dict[str, Any]:
     """Replay every strategy on every pair and rank them (the advisor)."""
     results: dict[str, dict[str, dict]] = {}
     total = len(pairs) * len(factories)
@@ -178,7 +195,7 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
                 if exit_settings is not None else None
             try:
                 results[instrument][key] = replay(instrument, candles, factory(), timeframe, exits=exits,
-                                                  fee_pct=fee_pct, yield_every=yield_every)
+                                                  fee_pct=fee_pct, yield_every=yield_every, feeds=feeds)
             except Exception as exc:     # one broken pair/strategy must not stop the report
                 results[instrument][key] = {"error": f"{type(exc).__name__}: {exc}"[:200], "trades": 0}
             done += 1

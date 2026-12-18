@@ -20,7 +20,7 @@ from typing import Any
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
 from botko_engine.strategy.indicators import SOURCES
-from botko_engine.strategy.trend import CANDLE_TYPES, HmaSettings, PsarSettings
+from botko_engine.strategy.trend import CANDLE_TYPES, HTF_CHOICES, HmaSettings, PsarSettings, TrendPullbackSettings
 from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
 PROFILE_KEY = "strategy_profile_v1"
@@ -62,11 +62,17 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
         "vf_use_trailing_tp": True, "vf_ttp_trigger_pct": "1.2", "vf_ttp_callback_pct": "0.4",
         "vf_use_ha_exit": False,
     },
+    "TREND_PULLBACK": {
+        "timeframe": "30m", "tp_htf": "4H", "tp_trend_len": 200, "tp_use_btc": True, "tp_fast_len": 50,
+        "tp_touch_pct": "0.3", "tp_lookback": 3, "tp_swing_len": 10, "tp_min_sl_pct": "1.5",
+        "tp_max_sl_pct": "4", "tp_trail_r": "1", "tp_atr_len": 14, "tp_atr_mult": "4",
+        "tp_exit_on_trend_end": True,
+    },
 }
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
 LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK")
 
 
 def _dec(value: Any, name: str, low: str, high: str) -> str:
@@ -183,6 +189,20 @@ class StrategyProfile:
     hma_exit_on_red: bool = True
     hma_stop_loss_enabled: bool = True
     hma_stop_loss_pct: str = "2"
+    # Trend + pullback strategy
+    tp_htf: str = "4H"
+    tp_trend_len: int = 200
+    tp_use_btc: bool = True
+    tp_fast_len: int = 50
+    tp_touch_pct: str = "0.3"
+    tp_lookback: int = 3
+    tp_swing_len: int = 10
+    tp_min_sl_pct: str = "1.5"
+    tp_max_sl_pct: str = "4"
+    tp_trail_r: str = "1"
+    tp_atr_len: int = 14
+    tp_atr_mult: str = "4"
+    tp_exit_on_trend_end: bool = True
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -251,7 +271,7 @@ class StrategyProfile:
             raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
         strategy = str(merged["strategy"]).strip().upper()
         if strategy not in STRATEGIES:
-            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR alebo HMA.")
+            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR, HMA alebo TREND_PULLBACK.")
         choices = {}
         for key, allowed, label in (("hma_filter_source", SOURCES, "HMA filter zdroj"),
                                     ("hma_source", SOURCES, "HMA zdroj"),
@@ -261,6 +281,9 @@ class StrategyProfile:
             if value not in allowed:
                 raise ValueError(f"{label}: povolené je {', '.join(allowed)}.")
             choices[key] = value
+        tp_htf = {"1h": "1H", "2h": "2H", "4h": "4H"}.get(str(merged["tp_htf"]).strip(), str(merged["tp_htf"]).strip())
+        if tp_htf not in HTF_CHOICES:
+            raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
         vf_mode = str(merged["vf_mode"]).strip().upper()
         if vf_mode not in VF_MODES:
             raise ValueError("Neplatný režim stratégie Objem + Fib.")
@@ -294,6 +317,19 @@ class StrategyProfile:
             hma_exit_on_red=_bool(merged["hma_exit_on_red"]),
             hma_stop_loss_enabled=_bool(merged["hma_stop_loss_enabled"]),
             hma_stop_loss_pct=_dec(merged["hma_stop_loss_pct"], "HMA stop-loss (%)", "0.3", "25"),
+            tp_htf=tp_htf,
+            tp_trend_len=_int(merged["tp_trend_len"], "EMA trendu", 20, 250),
+            tp_use_btc=_bool(merged["tp_use_btc"]),
+            tp_fast_len=_int(merged["tp_fast_len"], "EMA pre spätný pokles", 5, 200),
+            tp_touch_pct=_dec(merged["tp_touch_pct"], "Tolerancia dotyku EMA (%)", "0", "3"),
+            tp_lookback=_int(merged["tp_lookback"], "Dotyk EMA v posledných sviečkach", 1, 20),
+            tp_swing_len=_int(merged["tp_swing_len"], "Stop pod dnom sviečok", 2, 50),
+            tp_min_sl_pct=_dec(merged["tp_min_sl_pct"], "Najmenší stop-loss (%)", "0.3", "15"),
+            tp_max_sl_pct=_dec(merged["tp_max_sl_pct"], "Najväčší stop-loss (%)", "0.3", "15"),
+            tp_trail_r=_dec(merged["tp_trail_r"], "Posuvný stop štart (× riziko)", "0", "10"),
+            tp_atr_len=_int(merged["tp_atr_len"], "ATR dĺžka", 2, 100),
+            tp_atr_mult=_dec(merged["tp_atr_mult"], "Posuvný stop ATR ×", "0.5", "10"),
+            tp_exit_on_trend_end=_bool(merged["tp_exit_on_trend_end"]),
             vf_mode=vf_mode,
             vf_fast_len=_int(merged["vf_fast_len"], "Rýchla dĺžka objemu", 1, 100),
             vf_slow_len=_int(merged["vf_slow_len"], "Pomalá dĺžka objemu", 2, 200),
@@ -352,6 +388,9 @@ class StrategyProfile:
             raise ValueError("SAR maximum musí byť aspoň taký ako SAR štart.")
         self.psar_settings()
         self.hma_settings()
+        if Decimal(self.tp_min_sl_pct) > Decimal(self.tp_max_sl_pct):
+            raise ValueError("Trend + pokles: najmenší stop-loss musí byť menší ako najväčší.")
+        self.trend_pullback_settings()
         if (self.vf_use_trailing_tp
                 and Decimal(self.vf_ttp_callback_pct) >= Decimal(self.vf_ttp_trigger_pct)):
             raise ValueError("Objem + Fib: odstup trailing TP musí byť menší ako jeho aktivácia.")
@@ -428,6 +467,17 @@ class StrategyProfile:
             length=self.hma_len, src=self.hma_source, candle_type=self.hma_candle_type,
             exit_on_red=self.hma_exit_on_red, stop_loss_enabled=self.hma_stop_loss_enabled,
             stop_loss_pct=float(self.hma_stop_loss_pct),
+        )
+        settings.validate()
+        return settings
+
+    def trend_pullback_settings(self) -> TrendPullbackSettings:
+        settings = TrendPullbackSettings(
+            htf=self.tp_htf, trend_len=self.tp_trend_len, use_btc=self.tp_use_btc, fast_len=self.tp_fast_len,
+            touch_pct=float(self.tp_touch_pct), lookback=self.tp_lookback, swing_len=self.tp_swing_len,
+            min_sl_pct=float(self.tp_min_sl_pct), max_sl_pct=float(self.tp_max_sl_pct),
+            trail_r=float(self.tp_trail_r), atr_len=self.tp_atr_len, atr_mult=float(self.tp_atr_mult),
+            exit_on_trend_end=self.tp_exit_on_trend_end,
         )
         settings.validate()
         return settings
