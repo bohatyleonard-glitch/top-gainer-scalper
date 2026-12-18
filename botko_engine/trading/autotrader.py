@@ -527,6 +527,92 @@ class AutoTrader:
         return self._submit(instrument=instrument, side="sell", size=size, price=price,
                             purpose="EXIT", candle_ts=candle_ts, reason=reason)
 
+    # ----------------------------------------------------------------- manual
+    def _manual_guard(self) -> None:
+        if not self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"):
+            raise PermissionError("Zadávanie objednávok je na Renderi vypnuté (BOTKO_ORDER_EXECUTION_ENABLED).")
+        if (self._states().get(PENDING_KEY) or {}).get("client_order_id") or self.store.get_unresolved_order_intent():
+            raise ValueError("Práve sa vybavuje iná objednávka. Skús to znova o 20 sekúnd.")
+        wait = self.orders.submission_pause_remaining()
+        if wait > 0:
+            raise ValueError(f"Bezpečnostná pauza medzi objednávkami – skús o {max(1, round(wait))} s.")
+
+    def _locked(self):
+        if not self._cycle_lock.acquire(timeout=30):
+            raise RuntimeError("Bot práve vyhodnocuje trh; skús to o chvíľu.")
+
+    def manual_buy(self, instrument: str, usdc) -> dict:
+        """Owner's manual BUY. It becomes a bot (BKS) position: the active strategy
+        protects it (stop-loss etc.) and the owner can sell it any time."""
+        self._locked()
+        try:
+            self._manual_guard()
+            instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+            try:
+                amount = Decimal(str(usdc).strip().replace(",", "."))
+            except InvalidOperation:
+                raise ValueError("Suma musí byť číslo.") from None
+            if not amount.is_finite() or not Decimal("1") <= amount <= Decimal("1000"):
+                raise ValueError("Suma na ručný nákup musí byť 1 až 1000 USDC.")
+            open_positions = [p for p in self.positions.list_open_positions()
+                              if not self.is_dust(p.instrument, p.quantity)]
+            if any(p.instrument == instrument for p in open_positions):
+                raise ValueError("Na tomto páre už bot drží pozíciu. Najprv ju predaj.")
+            if len(open_positions) >= int(self.config.max_parallel_trades):
+                raise ValueError(f"Limit paralelných obchodov je naplnený ({len(open_positions)}/"
+                                 f"{self.config.max_parallel_trades}). Zvýš ho v nastaveniach alebo niečo predaj.")
+            rules = self.rules(instrument)
+            ask = self._book(instrument, execution=True)["ask"]
+            price = _floor(ask * (HUNDRED + Decimal(self.config.max_slippage_pct)) / HUNDRED,
+                           _decimal(rules.get("tickSz"), "tickSz"))
+            size = _floor(amount / price, _decimal(rules.get("lotSz"), "lotSz"))
+            result = {"state": "order", **self._submit(instrument=instrument, side="buy", size=size, price=price,
+                                                       purpose="ENTRY", candle_ts="", reason="MANUAL_BUY")}
+            self._log_cycle(result)
+            return result
+        finally:
+            self._cycle_lock.release()
+
+    def manual_sell(self, instrument: str, owner: str = "AUTO") -> dict:
+        """Owner's manual SELL of the whole position, any time.
+
+        AUTO (BKS, bot) positions go through the bot's exit path: the strategy is
+        told about the sale and a partial IOC fill is finished by the next cycles.
+        MANUAL (BKO) positions are sold with their own BKO inventory.
+        """
+        self._locked()
+        try:
+            self._manual_guard()
+            instrument = self.okx.require_account_allowed_usdc_spot_pair(instrument)
+            owner = str(owner or "AUTO").upper()
+            if owner == "AUTO":
+                position = self.positions.get_open_position(instrument)
+                if position is None or self.is_dust(instrument, position.quantity):
+                    raise ValueError("Bot na tomto páre nemá pozíciu na predaj.")
+                coin = instrument.split("-")[0].upper()
+                attempts = int(((self._states().get(coin) or {}).get("exit") or {}).get("attempts") or 0)
+                result = {"state": "order", **self._submit_exit(position, "MANUAL_SELL", "", attempts)}
+                self._log_cycle(result)
+                return result
+            if owner != "MANUAL":
+                raise ValueError("Typ pozície musí byť AUTO alebo MANUAL.")
+            position = type(self.positions)(self.store, prefixes=("BKO",)).get_open_position(instrument)
+            if position is None or self.is_dust(instrument, position.quantity):
+                raise ValueError("Na tomto páre nie je ručná pozícia na predaj.")
+            rules = self.rules(instrument)
+            size = _floor(position.quantity, _decimal(rules.get("lotSz"), "lotSz"))
+            price = _floor(self._book(instrument, execution=True)["bid"]
+                           * (HUNDRED - Decimal(self.config.max_slippage_pct)) / HUNDRED,
+                           _decimal(rules.get("tickSz"), "tickSz"))
+            outcome = self.orders.submit_limit_ioc(instrument=instrument, side="sell", size=format(size, "f"),
+                                                   price=format(price, "f"), client_id_prefix="BKO")
+            result = {"state": "order", "action": "SELL_SUBMITTED", "instrument": instrument,
+                      "purpose": "MANUAL", "reason": "MANUAL_SELL", "clOrdId": outcome.get("clOrdId")}
+            self._log_cycle(result)
+            return result
+        finally:
+            self._cycle_lock.release()
+
     # ------------------------------------------------------------------ cycle
     def status(self) -> dict[str, Any]:
         states = self._states()

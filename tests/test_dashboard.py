@@ -295,3 +295,19 @@ class DashboardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualOrderEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+        self.auth = ("test-user", "test-password-12345")
+
+    def test_manual_endpoints_require_auth_and_confirmation(self):
+        body = {"instrument": "BTC-USDC", "usdc": "20", "confirmation": "WRONG_CONFIRM"}
+        self.assertEqual(self.client.post("/api/manual/buy", json=body).status_code, 401)
+        sell = {"instrument": "BTC-USDC", "owner": "AUTO", "confirmation": "WRONG_CONFIRM"}
+        self.assertEqual(self.client.post("/api/manual/sell", json=sell).status_code, 401)
+        self.assertEqual(self.client.post("/api/manual/buy", json=body, auth=self.auth).status_code, 400)
+        self.assertEqual(self.client.post("/api/manual/sell", json=sell, auth=self.auth).status_code, 400)
+        bad_owner = {**sell, "owner": "OTHER", "confirmation": "BOTKO_DEMO_MANUAL"}
+        self.assertEqual(self.client.post("/api/manual/sell", json=bad_owner, auth=self.auth).status_code, 422)

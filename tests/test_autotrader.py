@@ -379,6 +379,55 @@ class AutoTraderTests(unittest.TestCase):
                        exit_manager=ExitManager(self.store), config=AutoTraderConfig(instruments=(PAIR,)),
                        extra_strategies={"MAGIC": Mock()})
 
+    def test_manual_buy_becomes_bot_position_and_manual_sell_closes_it(self):
+        trader, strategy = self.make_trader()
+        # Works even with the auto-trading switch OFF (owner's own decision).
+        result = trader.manual_buy(PAIR, "30")
+        self.assertEqual((result["action"], result["reason"]), ("BUY_SUBMITTED", "MANUAL_BUY"))
+        self.assertTrue(self.okx.placed[0]["clOrdId"].startswith("BKS"))
+        self.assertEqual(self.okx.placed[0]["size"], "0.298")      # 30 / 100.60
+        trader.run_cycle()                                          # settle while disabled
+        self.assertIn("SOL", strategy.active_positions)
+        self.orders._last_submit_monotonic = 0.0
+        with self.assertRaises(ValueError):
+            trader.manual_buy(PAIR, "30")                           # already holding
+        result = trader.manual_sell(PAIR)
+        self.assertEqual((result["action"], result["reason"]), ("SELL_SUBMITTED", "MANUAL_SELL"))
+        self.assertEqual(self.okx.placed[1]["side"], "sell")
+        self.assertEqual(self.okx.placed[1]["size"], "0.298")
+        trader.run_cycle()
+        self.assertNotIn("SOL", strategy.active_positions)
+        self.assertIsNone(trader.positions.get_open_position(PAIR))
+        self.orders._last_submit_monotonic = 0.0
+        with self.assertRaises(ValueError):
+            trader.manual_sell(PAIR)                                # nothing left
+
+    def test_manual_orders_respect_guards(self):
+        trader, _ = self.make_trader()
+        with self.assertRaises(ValueError):
+            trader.manual_buy(PAIR, "0.5")
+        with self.assertRaises(ValueError):
+            trader.manual_buy("BTC-USDC", "20")                     # not allowed for the account
+        self.env["BOTKO_ORDER_EXECUTION_ENABLED"] = False
+        with self.assertRaises(PermissionError):
+            trader.manual_buy(PAIR, "20")
+        self.env["BOTKO_ORDER_EXECUTION_ENABLED"] = True
+        trader.manual_buy(PAIR, "20")
+        with self.assertRaises(ValueError):                         # order still in flight
+            trader.manual_sell(PAIR)
+        self.assertEqual(len(self.okx.placed), 1)
+
+    def test_manual_sell_of_manual_bko_position(self):
+        trader, _ = self.make_trader()
+        self.orders.submit_limit_ioc(instrument=PAIR, side="buy", size="0.2", price="100.6")
+        self.orders._last_submit_monotonic = 0.0
+        with self.assertRaises(ValueError):
+            trader.manual_sell(PAIR, "AUTO")                        # the bot owns nothing here
+        result = trader.manual_sell(PAIR, "MANUAL")
+        self.assertEqual(result["reason"], "MANUAL_SELL")
+        self.assertTrue(self.okx.placed[-1]["clOrdId"].startswith("BKO"))
+        self.assertEqual((self.okx.placed[-1]["side"], self.okx.placed[-1]["size"]), ("sell", "0.2"))
+
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()
         self.env["BOTKO_AUTO_TRADING_ENABLED"] = False

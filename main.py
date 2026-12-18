@@ -255,6 +255,21 @@ class StrategyEvalRequest(BaseModel):
     timeframe: str = Field(default="15m", pattern="^(3m|5m|8m|10m|15m|30m|1H|2H|4H|1h|2h|4h)$")
 
 
+class ManualBuyRequest(BaseModel):
+    instrument: str = Field(min_length=5, max_length=32)
+    usdc: str = Field(min_length=1, max_length=20)
+    confirmation: str = Field(min_length=8, max_length=80)
+
+
+class ManualSellRequest(BaseModel):
+    instrument: str = Field(min_length=5, max_length=32)
+    owner: str = Field(default="AUTO", pattern="^(AUTO|MANUAL)$")
+    confirmation: str = Field(min_length=8, max_length=80)
+
+
+MANUAL_CONFIRMATION = "BOTKO_DEMO_MANUAL"
+
+
 class OrderRequest(BaseModel):
     instrument: str = Field(min_length=5, max_length=32)
     side: str = Field(pattern="^(BUY|SELL|buy|sell)$")
@@ -1006,6 +1021,40 @@ def submit_demo_order(payload: OrderRequest, _: str = Depends(require_dashboard_
     except Exception as exc:
         # Do not expose request headers, signatures, or secrets.
         raise HTTPException(status_code=502, detail=f"OKX DEMO objednávku sa nepodarilo bezpečne potvrdiť ({type(exc).__name__}).") from exc
+
+
+def _manual_order(action) -> JSONResponse:
+    if _autotrader is None:
+        raise HTTPException(status_code=503, detail="Bot nie je pripravený (OKX DEMO nepripojené).")
+    try:
+        result = action()
+    except PermissionError as exc:
+        raise HTTPException(status_code=423, detail=str(exc)) from exc
+    except (ValueError, ConfigurationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OrderOutcomeUnknown as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX DEMO objednávku sa nepodarilo bezpečne odoslať ({type(exc).__name__}).") from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/manual/buy")
+def manual_buy(payload: ManualBuyRequest, _: str = Depends(require_dashboard_auth)):
+    """Owner's manual DEMO BUY; the bot then protects it like its own position."""
+    if payload.confirmation != MANUAL_CONFIRMATION:
+        raise HTTPException(status_code=400, detail="Chýba potvrdenie ručného DEMO obchodu.")
+    return _manual_order(lambda: _autotrader.manual_buy(payload.instrument, payload.usdc))
+
+
+@app.post("/api/manual/sell")
+def manual_sell(payload: ManualSellRequest, _: str = Depends(require_dashboard_auth)):
+    """Owner's manual DEMO SELL of a whole position (bot or manual), any time."""
+    if payload.confirmation != MANUAL_CONFIRMATION:
+        raise HTTPException(status_code=400, detail="Chýba potvrdenie ručného DEMO obchodu.")
+    return _manual_order(lambda: _autotrader.manual_sell(payload.instrument, payload.owner))
 
 
 @app.post("/api/orders/reconcile")
