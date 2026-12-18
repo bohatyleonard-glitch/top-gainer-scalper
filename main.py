@@ -53,7 +53,7 @@ from botko_engine.trading.autotrader import (
     AutoTrader, AutoTraderConfig, ENABLE_CONFIRMATION as AUTOTRADER_CONFIRMATION, okx_bar, STRATEGY_LABELS,
 )
 from botko_engine.trading.strategy_profile import (
-    StrategyProfile, clear_profile, load_history, load_profile, save_profile,
+    RECOMMENDED, StrategyProfile, clear_profile, load_history, load_profile, save_profile,
 )
 
 _runtime_status: dict[str, Any] = {
@@ -904,6 +904,7 @@ def _strategy_profile_payload() -> dict[str, Any]:
     defaults = StrategyProfile.defaults()
     return {
         "mode": "DEMO", "saved": saved, "profile": profile.as_dict(), "defaults": defaults.as_dict(),
+        "recommended": RECOMMENDED,
         "differs_from_defaults": sorted(profile.changes_from(defaults)),
         "allowed_pairs": list(_runtime_status.get("pairs") or []),
         "locked_while_open": ["timeframe", "entry_mode"],

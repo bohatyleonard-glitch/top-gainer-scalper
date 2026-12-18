@@ -27,6 +27,42 @@ PROFILE_KEY = "strategy_profile_v1"
 HISTORY_KEY = "strategy_profile_history_v1"
 HISTORY_LIMIT = 20
 TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1H", "2H", "4H")
+
+# Recommended starting values per strategy (owner-requested defaults). Selecting a
+# strategy in the dashboard pre-fills these; the owner can change and save anything.
+# Rationale: a round trip costs ~0.2 % in fees, so exits aim for >= 1 % winners and
+# slower timeframes/indicator settings avoid whipsaw seen in the 7-day backtests.
+RECOMMENDED: dict[str, dict[str, Any]] = {
+    "APEX_RSI": {
+        "timeframe": "15m", "entry_mode": "A", "candle_type": "normal",
+        "rsi_buy1_enabled": True, "rsi_buy1_level": "35",
+        "rsi_buy2_enabled": True, "rsi_buy2_level": "40",
+        "rsi_buy3_enabled": True, "rsi_buy3_level": "48",
+        "rsi_sell_exit_enabled": False, "rsi_sell_level": "70",
+        "hma_filter_enabled": True, "hma_filter_len": 24, "hma_filter_source": "close",
+        "stop_loss_pct": "2.55", "break_even_activation_pct": "1", "break_even_reserve_pct": "0.3",
+        "trailing_activation_pct": "1", "trailing_gap_pct": "0.35",
+    },
+    "PSAR": {
+        "timeframe": "30m", "sar_start": "0.02", "sar_increment": "0.02", "sar_maximum": "0.2",
+        "sar_candle_type": "normal", "sar_exit_on_red": True,
+        "sar_t3_filter": True, "sar_t3_fast_len": 5, "sar_t3_slow_len": 8, "sar_t3_alpha": "0.7",
+        "sar_use_atr_risk": False, "sar_stop_loss_enabled": True, "sar_stop_loss_pct": "2.5",
+    },
+    "HMA": {
+        "timeframe": "1H", "hma_len": 50, "hma_source": "close", "hma_candle_type": "normal",
+        "hma_exit_on_red": True, "hma_stop_loss_enabled": True, "hma_stop_loss_pct": "3",
+    },
+    "VOLUME_FIB": {
+        "timeframe": "30m", "vf_mode": "BREAKOUT", "vf_fast_len": 5, "vf_slow_len": 20,
+        "vf_signal_len": 9, "vf_pred_look": 3, "vf_pivot_len": 2,
+        "vf_stop_loss_enabled": True, "vf_stop_loss_pct": "2",
+        "vf_use_trailing": True, "vf_trail_pct": "2",
+        "vf_use_breakeven": True, "vf_be_trigger_pct": "1",
+        "vf_use_trailing_tp": True, "vf_ttp_trigger_pct": "1.2", "vf_ttp_callback_pct": "0.4",
+        "vf_use_ha_exit": False,
+    },
+}
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
 LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
@@ -167,6 +203,11 @@ class StrategyProfile:
             **{f.name: getattr(exits, f.name) for f in fields(cls) if hasattr(exits, f.name)},
             "hma_filter_enabled": True,
         }
+        # Every strategy starts from its recommended values; the timeframe follows
+        # the active strategy.
+        for preset in RECOMMENDED.values():
+            raw.update({k: v for k, v in preset.items() if k not in {"timeframe", "entry_mode"}})
+        raw["timeframe"] = RECOMMENDED.get(raw["strategy"], {}).get("timeframe", raw["timeframe"])
         try:
             return cls.from_dict(raw)
         except ValueError:
