@@ -296,6 +296,14 @@ class DashboardTests(unittest.TestCase):
         with mock.patch.object(main, "_autotrader", None):
             self.assertEqual(self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7}).status_code, 503)
 
+    def test_optimizer_endpoints_require_auth(self):
+        from unittest import mock
+        self.assertEqual(self.client.get("/api/optimizer").status_code, 401)
+        self.assertEqual(self.client.post("/api/optimizer/run", json={}).status_code, 401)
+        self.assertEqual(self.client.get("/api/optimizer", auth=self.auth).json()["status"], "idle")
+        with mock.patch.object(main, "_autotrader", None):
+            self.assertEqual(self.client.post("/api/optimizer/run", auth=self.auth, json={}).status_code, 503)
+
     def test_backtest_runs_on_chosen_timeframe(self):
         from unittest import mock
         started = {}

@@ -59,7 +59,7 @@ def _row(c: list) -> dict:
 def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
            exits: ExitManager | None = None, fee_pct: float = DEFAULT_FEE_PCT,
            warmup: int = WINDOW - 1, yield_every: int = 0,
-           feeds: dict[tuple[str, str], list[list]] | None = None) -> dict[str, Any]:
+           feeds: dict[tuple[str, str], list[list]] | None = None, keep_trades: bool = False) -> dict[str, Any]:
     """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only.
 
     ``feeds`` holds other candle series a strategy reads, keyed (instrument, bar);
@@ -157,7 +157,10 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
         last = float(candles[-1][4])
         open_trade = {"entry": pos.entry, "last": last,
                       "pct": round((last * (1 - fee) / pos.cost_price - 1) * 100, 3)}
-    return summarize(trades, open_trade)
+    result = summarize(trades, open_trade)
+    if keep_trades:
+        result["all_trades"] = trades
+    return result
 
 
 def summarize(trades: list[dict], open_trade: dict | None = None) -> dict[str, Any]:

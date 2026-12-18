@@ -967,6 +967,8 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
     global _backtest_service
     if _autotrader is None or _client is None:
         raise HTTPException(status_code=503, detail="Bot nie je pripravený (chýba OKX klient alebo úložisko).")
+    if _optimizer_service is not None and _optimizer_service.snapshot().get("status") == "running":
+        raise HTTPException(status_code=409, detail="Práve beží hľadanie najlepšieho nastavenia. Počkaj, kým skončí.")
     from botko_engine.backtest.service import BacktestService
     if _backtest_service is None:
         _backtest_service = BacktestService(_client)
@@ -978,6 +980,59 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
             pairs=_scanner_pairs(), timeframe=timeframe, bar=timeframe,
             days=int(request.days), factories=_backtest_factories(),
             exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+_optimizer_service = None
+
+
+class OptimizerRequest(BaseModel):
+    days: int = 14
+    timeframe: str = "30m"
+
+
+def _optimizer_message(state: dict) -> str:
+    from botko_engine.trading.autotrader import STRATEGY_LABELS
+    rows = (state.get("result") or {}).get("candidates") or []
+    head = f"🔎 Hľadanie najlepšieho nastavenia hotové (DEMO)\n{state.get('days')} dní · {state.get('timeframe')}"
+    verified = [r for r in rows if r.get("verified")]
+    if not verified:
+        return head + "\nŽiadne nastavenie nebolo v zisku v oboch častiach testu. Odporúčam nechať bota na PAUZE."
+    lines = [head, "Najlepšie overené:"]
+    for r in verified[:3]:
+        lines.append(f"• {STRATEGY_LABELS.get(r['strategy'], r['strategy'])} – {r['label']}: "
+                     f"{r['total_pct']:+.2f} % · {r['trades']} obch. · úspešnosť {r['win_rate_pct']} %")
+    return "\n".join(lines) + "\nPodrobnosti a tlačidlo POUŽIŤ sú na dashboarde."
+
+
+@app.get("/api/optimizer")
+def optimizer_status(_: str = Depends(require_dashboard_auth)):
+    state = _optimizer_service.snapshot() if _optimizer_service is not None else {"status": "idle"}
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/optimizer/run")
+def optimizer_run(request: OptimizerRequest, _: str = Depends(require_dashboard_auth)):
+    """Try ~24 settings of all strategies on past LIVE candles. Read-only, never orders."""
+    global _optimizer_service
+    if _autotrader is None or _client is None:
+        raise HTTPException(status_code=503, detail="Bot nie je pripravený (chýba OKX klient alebo úložisko).")
+    timeframe = okx_bar(request.timeframe or "30m")
+    if timeframe not in BACKTEST_TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Timeframe musí byť " + ", ".join(BACKTEST_TIMEFRAMES) + ".")
+    if _backtest_service is not None and _backtest_service.snapshot().get("status") == "running":
+        raise HTTPException(status_code=409, detail="Práve beží vyhodnotenie stratégií. Počkaj, kým skončí.")
+    from botko_engine.backtest.service import OptimizerService
+    if _optimizer_service is None:
+        _optimizer_service = OptimizerService(_client)
+    on_done = (lambda st: _notifier.notify(_optimizer_message(st))) if _notifier.configured else None
+    try:
+        state = _optimizer_service.start(pairs=_scanner_pairs(), timeframe=timeframe, bar=timeframe,
+                                         days=int(request.days), fee_pct=BACKTEST_FEE_PCT, on_done=on_done)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

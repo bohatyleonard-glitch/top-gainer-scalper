@@ -378,6 +378,22 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
     </div>
    </section>
 
+   <section class="panel" id="optimizer">
+    <div class="ph"><h3>🔎 Nájdi najlepšie nastavenie</h3>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="op-meta">—</span>
+      <select id="op-tf" aria-label="Timeframe hľadania"><option value="15m">15m</option><option value="30m" selected>30m</option><option value="1H">1H</option></select>
+      <select id="op-days" aria-label="Obdobie hľadania"><option value="7">7 dní</option><option value="14" selected>14 dní</option></select>
+      <button class="btn go sm" id="op-run" onclick="runOptimizer()">🔎 NÁJDI NAJLEPŠIE NASTAVENIE</button></div></div>
+    <div class="pb">
+     <div class="msg" id="op-msg">Bot vyskúša 24 nastavení všetkých 5 stratégií na skutočných sviečkach OKX a ukáže, ktoré zarába najviac po poplatkoch. Obdobie rozdelí na dve časti: v prvej (2/3 dní) hľadá, v druhej (posledná 1/3) overuje. ✓ OVERENÉ = zisk v oboch častiach, nie náhoda. Nič sa nekupuje a nastavenia bota sa nemenia, kým neklikneš POUŽIŤ a potom ULOŽIŤ. Trvá to asi 10–15 minút, výsledok príde aj na Telegram.</div>
+     <div class="bar" id="op-bar" style="display:none"><i id="op-fill"></i></div>
+    </div>
+    <div id="op-out" style="display:none">
+     <div class="tbl"><table><thead><tr><th>#</th><th>STRATÉGIA</th><th>NASTAVENIE</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">HĽADANIE</th><th class="r">OVERENIE</th><th class="r">PF</th><th class="r">MAX POKLES</th><th>ODPORÚČANÉ PÁRY</th><th></th></tr></thead><tbody id="op-rows"></tbody></table></div>
+     <div class="pb"><div class="help" id="op-note">Ako čítať: SPOLU = súčet % všetkých obchodov (100 USDC na obchod → +1 % = +1 USDC). HĽADANIE / OVERENIE = výsledok v prvej a v poslednej časti obdobia. PF (profit factor) = zisky ÷ straty, nad 1,3 je dobré. MAX POKLES = najväčší prepad počas testu. ODPORÚČANÉ PÁRY = páry v zisku, ktoré neprerábali ani v overení. POUŽIŤ vyplní nastavenia stratégie aj páry – skontroluj ich a klikni ULOŽIŤ. Minulé výsledky nezaručujú budúce.</div></div>
+    </div>
+   </section>
+
 
 </div>
  <div class="grid">
@@ -1107,6 +1123,61 @@ async function resetStrategy(){
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){if(e.target.id==='sp-strategy')spApplyRecommended(false);spDirty=true;spHints();}});
 const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK',TREND_PULLBACK:'SUI, SOL, ETH, LINK, HYPE, ENA (likvidné páry)'};
+function spFill(values){
+ const skipped=[];
+ Object.entries(values).forEach(([k,v])=>{
+  if(k==='candle_type'){$('sp-ha').checked=v==='heikin_ashi';return;}
+  const el=$('sp-'+k);if(!el)return;
+  if(el.disabled){if(String(el.value)!==String(v))skipped.push(SP_LABELS[k]||k);return;}
+  if(el.type==='checkbox')el.checked=Boolean(v);else el.value=v;
+ });
+ return skipped;
+}
+let opData=null,opTimer=null;
+function optApply(i){
+ const row=opData&&opData.result&&opData.result.candidates[i];if(!row||!spData)return;
+ if($('sp-strategy').disabled){alert('Stratégiu teraz nejde zmeniť – vybavuje sa objednávka. Skús o 20 sekúnd.');return;}
+ $('sp-strategy').value=row.strategy;
+ const rec=(spData.recommended||{})[row.strategy]||{};
+ const skipped=spFill({...rec,...row.settings,timeframe:opData.timeframe});
+ const pairsMsg=(row.suggested_pairs||[]).length?(' Páry: '+row.suggested_pairs.join(', ')+'.'):' Páry nechávam tvoje.';
+ if((row.suggested_pairs||[]).length){spPairs=row.suggested_pairs.slice();spRenderPairs();}
+ spDirty=true;spHints();
+ spAlert('Vyplnené: '+(SP_STRAT[row.strategy]||row.strategy)+' – '+row.label+' · '+opData.timeframe+'.'+pairsMsg
+  +(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')+' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU.','info');
+ const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function renderOptimizer(st){
+ opData=st;const run=st.status==='running';$('op-run').disabled=run;
+ $('op-bar').style.display=run?'':'none';
+ if(run){const p=st.total?Math.round(100*st.done/st.total):0;$('op-fill').style.width=p+'%';
+  $('op-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · trvá to asi 10–15 minút, môžeš pokojne robiť niečo iné.';}
+ else if(st.status==='error'){$('op-msg').textContent='Hľadanie zlyhalo: '+(st.error||'neznáma chyba');}
+ if(st.status!=='done'||!st.result){if(!run&&st.status!=='error')$('op-out').style.display='none';return;}
+ const r=st.result;$('op-out').style.display='';
+ $('op-meta').textContent=st.days+' dní · '+st.timeframe+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
+ const rows=r.candidates||[];const nv=rows.filter(x=>x.verified).length;
+ $('op-msg').textContent=nv?('Hotovo. Overených nastavení (zisk v hľadaní aj v overení): '+nv+' z '+rows.length+'. Najlepšie je hore.'):'Hotovo. Žiadne nastavenie nebolo v zisku v oboch častiach – trh je teraz pre tieto stratégie nepriaznivý. Odporúčam nechať bota na PAUZE.';
+ if((st.missing||[]).length)$('op-msg').textContent+=' Bez dát: '+st.missing.join(', ')+'.';
+ const body=$('op-rows');body.innerHTML='';
+ rows.slice(0,12).forEach((x,i)=>{const tr=document.createElement('tr');if(!x.verified)tr.className='dim';
+  tr.appendChild(td(String(i+1)+(i===0&&x.verified?' ★':''),'num'));
+  const c=document.createElement('td');c.appendChild(badge(STRAT_SHORT[x.strategy]||x.strategy,x.verified?'b-buy':'b-wait'));
+  if(x.verified){const v=document.createElement('small');v.className='up';v.textContent=' ✓ OVERENÉ';c.appendChild(v);}tr.appendChild(c);
+  const l=td(x.label,'wrap-txt');l.title=Object.entries(x.settings||{}).map(([k,v])=>(SP_LABELS[k]||k)+': '+spShowK(k,v)).join('\n');tr.appendChild(l);
+  tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
+  tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.search_pct));tr.appendChild(pctCell(x.check_pct));
+  tr.appendChild(td(x.profit_factor==null?'—':String(x.profit_factor),'r num'));tr.appendChild(td(x.max_drawdown_pct==null?'—':'-'+num(x.max_drawdown_pct,1)+' %','r num'));
+  const pp=td((x.suggested_pairs||[]).map(p=>p.split('-')[0]).join(', ')||'—','wrap-txt');
+  if((x.suggested_pairs||[]).length)pp.title='Na týchto pároch spolu '+signed(x.suggested_total_pct,' %');tr.appendChild(pp);
+  const b=document.createElement('button');b.className='btn sm'+(x.verified?' go':'');b.textContent='POUŽIŤ';b.onclick=()=>optApply(i);tr.appendChild(tdNode(b));
+  body.appendChild(tr);});
+}
+async function loadOptimizer(){try{const st=await getJSON('/api/optimizer');renderOptimizer(st);
+ clearTimeout(opTimer);if(st.status==='running')opTimer=setTimeout(loadOptimizer,4000);}catch(e){$('op-msg').textContent='Stav hľadania sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,15000);}}
+async function runOptimizer(){$('op-run').disabled=true;
+ try{const st=await getJSON('/api/optimizer/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('op-days').value),timeframe:$('op-tf').value})});renderOptimizer(st);clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,2000);}
+ catch(e){$('op-run').disabled=false;$('op-msg').textContent='Spustenie zlyhalo: '+e.message;}}
 function spApplyRecommended(manual){
  if(!spData||!spData.recommended)return;
  const st=$('sp-strategy').value,rec=spData.recommended[st];if(!rec)return;
@@ -1151,7 +1222,7 @@ async function manualSell(x){
  catch(e){manAlert('Predaj neodoslaný: '+e.message);}
 }
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
-refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();loadMovers();setInterval(loadMovers,60000);loadBacktest();
+refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();loadMovers();setInterval(loadMovers,60000);loadBacktest();loadOptimizer();
 setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);setInterval(loadScanner,20000);
 
 // ===== Pages (sidebar) =====
@@ -1163,14 +1234,14 @@ function sectionPages(sec){const id=sec.id||'',h=((sec.querySelector('h3')||{}).
  if(h.includes('POSLEDNÉ OBCHODY'))return ['prehlad','dane'];
  if(id==='autotrader')return ['prehlad'];
  if(id==='scanner'||id==='movers')return ['skener'];
- if(id==='strategy-editor'||id==='backtest')return ['strategia'];
+ if(id==='strategy-editor'||id==='backtest'||id==='optimizer')return ['strategia'];
  if(id==='tax-archives')return ['dane'];
  return ['nast'];}
 function showPage(){
  const rank=sec=>{const h=((sec.querySelector('h3')||{}).textContent||'').toUpperCase();
   if(sec.classList.contains('kpis'))return 0;if(h.includes('OTVORENÉ POZÍCIE'))return 1;if(h.includes('POSLEDNÉ OBCHODY'))return 2;
   if(sec.id==='scanner')return 3;if(sec.id==='autotrader')return 4;if(sec.id==='movers')return 5;
-  if(sec.id==='strategy-editor')return 6;if(sec.id==='backtest')return 7;if(sec.id==='tax-archives')return 8;return 9;};
+  if(sec.id==='strategy-editor')return 6;if(sec.id==='backtest'||sec.id==='optimizer')return 7;if(sec.id==='tax-archives')return 8;return 9;};
  document.querySelectorAll('main.wrap section').forEach(sec=>{sec.classList.remove('pg-hide','half');sec.style.order=rank(sec);
   if(((sec.querySelector('h3')||{}).textContent||'').toUpperCase().includes('POSLEDNÉ OBCHODY'))sec.classList.add('trades-box');});}
 showPage();
