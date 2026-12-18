@@ -12,17 +12,18 @@ from botko_engine.trading.strategy_profile import (
 
 
 class StrategyProfileValidationTests(unittest.TestCase):
-    def test_defaults_match_apex_612_and_exit_manager(self):
+    def test_defaults_use_owner_recommended_values(self):
         with mock.patch.dict(os.environ, {"BOTKO_AUTO_INSTRUMENTS": "btc-usdc", "BOTKO_AUTO_ORDER_USDC": "20",
                                           "BOTKO_AUTO_TIMEFRAME": "15m", "BOTKO_AUTO_ENTRY_MODE": "A"}):
             profile = StrategyProfile.defaults()
         self.assertEqual(profile.instruments, ("BTC-USDC",))
         self.assertEqual(profile.order_usdc, "20")
         self.assertEqual((profile.rsi_buy1_level, profile.rsi_buy2_level, profile.rsi_buy3_level,
-                          profile.rsi_sell_level), ("35", "40", "52", "70"))
+                          profile.rsi_sell_level), ("35", "40", "48", "70"))
+        self.assertFalse(profile.rsi_sell_exit_enabled)
         self.assertEqual((profile.stop_loss_pct, profile.break_even_activation_pct, profile.break_even_reserve_pct,
                           profile.trailing_activation_pct, profile.trailing_gap_pct),
-                         ("2.55", "0.5", "0.45", "0.75", "0.35"))
+                         ("2.55", "1", "0.3", "1", "0.35"))
         self.assertEqual(profile.reentry_cooldown_sec, 120)
 
     def test_bad_values_are_rejected(self):
@@ -80,3 +81,20 @@ class StrategyProfileValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_recommended_presets_are_valid_for_every_strategy():
+    from botko_engine.trading.strategy_profile import RECOMMENDED, StrategyProfile
+    assert set(RECOMMENDED) == {"APEX_RSI", "VOLUME_FIB", "PSAR", "HMA"}
+    base = StrategyProfile.defaults()
+    for name, preset in RECOMMENDED.items():
+        profile = StrategyProfile.from_dict({**base.as_dict(), **preset, "strategy": name}, base=base)
+        profile.check_relations()
+        assert profile.timeframe == preset["timeframe"]
+
+
+def test_defaults_use_recommended_values():
+    from botko_engine.trading.strategy_profile import StrategyProfile
+    d = StrategyProfile.defaults()
+    assert d.hma_len == 50 and d.vf_mode == "BREAKOUT" and d.sar_t3_filter is True
+    assert d.rsi_sell_exit_enabled is False

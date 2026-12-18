@@ -521,6 +521,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
      <div class="actions">
       <button class="btn go" onclick="saveStrategy()">✔ ULOŽIŤ STRATÉGIU</button>
       <button class="btn" onclick="loadStrategy(true)">ZRUŠIŤ ZMENY</button>
+      <button class="btn" onclick="spApplyRecommended(true)">★ ODPORÚČANÉ HODNOTY</button>
       <button class="btn" onclick="resetStrategy()">ŠTANDARDNÉ NASTAVENIA</button>
      </div>
      <div class="alert" id="sp-alert"></div>
@@ -1037,7 +1038,7 @@ async function loadStrategy(force){
   $('sp-ha').checked=p.candle_type==='heikin_ashi';
   const lock=Boolean(spData.has_open_strategy_exposure);
   $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-strategy').disabled=Boolean(spData.order_in_flight);$('sp-lock').className='lock'+(lock?' show':'');$('sp-switch-note').style.display=lock?'':'none';
-  $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ŠTANDARD APEX 6.12';
+  $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ODPORÚČANÉ NASTAVENIA';
   spDirty=false;spRenderPairs();spHints();spRenderHistory();manFillPairs();
   if(force||spLoadFailed)spAlert('');spLoadFailed=false;
  }catch(e){spLoadFailed=true;spAlert('Nastavenia sa nepodarilo načítať ('+e.message+').');}
@@ -1063,7 +1064,23 @@ async function resetStrategy(){
  }catch(e){spAlert('Neobnovené: '+e.message);}
 }
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
-document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
+document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){if(e.target.id==='sp-strategy')spApplyRecommended(false);spDirty=true;spHints();}});
+const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK'};
+function spApplyRecommended(manual){
+ if(!spData||!spData.recommended)return;
+ const st=$('sp-strategy').value,rec=spData.recommended[st];if(!rec)return;
+ const skipped=[];
+ Object.entries(rec).forEach(([k,v])=>{
+  if(k==='candle_type'){$('sp-ha').checked=v==='heikin_ashi';return;}
+  const el=$('sp-'+k);if(!el)return;
+  if(el.disabled){if(String(el.value)!==String(v))skipped.push(SP_LABELS[k]||k);return;}
+  if(el.type==='checkbox')el.checked=Boolean(v);else el.value=v;
+ });
+ spDirty=true;spHints();
+ spAlert('Nastavené odporúčané hodnoty pre '+(SP_STRAT[st]||st)+'. Skontroluj ich a klikni ✔ ULOŽIŤ STRATÉGIU.'
+  +(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')
+  +' Odporúčané páry: '+(SP_REC_PAIRS[st]||'—')+' – páry si vyberáš sám.','info');
+}
 function manAlert(text,kind){const a=$('man-alert');a.textContent=text||'';a.className='alert'+(text?' show '+(kind||'err'):'');}
 function manFillPairs(){
  const sel=$('man-pair');if(!spData)return;
