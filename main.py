@@ -50,6 +50,9 @@ from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
     AutoTrader, AutoTraderConfig, ENABLE_CONFIRMATION as AUTOTRADER_CONFIRMATION, okx_bar,
 )
+from botko_engine.trading.strategy_profile import (
+    StrategyProfile, clear_profile, load_history, load_profile, save_profile,
+)
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -83,6 +86,22 @@ _strategy: Apex612Strategy | None = None
 _position_manager: PositionManager | None = None
 _exit_manager: ExitManager | None = None
 _autotrader: AutoTrader | None = None
+
+
+def apply_saved_strategy_profile() -> None:
+    """Load the owner's saved strategy profile at startup (env + APEX defaults otherwise)."""
+    if _store is None:
+        return
+    try:
+        profile, saved = load_profile(_store)
+        if not saved:
+            return
+        if _autotrader is not None:
+            _autotrader.apply_profile(profile)
+        elif _strategy is not None:
+            _strategy.settings = profile.apex_settings(_strategy.settings)
+    except Exception as exc:
+        _runtime_status["autotrader_error"] = f"Uložené nastavenia stratégie: {type(exc).__name__}: {exc}"
 
 
 def build_autotrader() -> AutoTrader | None:
@@ -127,6 +146,7 @@ async def lifespan(app: FastAPI):
             strategy_settings, state_store=_store,
         )
     _autotrader = build_autotrader()
+    apply_saved_strategy_profile()
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     order_recovery_task = asyncio.create_task(order_recovery_loop())
@@ -227,6 +247,11 @@ class OrderRequest(BaseModel):
     size: str = Field(min_length=1, max_length=40)
     price: str = Field(min_length=1, max_length=40)
     confirmation: str = Field(min_length=8, max_length=80)
+
+
+class StrategyProfileRequest(BaseModel):
+    profile: dict[str, Any] = Field(default_factory=dict)
+    reset_to_defaults: bool = False
 
 
 class AutoTraderSwitchRequest(BaseModel):
@@ -736,6 +761,68 @@ def autotrader_disable(payload: AutoTraderSwitchRequest, _: str = Depends(requir
         return JSONResponse({"status": "disabled", "available": False}, headers={"Cache-Control": "no-store"})
     _autotrader.disable("Vypnuté z dashboardu.")
     return JSONResponse({"status": "disabled", **_autotrader.status()}, headers={"Cache-Control": "no-store"})
+
+
+def _strategy_profile_payload() -> dict[str, Any]:
+    profile, saved = load_profile(_store)
+    defaults = StrategyProfile.defaults()
+    return {
+        "mode": "DEMO", "saved": saved, "profile": profile.as_dict(), "defaults": defaults.as_dict(),
+        "differs_from_defaults": sorted(profile.changes_from(defaults)),
+        "allowed_pairs": list(_runtime_status.get("pairs") or []),
+        "locked_while_open": ["timeframe", "entry_mode"],
+        "has_open_strategy_exposure": bool(_autotrader and _autotrader.has_open_strategy_exposure(offline=True)),
+        "history": load_history(_store)[:10],
+        "applied": _autotrader is not None,
+    }
+
+
+@app.get("/api/strategy/profile")
+def get_strategy_profile(_: str = Depends(require_dashboard_auth)):
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Persistentné úložisko nie je pripravené.")
+    try:
+        payload = _strategy_profile_payload()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Nastavenia stratégie nie sú dostupné ({type(exc).__name__}).") from exc
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/strategy/profile")
+def update_strategy_profile(payload: StrategyProfileRequest, _: str = Depends(require_dashboard_auth)):
+    """Validate, apply to the running bot (between cycles) and only then persist."""
+    if _store is None:
+        raise HTTPException(status_code=503, detail="Persistentné úložisko nie je pripravené.")
+    previous, _saved = load_profile(_store)
+    try:
+        if payload.reset_to_defaults:
+            profile = StrategyProfile.defaults()
+        else:
+            profile = StrategyProfile.from_dict(payload.profile, base=previous)
+        if not profile.instruments:
+            raise ValueError("Vyber aspoň jeden pár, ktorý má bot obchodovať.")
+        allowed = set(_runtime_status.get("pairs") or [])
+        if allowed:
+            missing = [pair for pair in profile.instruments if pair not in allowed]
+            if missing:
+                raise ValueError(f"Tieto páry nie sú povolené pre DEMO účet: {', '.join(missing)}.")
+        if _autotrader is not None:
+            _autotrader.apply_profile(profile)
+        elif _strategy is not None:
+            _strategy.settings = profile.apex_settings(_strategy.settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    now_ms = int(time.time() * 1000)
+    if payload.reset_to_defaults:
+        changes = save_profile(_store, profile, previous, now_ms, note="Obnovené štandardné nastavenia")
+        clear_profile(_store, now_ms)
+    else:
+        changes = save_profile(_store, profile, previous, now_ms)
+    print(f"[STRATEGY] profile updated: {sorted(changes)}", flush=True)
+    return JSONResponse({"status": "saved", "changed": sorted(changes), **_strategy_profile_payload()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/settings/risk")

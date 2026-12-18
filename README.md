@@ -90,3 +90,22 @@ Manual (`BKO`) and external holdings are never sold by the auto-trader.
 
 ### Before relying on it
 Run it on the DEMO account under supervision first: start with one instrument and a small `BOTKO_AUTO_ORDER_USDC`, check fills, fees, `/api/positions`, the tax CSV, and restart recovery (redeploy while a position is open).
+
+## Strategy settings from the dashboard (v1.4)
+
+The **NASTAVENIA STRATÉGIE** panel edits the auto-trader without a redeploy:
+traded pairs, timeframe, order size, slippage, entry mode A/B, the three APEX
+RSI BUY zones, the RSI SELL level, stop-loss, break-even and trailing stop,
+plus advanced RSI options.
+
+- `GET /api/strategy/profile` / `PUT /api/strategy/profile` (dashboard auth).
+- Values are validated with safe bounds (zones must increase, SELL above the
+  highest zone, TTP gap below TTP start, BE reserve ≤ BE start, SPOT/USDC pairs
+  allowed for the account only).
+- Changes are applied between bot cycles (under the cycle lock) and then stored
+  in SQLite (`engine_settings`: `strategy_profile_v1`, last 20 changes in
+  `strategy_profile_history_v1`).
+- Timeframe and entry mode are locked while a strategy (BKS) position or order
+  is open.
+- Defaults = APEX 6.12 values + `BOTKO_AUTO_*` env; "ŠTANDARDNÉ NASTAVENIA"
+  removes the saved profile and returns to them.

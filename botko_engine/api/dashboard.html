@@ -77,8 +77,8 @@ td.r,th.r{text-align:right}
 .form{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .field{display:flex;flex-direction:column;gap:5px}.field.full{grid-column:1/-1}
 .field label{font-size:10.5px;color:var(--muted);font-weight:800;letter-spacing:.08em}
-.field input,.field select{width:100%;background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
-.field input:focus,.field select:focus{outline:2px solid #1f6f8a;border-color:transparent}
+.zone input[type=number],.field input,.field select{width:100%;background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
+.zone input:focus,.field input:focus,.field select:focus{outline:2px solid #1f6f8a;border-color:transparent}
 .mini{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .mini>div{min-width:0;background:#0a0f18;border:1px solid var(--line);border-radius:10px;padding:10px}
 .mini .v,.mini .s{overflow-wrap:anywhere}.mini .k{font-size:10px;color:var(--muted);font-weight:800;letter-spacing:.1em}.mini .v{font-family:var(--mono);font-size:16px;font-weight:700;margin-top:4px}
@@ -87,6 +87,26 @@ td.r,th.r{text-align:right}
 .pairs span{font:11.5px var(--mono);padding:5px 8px;border-radius:7px;border:1px solid var(--line2);background:#0a0f18;color:#c5d5e9}
 .pairs span.on{border-color:#1f8f6d;color:var(--green);background:#08201a}
 footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--dim);font-size:11px}
+/* strategy editor */
+.sgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.grp{background:#0a0f18;border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.grp h4{margin:0;font-size:11px;letter-spacing:.13em;color:#9fb3cf}
+.grp.wide{grid-column:1/-1}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.zone input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
+.field select:disabled{opacity:.55;cursor:not-allowed}
+.zone{display:grid;grid-template-columns:auto 1fr 92px;gap:10px;align-items:center;font-size:12.5px}
+.chk{display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer}
+.chk input{width:16px;height:16px;accent-color:var(--green)}
+.hint{font-size:10.5px;color:var(--amber);min-height:0}
+.help{font-size:11.5px;color:var(--muted);line-height:1.45}
+.pairs.pick span{cursor:pointer;user-select:none}.pairs.pick span:hover{border-color:#2d5d7a}
+details.adv summary{cursor:pointer;font-size:11px;letter-spacing:.13em;color:#9fb3cf;font-weight:800}
+details.adv[open] summary{margin-bottom:10px}
+.hist{font:11.5px var(--mono);color:#b5c1d6;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}
+.lock{font-size:11.5px;color:var(--amber);display:none}.lock.show{display:block}
+@media(max-width:1180px){.sgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.sgrid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1180px){.grid{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .v{font-size:18px}.wrap{padding:14px 12px 30px}.form{grid-template-columns:1fr}.topbar-in{padding:10px 12px}}
 </style></head>
@@ -122,6 +142,69 @@ footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-con
     <div class="tbl"><table><thead><tr><th>PÁR</th><th>SIGNÁL</th><th>RSI</th><th class="r">CENA</th><th>ZÓNA / DÔVOD</th></tr></thead>
     <tbody id="signals-body"><tr><td colspan="5" class="empty">Signály sa zobrazia po prvom cykle auto-tradera alebo po kliknutí na SKONTROLOVAŤ.</td></tr></tbody></table></div>
     <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Kontrola signálov iba číta trh, nikdy nič nekupuje.</div></div>
+   </section>
+
+
+   <section class="panel" id="strategy-editor">
+    <div class="ph"><h3>NASTAVENIA STRATÉGIE</h3><span class="tag" id="sp-tag">APEX 6.12</span></div>
+    <div class="pb">
+     <div class="sgrid">
+      <div class="grp wide"><h4>PÁRY, KTORÉ BOT OBCHODUJE</h4>
+       <div class="pairs pick" id="sp-pairs"><span>Načítavam…</span></div>
+       <div class="help">Kliknutím pár zapneš (zelený) alebo vypneš. Pri vypnutom páre bot už nenakupuje, ale otvorenú pozíciu stále ochráni a predá.</div>
+      </div>
+      <div class="grp"><h4>OBCHOD</h4>
+       <div class="row2">
+        <div class="field"><label for="sp-timeframe">TIMEFRAME</label><select id="sp-timeframe"></select><div class="hint" id="h-timeframe"></div></div>
+        <div class="field"><label for="sp-entry_mode">REŽIM NÁKUPU</label><select id="sp-entry_mode"><option value="A">A · 1 nákup</option><option value="B">B · až 3 nákupy</option></select><div class="hint" id="h-entry_mode"></div></div>
+        <div class="field"><label for="sp-order_usdc">SUMA NA NÁKUP (USDC)</label><input id="sp-order_usdc" type="number" min="1" max="1000" step="1"><div class="hint" id="h-order_usdc"></div></div>
+        <div class="field"><label for="sp-max_slippage_pct">MAX. SKLZ (%)</label><input id="sp-max_slippage_pct" type="number" min="0.05" max="2" step="0.05"><div class="hint" id="h-max_slippage_pct"></div></div>
+       </div>
+       <div class="lock" id="sp-lock">Timeframe a režim sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
+       <div class="help">Režim A: na jeden pár kúpi raz a čaká na predaj. Režim B: dokupuje postupne v zónach 1 → 2 → 3.</div>
+      </div>
+      <div class="grp"><h4>NÁKUP · RSI ZÓNY</h4>
+       <div class="zone"><input type="checkbox" id="sp-rsi_buy1_enabled"><label for="sp-rsi_buy1_enabled">Zóna 1</label><input id="sp-rsi_buy1_level" type="number" min="5" max="95" step="0.5"></div>
+       <div class="zone"><input type="checkbox" id="sp-rsi_buy2_enabled"><label for="sp-rsi_buy2_enabled">Zóna 2</label><input id="sp-rsi_buy2_level" type="number" min="5" max="95" step="0.5"></div>
+       <div class="zone"><input type="checkbox" id="sp-rsi_buy3_enabled"><label for="sp-rsi_buy3_enabled">Zóna 3</label><input id="sp-rsi_buy3_level" type="number" min="5" max="95" step="0.5"></div>
+       <div class="hint" id="h-zones"></div>
+       <div class="help">Bot kúpi, keď RSI zospodu prekročí zónu. Nižšie číslo = kupuje pri väčšom poklese (menej obchodov).</div>
+      </div>
+      <div class="grp"><h4>PREDAJ A OCHRANA</h4>
+       <div class="zone"><input type="checkbox" id="sp-rsi_sell_exit_enabled"><label for="sp-rsi_sell_exit_enabled">Predaj pri RSI</label><input id="sp-rsi_sell_level" type="number" min="30" max="98" step="0.5"></div>
+       <div class="row2">
+        <div class="field"><label for="sp-stop_loss_pct">STOP-LOSS (%)</label><input id="sp-stop_loss_pct" type="number" min="0.3" max="25" step="0.05"><div class="hint" id="h-stop_loss_pct"></div></div>
+        <div class="field"><label for="sp-trailing_activation_pct">TTP ŠTART (%)</label><input id="sp-trailing_activation_pct" type="number" min="0.1" max="50" step="0.05"><div class="hint" id="h-trailing_activation_pct"></div></div>
+        <div class="field"><label for="sp-trailing_gap_pct">TTP ODSTUP (%)</label><input id="sp-trailing_gap_pct" type="number" min="0.05" max="20" step="0.05"><div class="hint" id="h-trailing_gap_pct"></div></div>
+        <div class="field"><label for="sp-break_even_activation_pct">BE ŠTART (%)</label><input id="sp-break_even_activation_pct" type="number" min="0.1" max="20" step="0.05"><div class="hint" id="h-break_even_activation_pct"></div></div>
+        <div class="field full"><label for="sp-break_even_reserve_pct">BE REZERVA (%)</label><input id="sp-break_even_reserve_pct" type="number" min="0" max="20" step="0.05"><div class="hint" id="h-break_even_reserve_pct"></div></div>
+       </div>
+       <div class="help">Stop-loss predá pri strate. BE: po zisku „BE štart“ sa stop posunie nad nákup. TTP: po zisku „TTP štart“ ide stop za cenou s odstupom.</div>
+      </div>
+      <div class="grp wide"><details class="adv"><summary>POKROČILÉ NASTAVENIA RSI</summary>
+       <div class="sgrid">
+        <div class="field"><label for="sp-rsi_len">DĹŽKA RSI</label><input id="sp-rsi_len" type="number" min="2" max="50" step="1"><div class="hint" id="h-rsi_len"></div></div>
+        <div class="field"><label for="sp-rsi_smooth_type">VYHLADZOVANIE</label><select id="sp-rsi_smooth_type"><option>SMA</option><option>EMA</option><option>RMA</option></select><div class="hint" id="h-rsi_smooth_type"></div></div>
+        <div class="field"><label for="sp-rsi_smooth_len">DĹŽKA VYHLADZOVANIA</label><input id="sp-rsi_smooth_len" type="number" min="1" max="30" step="1"><div class="hint" id="h-rsi_smooth_len"></div></div>
+        <div class="field"><label for="sp-candle_type">SVIEČKY</label><select id="sp-candle_type"><option value="normal">Normálne</option><option value="heikin_ashi">Heikin Ashi</option></select><div class="hint" id="h-candle_type"></div></div>
+        <div class="field"><label for="sp-reentry_cooldown_sec">PAUZA PO PREDAJI (s)</label><input id="sp-reentry_cooldown_sec" type="number" min="0" max="86400" step="1"><div class="hint" id="h-reentry_cooldown_sec"></div></div>
+        <div class="field"><label>PREPÍNAČE</label>
+         <label class="chk"><input type="checkbox" id="sp-rsi_smooth_enabled">Vyhladzovať RSI</label>
+         <label class="chk"><input type="checkbox" id="sp-require_fresh_buy_after_exit">Po predaji čakať na nový signál</label>
+         <label class="chk"><input type="checkbox" id="sp-rsi_15m_filter_enabled">15m filter pre krátke timeframy</label>
+        </div>
+       </div>
+      </details></div>
+     </div>
+     <div class="actions">
+      <button class="btn go" onclick="saveStrategy()">✔ ULOŽIŤ STRATÉGIU</button>
+      <button class="btn" onclick="loadStrategy(true)">ZRUŠIŤ ZMENY</button>
+      <button class="btn" onclick="resetStrategy()">ŠTANDARDNÉ NASTAVENIA</button>
+     </div>
+     <div class="alert" id="sp-alert"></div>
+     <div class="msg" id="sp-msg">Zmeny platia od ďalšieho kola bota (do 20 s). Bot ich nikdy nezmení uprostred kola.</div>
+     <details class="adv" style="margin-top:10px"><summary>HISTÓRIA ZMIEN</summary><div class="hist" id="sp-history">—</div></details>
+    </div>
    </section>
 
    <section class="panel">
@@ -389,7 +472,89 @@ function selectedArchiveMonth(){const m=$('archive-month').value;if(!m){$('archi
 function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/tax-archives/'+encodeURIComponent(m);}
 function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
 
+
+const SP_LABELS={instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',
+ rsi_len:'Dĺžka RSI',rsi_buy1_enabled:'Zóna 1 zapnutá',rsi_buy1_level:'Zóna 1',rsi_buy2_enabled:'Zóna 2 zapnutá',rsi_buy2_level:'Zóna 2',
+ rsi_buy3_enabled:'Zóna 3 zapnutá',rsi_buy3_level:'Zóna 3',rsi_sell_exit_enabled:'Predaj pri RSI zapnutý',rsi_sell_level:'Predaj pri RSI',
+ rsi_smooth_enabled:'Vyhladzovanie',rsi_smooth_type:'Typ vyhladzovania',rsi_smooth_len:'Dĺžka vyhladzovania',candle_type:'Sviečky',
+ rsi_15m_filter_enabled:'15m filter',require_fresh_buy_after_exit:'Čakať na nový signál',reentry_cooldown_sec:'Pauza po predaji',
+ stop_loss_pct:'Stop-loss',break_even_activation_pct:'BE štart',break_even_reserve_pct:'BE rezerva',trailing_activation_pct:'TTP štart',trailing_gap_pct:'TTP odstup'};
+const SP_TF=['1m','3m','5m','15m','30m','1H','2H','4H'];
+let spData=null, spPairs=[], spDirty=false;
+function spFieldIds(){return Object.keys(SP_LABELS).filter(k=>k!=='instruments');}
+function spShow(v){if(v===true)return 'áno';if(v===false)return 'nie';if(Array.isArray(v))return v.join(', ')||'—';return String(v);}
+function spRead(){
+ const out={instruments:spPairs.slice()};
+ spFieldIds().forEach(k=>{const el=$('sp-'+k);if(!el)return;out[k]=el.type==='checkbox'?el.checked:String(el.value).trim();});
+ return out;
+}
+function spSame(a,b){if(typeof a==='boolean'||typeof b==='boolean')return Boolean(a)===Boolean(b);const x=Number(a),y=Number(b);if(a!==''&&b!==''&&Number.isFinite(x)&&Number.isFinite(y))return x===y;return String(a)===String(b);}
+function spHints(){
+ if(!spData)return;const cur=spRead(),def=spData.defaults||{};
+ spFieldIds().forEach(k=>{const h=$('h-'+k);if(h)h.textContent=spSame(cur[k],def[k])?'':'štandard: '+spShow(def[k]);});
+ const z=[1,2,3].filter(n=>cur['rsi_buy'+n+'_enabled']).map(n=>Number(cur['rsi_buy'+n+'_level']));
+ let warn='';
+ if(!z.length)warn='Zapni aspoň jednu zónu.';
+ else if(z.some((v,i)=>i&&v<=z[i-1]))warn='Zóny musia rásť: 1 < 2 < 3.';
+ else if(Number(cur.rsi_sell_level)<=z[z.length-1])warn='Predaj pri RSI musí byť vyššie ako najvyššia zóna.';
+ const dz=[1,2,3].map(n=>'zóna '+n+' '+spShow(def['rsi_buy'+n+'_level'])).join(' · ');
+ $('h-zones').textContent=warn||('štandard: '+dz+' · predaj '+spShow(def.rsi_sell_level));
+ $('h-zones').style.color=warn?'var(--red)':'var(--muted)';
+}
+function spRenderPairs(){
+ const box=$('sp-pairs');box.innerHTML='';
+ const all=Array.from(new Set([...(spData.allowed_pairs||[]),...spPairs])).sort();
+ if(!all.length){const e=document.createElement('span');e.textContent='Páry sa načítajú po pripojení účtu.';box.appendChild(e);return;}
+ all.forEach(p=>{const e=document.createElement('span');e.textContent=(spPairs.includes(p)?'● ':'')+p;if(spPairs.includes(p))e.className='on';
+  e.setAttribute('role','button');e.tabIndex=0;
+  const toggle=()=>{spPairs=spPairs.includes(p)?spPairs.filter(x=>x!==p):[...spPairs,p];spDirty=true;spRenderPairs();};
+  e.onclick=toggle;e.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggle();}};box.appendChild(e);});
+}
+function spAlert(text,kind){const a=$('sp-alert');a.textContent=text||'';a.className='alert'+(text?' show '+(kind||'err'):'');}
+function spRenderHistory(){
+ const box=$('sp-history');box.innerHTML='';
+ const h=spData.history||[];
+ if(!h.length){box.textContent='Zatiaľ bez zmien.';return;}
+ h.forEach(item=>{Object.entries(item.changes||{}).forEach(([k,v])=>{const d=document.createElement('div');
+  d.textContent=new Date(item.at_ms).toLocaleString('sk-SK')+' · '+(SP_LABELS[k]||k)+': '+spShow(v[0])+' → '+spShow(v[1]);box.appendChild(d);});});
+}
+async function loadStrategy(force){
+ if(spDirty&&!force)return;
+ try{
+  spData=await getJSON('/api/strategy/profile');const p=spData.profile;
+  if(!$('sp-timeframe').options.length)SP_TF.forEach(t=>{const o=document.createElement('option');o.value=t;o.textContent=t;$('sp-timeframe').appendChild(o);});
+  spPairs=(p.instruments||[]).slice();
+  spFieldIds().forEach(k=>{const el=$('sp-'+k);if(!el)return;if(el.type==='checkbox')el.checked=Boolean(p[k]);else el.value=p[k];});
+  const lock=Boolean(spData.has_open_strategy_exposure);
+  $('sp-timeframe').disabled=lock;$('sp-entry_mode').disabled=lock;$('sp-lock').className='lock'+(lock?' show':'');
+  $('sp-tag').textContent=(spData.differs_from_defaults||[]).length?('UPRAVENÉ · '+spData.differs_from_defaults.length+'× zmena'):'ŠTANDARD APEX 6.12';
+  spDirty=false;spRenderPairs();spHints();spRenderHistory();
+  if(force)spAlert('');
+ }catch(e){spAlert('Nastavenia sa nepodarilo načítať ('+e.message+').');}
+}
+async function saveStrategy(){
+ if(!spData)return;
+ const cur=spRead(),old=spData.profile;
+ const changes=Object.keys(SP_LABELS).filter(k=>k==='instruments'?String([...cur.instruments].sort())!==String([...old.instruments].sort()):!spSame(cur[k],old[k]));
+ if(!changes.length){spAlert('Nič si nezmenil.','info');return;}
+ if(!cur.instruments.length){spAlert('Vyber aspoň jeden pár.');return;}
+ const list=changes.map(k=>'• '+SP_LABELS[k]+': '+spShow(old[k])+' → '+spShow(cur[k])).join('\n');
+ if(!confirm('Uložiť tieto zmeny stratégie?\n\n'+list+'\n\nPlatia od ďalšieho kola bota (DEMO).'))return;
+ try{
+  const d=await getJSON('/api/strategy/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:cur})});
+  spDirty=false;await loadStrategy(true);spAlert('Uložené ✔ Zmenené: '+(d.changed||[]).map(k=>SP_LABELS[k]||k).join(', ')+'.','info');
+  loadAutoTrader();
+ }catch(e){spAlert('Neuložené: '+e.message);}
+}
+async function resetStrategy(){
+ if(!confirm('Vrátiť stratégiu na štandardné nastavenia APEX 6.12 a páry z Renderu?'))return;
+ try{await getJSON('/api/strategy/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({reset_to_defaults:true})});
+  spDirty=false;await loadStrategy(true);spAlert('Obnovené štandardné nastavenia ✔','info');loadAutoTrader();
+ }catch(e){spAlert('Neobnovené: '+e.message);}
+}
+document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
+document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
-refreshAll();loadRiskSettings();loadTaxArchives();
-setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);
+refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);
+setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);
 </script></body></html>

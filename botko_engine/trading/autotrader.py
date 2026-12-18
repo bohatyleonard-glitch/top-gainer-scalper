@@ -188,6 +188,58 @@ class AutoTrader:
         engine.update({"halted_reason": reason, "halted_at_ms": now_ms})
         self._save(ENGINE_KEY, engine)
 
+    def apply_profile(self, profile) -> None:
+        """Swap in an owner-edited StrategyProfile between cycles, never during one."""
+        if not self._cycle_lock.acquire(timeout=30):
+            raise RuntimeError("Bot práve vyhodnocuje trh; skús uložiť o chvíľu.")
+        try:
+            config = profile.autotrader_config(self.config)
+            config.validate()
+            apex = profile.apex_settings(self.strategy.settings)
+            exits = profile.exit_settings()
+            locked = []
+            if config.timeframe != self.config.timeframe:
+                locked.append("timeframe")
+            if apex.entry_mode != str(self.strategy.settings.entry_mode).upper():
+                locked.append("režim vstupov")
+            if locked and self.has_open_strategy_exposure():
+                raise ValueError(
+                    f"Zmenu ({', '.join(locked)}) nejde uložiť, kým má bot otvorenú pozíciu alebo "
+                    "objednávku. Počkaj na predaj alebo zmeň iba ostatné nastavenia."
+                )
+            self.config = config
+            self.strategy.settings = apex
+            self.exits.settings = exits
+        finally:
+            self._cycle_lock.release()
+
+    def has_open_strategy_exposure(self, *, offline: bool = False) -> bool:
+        """True while a BKS order is in flight or a sellable BKS position is open.
+
+        ``offline`` never calls OKX (dashboard polling): without cached lot rules a
+        position counts as open, which only errs towards locking.
+        """
+        if (self._states().get(PENDING_KEY) or {}).get("client_order_id"):
+            return True
+        try:
+            positions = self.positions.list_open_positions()
+        except ValueError:
+            return True
+        for position in positions:
+            if offline:
+                cached = self._rules_cache.get(position.instrument)
+                try:
+                    rules = cached[1]
+                    lot, minimum = _decimal(rules.get("lotSz"), "lotSz"), _decimal(rules.get("minSz"), "minSz")
+                    if _floor(Decimal(str(position.quantity)), lot) < minimum:
+                        continue
+                except Exception:
+                    pass
+                return True
+            if not self.is_dust(position.instrument, position.quantity):
+                return True
+        return False
+
     # ---------------------------------------------------------------- market
     def rules(self, instrument: str) -> dict:
         cached = self._rules_cache.get(instrument)
