@@ -24,7 +24,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("BOTKO ENGINE", response.text)
         self.assertIn("DEMO ONLY", response.text)
-        self.assertIn("MESAČNÉ DAŇOVÉ ARCHÍVY", response.text)
+        self.assertIn("Mesačné daňové archívy", response.text)
         self.assertIn("STIAHNUŤ OBCHODY CSV", response.text)
         self.assertIn("STIAHNUŤ POHYBY CSV", response.text)
 
@@ -192,9 +192,9 @@ class DashboardTests(unittest.TestCase):
 
     def test_dashboard_has_autotrader_kill_switch(self):
         response = self.client.get("/", auth=self.auth)
-        self.assertIn("AUTOMATICKÉ DEMO OBCHODOVANIE", response.text)
+        self.assertIn("Automatické DEMO obchodovanie", response.text)
         self.assertIn("KILL SWITCH", response.text)
-        self.assertIn("NASTAVENIA STRATÉGIE", response.text)
+        self.assertIn("Nastavenia stratégie", response.text)
 
     def test_live_dashboard_requires_auth(self):
         self.assertEqual(self.client.get("/api/dashboard/live").status_code, 401)
