@@ -8,6 +8,7 @@ on:
     branches:
       - main
       - botko-position-exit-managers
+      - botko-atomic-buy-reservations
   workflow_dispatch:
 
 permissions:

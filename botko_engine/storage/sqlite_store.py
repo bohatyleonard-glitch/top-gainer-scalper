@@ -109,6 +109,18 @@ CREATE TABLE IF NOT EXISTS order_intents (
     error_code TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status, updated_at_ms);
+CREATE TABLE IF NOT EXISTS order_reservations (
+    client_order_id TEXT PRIMARY KEY,
+    account_mode TEXT NOT NULL CHECK(account_mode = 'DEMO'),
+    exchange TEXT NOT NULL CHECK(exchange = 'OKX'),
+    instrument TEXT NOT NULL,
+    quote_amount TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ACTIVE','RELEASED')),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_order_reservations_status
+    ON order_reservations(status, updated_at_ms);
 CREATE TABLE IF NOT EXISTS engine_settings (
     setting_key TEXT PRIMARY KEY,
     setting_value TEXT NOT NULL,
@@ -566,6 +578,138 @@ class SQLiteStore:
                         (str(key), str(value), int(updated_at_ms)),
                     )
 
+    def create_buy_order_intent_with_reservation(
+        self, *, client_order_id: str, instrument: str, quote_amount: str,
+        market_prices: dict[str, str], created_at_ms: int,
+    ) -> None:
+        """Atomically rebuild Botko exposure, validate reservations, and persist a BUY intent."""
+        from decimal import Decimal, InvalidOperation
+
+        def amount(value, field):
+            try:
+                result = Decimal(str(value))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError(f"Neplatná hodnota {field}.") from exc
+            if not result.is_finite() or result < 0:
+                raise ValueError(f"Neplatná hodnota {field}.")
+            return result
+
+        proposed = amount(quote_amount, "quote_amount")
+        pair = str(instrument).upper()
+        prices = {str(key).upper(): amount(value, f"{key}.price")
+                  for key, value in (market_prices or {}).items()}
+        if proposed <= 0 or not pair.endswith("-USDC"):
+            raise ValueError("BUY rezervácia vyžaduje kladnú hodnotu a SPOT pár USDC.")
+
+        with closing(self.connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT setting_key, setting_value FROM engine_settings"
+                ).fetchall()
+                settings = {str(row["setting_key"]): str(row["setting_value"]) for row in rows}
+                required = ("capital_usdc", "max_order_usdc", "max_position_usdc",
+                            "max_exposure_usdc", "max_open_positions")
+                if any(key not in settings for key in required):
+                    raise ValueError("Rizikové limity nie sú kompletne uložené; BUY je zablokovaný.")
+                capital = amount(settings["capital_usdc"], "capital_usdc")
+                max_order = amount(settings["max_order_usdc"], "max_order_usdc")
+                max_position = amount(settings["max_position_usdc"], "max_position_usdc")
+                max_exposure = amount(settings["max_exposure_usdc"], "max_exposure_usdc")
+                try:
+                    max_positions = int(settings["max_open_positions"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Neplatný limit otvorených pozícií.") from exc
+                if (not 1 <= max_positions <= 50 or max_order <= 0
+                        or max_order > max_position or max_position > max_exposure
+                        or max_exposure > capital):
+                    raise ValueError("Uložené portfóliové limity porušujú bezpečnostné vzťahy.")
+                if proposed > max_order:
+                    raise ValueError(f"BUY prekročí limit jednej objednávky {max_order} USDC.")
+
+                # Rebuild current Botko-owned balances inside the same write
+                # transaction. This closes the race between a fill being saved
+                # and its reservation being released after reconciliation.
+                fill_rows = conn.execute(
+                    """SELECT instrument, side, net_base_qty FROM fills
+                    WHERE exchange='OKX' AND account_mode='DEMO'
+                      AND (UPPER(client_order_id) LIKE 'BKO%' OR UPPER(client_order_id) LIKE 'BKS%')
+                    """
+                ).fetchall()
+                balances = {}
+                for row in fill_rows:
+                    name = str(row["instrument"]).upper()
+                    quantity = amount(row["net_base_qty"] or "0", "net_base_qty")
+                    side = str(row["side"]).lower()
+                    if side == "buy":
+                        balances[name] = balances.get(name, Decimal("0")) + quantity
+                    elif side == "sell":
+                        balances[name] = balances.get(name, Decimal("0")) - quantity
+                    else:
+                        raise ValueError(f"Neplatná strana Botko fillu pre {name}.")
+                open_balances = {name: qty for name, qty in balances.items() if qty > 0}
+                if any(qty < 0 for qty in balances.values()):
+                    raise ValueError("Botko fill ledger obsahuje zápornú pozíciu; BUY je zablokovaný.")
+
+                position_values = {}
+                for name, quantity in open_balances.items():
+                    price = prices.get(name)
+                    if price is None or price <= 0:
+                        raise ValueError(f"Chýba aktuálna cena Botko pozície {name}; BUY je zablokovaný.")
+                    position_values[name] = quantity * price
+                current_total = sum(position_values.values(), Decimal("0"))
+                current_position = position_values.get(pair, Decimal("0"))
+
+                reservations = conn.execute(
+                    """SELECT instrument, quote_amount FROM order_reservations
+                    WHERE account_mode='DEMO' AND exchange='OKX' AND status='ACTIVE'"""
+                ).fetchall()
+                reserved_total = Decimal("0")
+                reserved_by_pair = {}
+                reserved_pairs = set()
+                for row in reservations:
+                    value = amount(row["quote_amount"], "reserved_quote_amount")
+                    reserved_total += value
+                    name = str(row["instrument"]).upper()
+                    reserved_by_pair[name] = reserved_by_pair.get(name, Decimal("0")) + value
+                    reserved_pairs.add(name)
+
+                if current_position + reserved_by_pair.get(pair, Decimal("0")) + proposed > max_position:
+                    raise ValueError("BUY prekročí limit jednej pozície po započítaní čakajúcich rezervácií.")
+                active_pairs = set(open_balances) | reserved_pairs | {pair}
+                if len(active_pairs) > max_positions:
+                    raise ValueError("BUY prekročí maximálny počet pozícií po započítaní rezervácií.")
+                if current_total + reserved_total + proposed > max_exposure:
+                    raise ValueError("BUY prekročí celkovú expozíciu po započítaní čakajúcich rezervácií.")
+                if current_total + reserved_total + proposed > capital:
+                    raise ValueError("BUY prekročí pridelený kapitál po započítaní čakajúcich rezervácií.")
+
+                conn.execute(
+                    """INSERT INTO order_intents
+                    (client_order_id,account_mode,exchange,instrument,side,status,created_at_ms,updated_at_ms)
+                    VALUES(?, 'DEMO', 'OKX', ?, 'buy', 'PENDING', ?, ?)""",
+                    (client_order_id, pair, int(created_at_ms), int(created_at_ms)),
+                )
+                conn.execute(
+                    """INSERT INTO order_reservations
+                    (client_order_id,account_mode,exchange,instrument,quote_amount,status,created_at_ms,updated_at_ms)
+                    VALUES(?, 'DEMO', 'OKX', ?, ?, 'ACTIVE', ?, ?)""",
+                    (client_order_id, pair, format(proposed, "f"), int(created_at_ms), int(created_at_ms)),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def active_order_reservations(self) -> list[dict]:
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                """SELECT client_order_id, instrument, quote_amount, created_at_ms
+                FROM order_reservations WHERE account_mode='DEMO' AND exchange='OKX'
+                  AND status='ACTIVE' ORDER BY created_at_ms, client_order_id"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def create_order_intent(self, *, client_order_id: str, instrument: str, side: str, created_at_ms: int) -> None:
         """Persist a DEMO order intent before POST so unknown outcomes survive restarts."""
         with closing(self.connect()) as conn:
@@ -591,6 +735,12 @@ class SQLiteStore:
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Unknown DEMO order intent")
+                if status in {"RESOLVED", "REJECTED"}:
+                    conn.execute(
+                        """UPDATE order_reservations SET status='RELEASED', updated_at_ms=?
+                        WHERE client_order_id=? AND account_mode='DEMO' AND exchange='OKX'""",
+                        (int(updated_at_ms), client_order_id),
+                    )
 
     def get_unresolved_order_intent(self) -> dict | None:
         """Return the oldest ambiguous order; never permit a new POST until it is reconciled."""

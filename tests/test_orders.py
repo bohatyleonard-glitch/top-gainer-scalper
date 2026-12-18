@@ -18,6 +18,9 @@ class OrderServiceTests(unittest.TestCase):
             "tickSz": "0.1", "minSz": "0.0001", "minNotional": "1",
         }
         okx.get_balance.return_value = {"data": [{"details": [{"ccy": "USDC", "availBal": "1000"}]}]}
+        okx.get_ticker.side_effect = lambda instrument: {
+            "data": [{"instId": instrument, "last": "50000"}]
+        }
         okx.place_limit_ioc_order.return_value = {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
         accounting = Mock()
         accounting.sync_order.return_value = {"complete": True, "fills_inserted": 1}
@@ -284,6 +287,110 @@ class OrderServiceTests(unittest.TestCase):
                 store.update_order_intent(
                     "BKO_TEST_1", status="LIVE", updated_at_ms=2000
                 )
+
+
+class OrderReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "reservations.sqlite3")
+        self.store = SQLiteStore(self.path)
+        self.store.save_engine_settings({
+            "capital_usdc": "100", "max_order_usdc": "100",
+            "max_position_usdc": "100", "max_exposure_usdc": "100",
+            "max_open_positions": "2",
+        }, 1000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reserve(self, client_id, pair="BTC-USDC", amount="60"):
+        self.store.create_buy_order_intent_with_reservation(
+            client_order_id=client_id, instrument=pair, quote_amount=amount,
+            market_prices={pair: "1"}, created_at_ms=1000,
+        )
+
+    def test_active_reservation_prevents_exposure_overcommit(self):
+        self.reserve("BKO_FIRST")
+        with self.assertRaisesRegex(ValueError, "celkovú expozíciu"):
+            self.reserve("BKO_SECOND", pair="ETH-USDC")
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
+
+    def test_reservation_survives_store_restart_and_releases_on_resolution(self):
+        self.reserve("BKO_RESTART")
+        restarted = SQLiteStore(self.path)
+        self.assertEqual(len(restarted.active_order_reservations()), 1)
+        restarted.update_order_intent(
+            "BKO_RESTART", status="RESOLVED", order_id="ord-1", updated_at_ms=2000
+        )
+        self.assertEqual(restarted.active_order_reservations(), [])
+
+    def test_transaction_rechecks_latest_botko_fill_ledger(self):
+        self.store.insert_fill(ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="filled", client_order_id="BKO_FILLED", trade_id="fill-1",
+            side="buy", quantity=Decimal("0.5"), price=Decimal("100"),
+            fee=Decimal("0"), fee_currency="USDC", timestamp_ms=1500,
+            base_currency="BTC", quote_currency="USDC", net_base_qty=Decimal("0.5"),
+        ))
+        with self.assertRaisesRegex(ValueError, "limit jednej pozície"):
+            self.store.create_buy_order_intent_with_reservation(
+                client_order_id="BKO_AFTER_FILL", instrument="BTC-USDC",
+                quote_amount="60", market_prices={"BTC-USDC": "100"},
+                created_at_ms=2000,
+            )
+
+    def test_pending_reservation_counts_toward_maximum_open_positions(self):
+        self.store.save_engine_settings({
+            "capital_usdc": "100", "max_order_usdc": "100",
+            "max_position_usdc": "100", "max_exposure_usdc": "100",
+            "max_open_positions": "1",
+        }, 2000)
+        self.reserve("BKO_FIRST_PAIR", pair="BTC-USDC", amount="10")
+        with self.assertRaisesRegex(ValueError, "maximálny počet pozícií"):
+            self.reserve("BKO_SECOND_PAIR", pair="ETH-USDC", amount="10")
+
+    def test_rejected_order_releases_reservation(self):
+        self.reserve("BKO_REJECTED")
+        self.store.update_order_intent(
+            "BKO_REJECTED", status="REJECTED", error_code="51000", updated_at_ms=2000
+        )
+        self.assertEqual(self.store.active_order_reservations(), [])
+
+    def test_unknown_order_keeps_capacity_reserved(self):
+        self.reserve("BKO_UNKNOWN")
+        self.store.update_order_intent(
+            "BKO_UNKNOWN", status="UNKNOWN", updated_at_ms=2000
+        )
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
+
+    def test_concurrent_reservations_are_serialized_by_sqlite(self):
+        import threading
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def attempt(client_id):
+            store = SQLiteStore(self.path)
+            barrier.wait()
+            try:
+                store.create_buy_order_intent_with_reservation(
+                    client_order_id=client_id, instrument="BTC-USDC",
+                    quote_amount="60", market_prices={"BTC-USDC": "1"},
+                    created_at_ms=1000,
+                )
+                outcomes.append("reserved")
+            except ValueError:
+                outcomes.append("blocked")
+
+        threads = [
+            threading.Thread(target=attempt, args=("BKO_THREAD_A",)),
+            threading.Thread(target=attempt, args=("BKO_THREAD_B",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(sorted(outcomes), ["blocked", "reserved"])
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
 
 
 if __name__ == "__main__":

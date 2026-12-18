@@ -142,6 +142,7 @@ class OrderService:
 
         quantities = self.state_store.list_botko_position_balances()
         position_values: dict[str, Decimal] = {}
+        market_prices: dict[str, Decimal] = {}
         for pair, quantity_text in quantities.items():
             quantity = _d(quantity_text, "net_base_qty")
             ticker = self.okx.get_ticker(pair)
@@ -149,6 +150,7 @@ class OrderService:
             if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != pair:
                 raise ValueError(f"Nie je možné overiť aktuálnu cenu otvorenej pozície {pair}; BUY je zablokovaný.")
             last_price = _d(rows[0].get("last"), f"{pair}.last")
+            market_prices[pair] = last_price
             position_values[pair] = quantity * last_price
 
         current_total = sum(position_values.values(), Decimal("0"))
@@ -167,6 +169,18 @@ class OrderService:
             )
         if current_total + proposed_quote > capital:
             raise ValueError("BUY by prekročil pridelený kapitál Botka.")
+
+        # Include the requested pair even when currently flat, after the cheap
+        # portfolio guards have had a chance to reject the order.
+        if instrument not in market_prices:
+            ticker = self.okx.get_ticker(instrument)
+            rows = ticker.get("data") or []
+            if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
+                raise ValueError(f"Nie je možné overiť aktuálnu cenu {instrument}; BUY je zablokovaný.")
+            market_prices[instrument] = _d(rows[0].get("last"), f"{instrument}.last")
+        return {
+            "market_prices": {pair: _fmt(price) for pair, price in market_prices.items()},
+        }
 
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
         if self.state_store is not None:
@@ -198,8 +212,9 @@ class OrderService:
             raise ValueError(f"Objem objednávky je pod minimálnou hodnotou {min_notional} USDC.")
         if quote_value > self.max_quote_per_order:
             raise ValueError(f"Objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
+        risk_snapshot = None
         if side == "buy":
-            self._validate_portfolio_risk(instrument, quote_value)
+            risk_snapshot = self._validate_portfolio_risk(instrument, quote_value)
 
         # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
         base, _quote = instrument.split("-", 1)
@@ -216,7 +231,20 @@ class OrderService:
         client_id = ("BKO" + secrets.token_hex(10).upper())[:32]
         created_at_ms = int(time.time() * 1000)
         if self.state_store is not None:
-            self.state_store.create_order_intent(client_order_id=client_id, instrument=instrument, side=side, created_at_ms=created_at_ms)
+            if side == "buy":
+                if risk_snapshot is None:
+                    raise ValueError("BUY risk snapshot is missing; order is blocked.")
+                self.state_store.create_buy_order_intent_with_reservation(
+                    client_order_id=client_id, instrument=instrument,
+                    quote_amount=_fmt(quote_value),
+                    market_prices=risk_snapshot["market_prices"],
+                    created_at_ms=created_at_ms,
+                )
+            else:
+                self.state_store.create_order_intent(
+                    client_order_id=client_id, instrument=instrument, side=side,
+                    created_at_ms=created_at_ms,
+                )
         self._last_submit_monotonic = time.monotonic()
         # POST is intentionally never retried. Ambiguous outcomes persist and block later orders.
         try:
