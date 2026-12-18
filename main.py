@@ -852,7 +852,8 @@ def autotrader_status(_: str = Depends(require_dashboard_auth)):
                             headers={"Cache-Control": "no-store"})
     try:
         payload = {"available": True, **_autotrader.status(), "error": _runtime_status.get("autotrader_error"),
-                   "telegram": _notifier.status()}
+                   "telegram": _notifier.status(),
+                   "build": (os.getenv("RENDER_GIT_COMMIT") or "")[:7]}
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Stav auto-tradera nie je dostupný ({type(exc).__name__}).") from exc
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})

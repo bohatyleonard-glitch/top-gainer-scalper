@@ -229,7 +229,7 @@ details.adv[open] summary{margin-bottom:10px}
       <div class="field" style="flex:1;min-width:220px"><label for="sp-strategy">STRATÉGIA, PODĽA KTOREJ BOT OBCHODUJE</label>
        <select id="sp-strategy"><option value="APEX_RSI">RSI 3 zóny (APEX)</option><option value="VOLUME_FIB">Objem + Fibonacci</option><option value="PSAR">Parabolic SAR</option><option value="HMA">HMA trend</option></select>
        <div class="hint" id="h-strategy"></div></div>
-      <div class="help" style="flex:2;min-width:240px">Každá stratégia má vlastné pravidlá nákupu aj predaja. Platia iba nastavenia vybranej stratégie. Páry, timeframe, suma a počet paralelných obchodov sú spoločné. Stratégiu nejde prepnúť, kým má bot otvorenú pozíciu.</div>
+      <div class="help" style="flex:2;min-width:240px">Každá stratégia má vlastné pravidlá nákupu aj predaja. Platia iba nastavenia vybranej stratégie. Páry, timeframe, suma a počet paralelných obchodov sú spoločné. Stratégiu môžeš prepnúť aj s otvorenou pozíciou – stráži ju potom nová stratégia.</div>
      </div>
      <div class="sgrid">
       <div class="grp wide"><h4>PÁRY, KTORÉ BOT OBCHODUJE</h4>
@@ -676,7 +676,7 @@ function renderBacktest(st){
  $('bt-note').textContent='Ako čítať: SPOLU = súčet % všetkých obchodov za obdobie. Odporúčaná stratégia = najvyšší súčet pri aspoň 2 obchodoch. SIGNÁL TERAZ = čo tá stratégia hovorí práve teraz (zo skenera). Zjednodušenia: nákup a predaj za otváraciu cenu nasledujúcej sviečky, stop-loss za cenu stopu, jedna pozícia na pár, bez sklzu. Minulé výsledky nezaručujú budúce – ber to ako porovnanie stratégií, nie sľub zisku.'
   +((st.missing||[]).length?' Bez dát: '+st.missing.join(', ')+'.':'');}
 async function loadBacktest(){try{const st=await getJSON('/api/backtest');renderBacktest(st);
- clearTimeout(btTimer);if(st.status==='running')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+').';}}
+ clearTimeout(btTimer);if(st.status==='running')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,15000);}}
 async function runBacktest(){$('bt-run').disabled=true;
  try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value)})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
  catch(e){$('bt-run').disabled=false;$('bt-msg').textContent='Spustenie zlyhalo: '+e.message;}}
@@ -718,6 +718,7 @@ async function loadAutoTrader(){
    cycleAt=lc.at_ms||0;if(scanData)renderScanner();}
   const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
   const dl=d.daily_loss||{};$('auto-daily').textContent=dl.realized_usdc==null?'—':(signed(dl.realized_usdc,' USDC')+' · '+(dl.closed_trades||0)+' obch.'+(Number(dl.limit_usdc)>0?' · limit −'+dl.limit_usdc+' USDC':' · limit vypnutý')+(dl.blocked?' · DOSIAHNUTÝ – nákupy stoja do polnoci':''));$('auto-daily').className=dl.blocked?'down':(Number(dl.realized_usdc)<0?'warn':'up');
+  if(d.build){if(!window.pageBuild)window.pageBuild=d.build;else if(window.pageBuild!==d.build&&!$('new-build')){const b=document.createElement('div');b.id='new-build';b.style.cssText='position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:99;background:var(--accent);color:#1a0d02;font-weight:800;padding:12px 18px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.4);cursor:pointer';b.textContent='Botko má novú verziu – klikni sem a stránka sa obnoví';b.onclick=()=>location.reload();document.body.appendChild(b);}}
   const tg=d.telegram||{};$('auto-tg').textContent=tg.configured?('ZAPNUTÝ · odoslané '+(tg.sent||0)+(tg.failed?' · chyby '+tg.failed:'')+(tg.last_error?' ('+tg.last_error+')':'')):'nenastavený';$('auto-tg').className=tg.configured?(tg.last_error?'warn':'up'):'muted';
   const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
   clearLoadError('auto-message','Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.');
