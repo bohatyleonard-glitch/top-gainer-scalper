@@ -234,11 +234,14 @@ class AutoTrader:
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
                       (("PSAR", "psar_settings"), ("HMA", "hma_settings")) if key in self.strategies}
+            # Switching the strategy is allowed with open positions: they are then
+            # protected and sold by the new strategy's exit rules. Only an order in
+            # flight blocks it (its fill must be booked to the strategy that sent it).
+            if config.strategy != self.config.strategy and self.has_order_in_flight():
+                raise ValueError("Stratégiu nejde prepnúť, kým sa vybavuje objednávka. Skús o 20 sekúnd.")
             locked = []
             if config.timeframe != self.config.timeframe:
                 locked.append("timeframe")
-            if config.strategy != self.config.strategy:
-                locked.append("stratégia")
             if config.strategy == "APEX_RSI" and apex.entry_mode != str(self.apex.settings.entry_mode).upper():
                 locked.append("režim vstupov")
             if locked and self.has_open_strategy_exposure():
@@ -438,6 +441,10 @@ class AutoTrader:
             "signal": row.get("signal", ""), "summary": self._strategy_summary(str(self.config.strategy), row),
             "reason": str(row.get("block_reason") or row.get("buy_zone") or ""), "active": True}, **overview}
         return row
+
+    def has_order_in_flight(self) -> bool:
+        """True while a bot order (BUY or SELL) waits to be reconciled."""
+        return bool((self._states().get(PENDING_KEY) or {}).get("client_order_id"))
 
     def has_open_strategy_exposure(self, *, offline: bool = False) -> bool:
         """True while a BKS order is in flight or a sellable BKS position is open.
