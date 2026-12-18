@@ -116,21 +116,28 @@ class OrderService:
     def _validate_portfolio_risk(self, instrument: str, proposed_quote: Decimal) -> None:
         """Fail closed on Botko-owned open exposure before adding another BUY."""
         if self.state_store is None:
-            return
+            raise ValueError("Persistentné úložisko rizikových limitov nie je dostupné; BUY je zablokovaný.")
         settings = self.state_store.get_engine_settings()
-        if not settings:
-            return
-        required = ("capital_usdc", "max_position_usdc", "max_exposure_usdc", "max_open_positions")
+        required = (
+            "capital_usdc", "max_order_usdc", "max_position_usdc",
+            "max_exposure_usdc", "max_open_positions",
+        )
         if any(key not in settings for key in required):
             raise ValueError("Rizikové limity nie sú kompletne uložené; nová BUY objednávka je zablokovaná.")
         try:
             capital = _d(settings["capital_usdc"], "capital_usdc")
+            max_order = _d(settings["max_order_usdc"], "max_order_usdc")
             max_position = _d(settings["max_position_usdc"], "max_position_usdc")
             max_exposure = _d(settings["max_exposure_usdc"], "max_exposure_usdc")
             max_open_positions = int(settings["max_open_positions"])
         except (ValueError, TypeError) as exc:
             raise ValueError("Uložené portfóliové limity nie sú platné.") from exc
-        if not 1 <= max_open_positions <= 50 or max_position > max_exposure or max_exposure > capital:
+        if (
+            not 1 <= max_open_positions <= 50
+            or max_order > max_position
+            or max_position > max_exposure
+            or max_exposure > capital
+        ):
             raise ValueError("Uložené portfóliové limity porušujú bezpečnostné vzťahy.")
 
         quantities = self.state_store.list_botko_position_balances()
