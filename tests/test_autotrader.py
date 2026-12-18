@@ -377,6 +377,17 @@ class AutoTraderTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)          # shared by all three strategies
         self.assertEqual(self.okx.placed, [])    # scanner never orders
 
+    def test_dust_remainder_is_not_shown_as_position(self):
+        trader, _ = self.make_trader()
+        self.store.insert_fill(ExecutionFill(
+            "OKX", "DEMO", PAIR, "o-dust", "BKSDUST1", "t-dust", "buy", Decimal("0.001"), Decimal("100"),
+            Decimal("0"), "USDC", 1000, base_currency="SOL", quote_currency="USDC", net_base_qty=Decimal("0.001")))
+        self.assertFalse(trader.is_dust_cached(PAIR, Decimal("0.001")))   # no rules cached yet
+        scan = trader.scan_market([PAIR])                                  # minSz 0.01 -> dust
+        self.assertNotIn("position", scan["rows"][0])
+        self.assertEqual(scan["open_auto_positions"], 0)
+        self.assertTrue(trader.is_dust_cached(PAIR, Decimal("0.001")))
+
     def test_psar_strategy_slot_and_live_take_profit(self):
         trader, _ = self.make_trader()
         sar = self._fake_volume_fib()
