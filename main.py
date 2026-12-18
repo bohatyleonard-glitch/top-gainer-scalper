@@ -683,6 +683,10 @@ def _ticker_last(instrument: str) -> Decimal | None:
     return None
 
 
+def _fifo_key(row: dict) -> str:
+    return f"{str(row.get('instrument') or '').upper()}:{row.get('trade_id')}"
+
+
 def build_live_dashboard() -> dict[str, Any]:
     """Read-only trading view: positions with mark price, recent Botko trades, realized P&L."""
     now_ms = int(time.time() * 1000)
@@ -725,24 +729,30 @@ def build_live_dashboard() -> dict[str, Any]:
     day_start_ms = now_ms - now_ms % 86_400_000
     realized_total = realized_today = zero
     closed = wins = 0
-    timestamps = {}
+    fills_by_key: dict[str, dict] = {}
     try:
         recent = _store.list_botko_fills(limit=30)
         all_fills = _store.list_botko_fills()
-        timestamps = {str(row["trade_id"]): int(row["timestamp_ms"]) for row in all_fills}
+        # FIFO results are keyed "INSTRUMENT:trade_id" (trade ids are unique per instrument only).
+        fills_by_key = {_fifo_key(row): row for row in all_fills}
     except Exception as exc:
         recent = []
         result["errors"].append(f"Obchody: {type(exc).__name__}: {exc}")
-    for trade_id, item in realized.items():
+    # One SELL order often fills in several pieces: win rate counts orders, not pieces.
+    sell_orders: dict[str, Decimal] = {}
+    for key, item in realized.items():
         value = str(item.get("realized_pnl_usdc") or "")
         if not value:
             continue
         pnl = Decimal(value)
         realized_total += pnl
-        closed += 1
-        wins += 1 if pnl > 0 else 0
-        if timestamps.get(str(trade_id), 0) >= day_start_ms:
+        row = fills_by_key.get(key) or {}
+        if int(row.get("timestamp_ms") or 0) >= day_start_ms:
             realized_today += pnl
+        order_key = f"{key.split(':', 1)[0]}:{row.get('order_id') or key}"
+        sell_orders[order_key] = sell_orders.get(order_key, zero) + pnl
+    closed = len(sell_orders)
+    wins = sum(1 for pnl in sell_orders.values() if pnl > 0)
     unrealized = total_value - total_cost
     result["pnl"] = {
         "realized_total_usdc": format(realized_total.quantize(Decimal("0.01")), "f"),
@@ -755,7 +765,7 @@ def build_live_dashboard() -> dict[str, Any]:
     for row in recent:
         quantity = Decimal(str(row.get("quantity") or "0"))
         price = Decimal(str(row.get("price") or "0"))
-        trade = realized.get(str(row.get("trade_id")), {})
+        trade = realized.get(_fifo_key(row), {})
         result["recent_trades"].append({
             "timestamp_ms": int(row.get("timestamp_ms") or 0), "instrument": row.get("instrument"),
             "side": str(row.get("side") or "").upper(),
