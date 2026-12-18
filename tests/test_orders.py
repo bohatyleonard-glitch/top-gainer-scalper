@@ -18,6 +18,9 @@ class OrderServiceTests(unittest.TestCase):
             "tickSz": "0.1", "minSz": "0.0001", "minNotional": "1",
         }
         okx.get_balance.return_value = {"data": [{"details": [{"ccy": "USDC", "availBal": "1000"}]}]}
+        okx.get_ticker.side_effect = lambda instrument: {
+            "data": [{"instId": instrument, "last": "50000"}]
+        }
         okx.place_limit_ioc_order.return_value = {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
         accounting = Mock()
         accounting.sync_order.return_value = {"complete": True, "fills_inserted": 1}
@@ -354,8 +357,8 @@ class OrderReservationTests(unittest.TestCase):
             try:
                 store.create_buy_order_intent_with_reservation(
                     client_order_id=client_id, instrument="BTC-USDC",
-                    quote_amount="60", current_total="0", current_position="0",
-                    open_instruments=[], created_at_ms=1000,
+                    quote_amount="60", market_prices={"BTC-USDC": "1"},
+                    created_at_ms=1000,
                 )
                 outcomes.append("reserved")
             except ValueError:
