@@ -1,0 +1,132 @@
+BOTKO – PRAVIDLÁ STRATÉGIÍ (na doplnenie)
+==========================================
+
+Ako s týmto súborom pracovať:
+- Pri každej stratégii je napísané, ako bot nakupuje a predáva DNES.
+- Pod tým sú prázdne riadky "TVOJE ZADANIE". Tam napíš vlastnými slovami,
+  ako to má fungovať. Kľudne aj krátko, napr. "kúpiť, keď ..., predať, keď ...".
+- Ak niečo nechceš meniť, napíš "OK, nechať tak".
+- Súbor mi potom pošli späť (alebo skopíruj text do správy).
+
+Platí pre VŠETKY stratégie:
+- Bot rozhoduje iba na UZAVRETEJ sviečke (signál nezmizne ako na živej sviečke).
+- Iba SPOT, iba nákup (LONG). Shortovať sa nedá – "predajný signál" iba zavrie pozíciu.
+- Signály počíta zo skutočného trhu OKX (LIVE), obchoduje na DEMO účte.
+- Nákup za cenu z knihy objednávok, najviac o "MAX. SKLZ" drahšie ako LIVE cena.
+- Stop-loss kontroluje aj medzi sviečkami (každých 20 s).
+- Spoločné nastavenia: páry, timeframe (teraz 15m), suma na nákup, počet paralelných
+  obchodov, denný limit straty (3 % z kapitálu).
+- Hodnoty nižšie sú štandardné z programu. Tvoje skutočné hodnoty vidíš na stránke
+  Stratégia (pri SAR som dal tvoje z dnešného prehľadu).
+
+
+------------------------------------------------------------------
+1) RSI 3 ZÓNY (APEX 6.12)
+------------------------------------------------------------------
+NÁKUP dnes:
+- RSI dĺžka 14, vyhladené (SMA 3), zo zatváracej ceny.
+- Kúpi, keď RSI prekročí ZOSPODU niektorú zónu: Zóna 1 = 35, Zóna 2 = 40, Zóna 3 = 52.
+- HMA filter (zapnutý): kúpi iba keď HMA 24 na uzavretej sviečke rastie (zelená).
+- Režim A: na páre kúpi raz a čaká na predaj.
+  Režim B: dokupuje postupne Zóna 1 -> 2 -> 3 (každá zóna najviac raz).
+- Po predaji musí prísť nový signál a prejsť aspoň 120 s.
+- Pri malých timeframe (3m–10m) navyše kontroluje RSI na 15m.
+
+PREDAJ dnes (čo príde prvé):
+- RSI prekročí ZHORA hranicu 70.
+- Stop-loss 2,55 % pod nákupom.
+- Break-even: keď je zisk 0,5 %, stop sa posunie nad nákup (rezerva 0,45 %).
+- Sledovanie zisku (TTP): keď je zisk 0,75 %, stop ide za cenou s odstupom 0,35 %.
+
+TVOJE ZADANIE – NÁKUP:
+...
+...
+
+TVOJE ZADANIE – PREDAJ:
+...
+...
+
+
+------------------------------------------------------------------
+2) OBJEM + FIBONACCI
+------------------------------------------------------------------
+Ukazovatele (počítané zo sviečok Heikin-Ashi):
+- Objemový oscilátor = EMA 5 – EMA 20 z objemu (+ pri zelenej, – pri červenej sviečke).
+- Signálna čiara = EMA 9 z oscilátora. Predpoveď = smer posledných 3 sviečok.
+- "Býčí" = oscilátor > 0, je nad signálnou čiarou a predpoveď ide hore.
+- Fibonacci hladiny z posledného potvrdeného vrcholu a dna (pivot 2 sviečky).
+
+NÁKUP dnes (podľa režimu, teraz "All Green"):
+- All Green: býčí A (oscilátor práve prekročil signálnu čiaru ALEBO HA cena je nad EMA 9).
+- Breakout: oscilátor prekročí signálnu čiaru ALEBO (býčí a nad EMA 9).
+- Fibonacci Touch: býčí a cena je nad zvolenou hladinou (0,5 / 0,618 / 0,786).
+- 0.618: býčí a cena sa dotkne hladiny 0,618, ale nespadne pod 0,786.
+
+PREDAJ dnes (čo príde prvé):
+- Stop-loss 2 % pod nákupom.
+- Posuvný stop 1,5 % pod najvyššou dosiahnutou cenou.
+- Break-even: po zisku 0,35 % stop na cenu nákupu.
+- Sledovanie zisku: po zisku 0,8 % predá pri poklese o 0,2 % od maxima.
+- 2 červené Heikin-Ashi sviečky za sebou.
+- V režime 0.618: pád pod hladinu 0,786.
+
+TVOJE ZADANIE – NÁKUP:
+...
+...
+
+TVOJE ZADANIE – PREDAJ:
+...
+...
+
+
+------------------------------------------------------------------
+3) PARABOLIC SAR (teraz zapnutá)
+------------------------------------------------------------------
+NÁKUP dnes:
+- SAR štart 0,043 · krok 0,043 · maximum 0,34 · normálne sviečky.
+- Kúpi, keď sa SAR na uzavretej sviečke otočí na MODRÝ (bodky pod cenou).
+- T3 filter (ak je zapnutý): kúpi iba keď T3 rýchla (5) > T3 pomalá (8), alpha 0,7.
+  Inak "T3 blok" – nekúpi.
+
+PREDAJ dnes (čo príde prvé):
+- SAR sa otočí na ČERVENÝ (bodky nad cenou).
+- Stop-loss 1,6 % pod nákupom.
+- ATR stop / cieľ (ak je zapnutý): stop = nákup – ATR(14) × 1,5,
+  cieľ = nákup + ATR(14) × 3.
+
+TVOJE ZADANIE – NÁKUP:
+...
+...
+
+TVOJE ZADANIE – PREDAJ:
+...
+...
+
+
+------------------------------------------------------------------
+4) HMA TREND
+------------------------------------------------------------------
+NÁKUP dnes:
+- HMA dĺžka 24, zo zatváracej ceny, normálne sviečky.
+- Kúpi, keď sa HMA na uzavretej sviečke otočí na ZELENÚ (začne rásť).
+
+PREDAJ dnes (čo príde prvé):
+- HMA sa otočí na ČERVENÚ (začne klesať).
+- Stop-loss 2 % pod nákupom.
+
+TVOJE ZADANIE – NÁKUP:
+...
+...
+
+TVOJE ZADANIE – PREDAJ:
+...
+...
+
+
+------------------------------------------------------------------
+NOVÁ STRATÉGIA? (ak chceš pridať vlastnú)
+------------------------------------------------------------------
+Názov:
+Nákup:
+Predaj:
+Stop-loss / ochrana:
