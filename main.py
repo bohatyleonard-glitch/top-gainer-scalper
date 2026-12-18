@@ -925,8 +925,12 @@ _backtest_service = None
 BACKTEST_FEE_PCT = 0.1   # OKX SPOT taker fee (regular tier), charged on BUY and SELL
 
 
+BACKTEST_TIMEFRAMES = ("5m", "15m", "30m", "1H", "2H", "4H")
+
+
 class BacktestRequest(BaseModel):
     days: int = 7
+    timeframe: str = ""   # empty = the bot's current timeframe
 
 
 def _backtest_factories() -> dict:
@@ -964,9 +968,12 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
     from botko_engine.backtest.service import BacktestService
     if _backtest_service is None:
         _backtest_service = BacktestService(_client)
+    timeframe = okx_bar(request.timeframe) if request.timeframe.strip() else okx_bar(_autotrader.config.timeframe)
+    if request.timeframe.strip() and timeframe not in BACKTEST_TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="Timeframe testu musí byť " + ", ".join(BACKTEST_TIMEFRAMES) + ".")
     try:
         state = _backtest_service.start(
-            pairs=_scanner_pairs(), timeframe=_autotrader.config.timeframe, bar=okx_bar(_autotrader.config.timeframe),
+            pairs=_scanner_pairs(), timeframe=timeframe, bar=timeframe,
             days=int(request.days), factories=_backtest_factories(),
             exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT)
     except ValueError as exc:
