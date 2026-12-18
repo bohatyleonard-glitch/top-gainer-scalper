@@ -83,27 +83,75 @@ class BacktestService:
             self._update(done=n, total=len(wanted))
         return feeds
 
+    def _fetch_pairs(self, pairs, timeframe, bar, days, missing: list) -> dict:
+        count = days * 86_400_000 // TF_MS[str(timeframe).lower()] + WINDOW
+        data = {}
+        for i, instrument in enumerate(pairs, 1):
+            try:
+                candles = fetch_closed_candles(self.client, instrument, bar, count)
+            except Exception as exc:
+                missing.append(f"{instrument}: {type(exc).__name__}")
+                continue
+            if len(candles) > WINDOW + 10:
+                data[instrument] = candles
+            else:
+                missing.append(f"{instrument}: málo histórie")
+            self._update(done=i, total=len(pairs))
+        return data
+
     def _job(self, pairs, timeframe, bar, days, factories, exit_settings, fee_pct):
         try:
-            count = days * 86_400_000 // TF_MS[str(timeframe).lower()] + WINDOW
-            data, missing = {}, []
-            for i, instrument in enumerate(pairs, 1):
-                try:
-                    candles = fetch_closed_candles(self.client, instrument, bar, count)
-                except Exception as exc:
-                    missing.append(f"{instrument}: {type(exc).__name__}")
-                    continue
-                if len(candles) > WINDOW + 10:
-                    data[instrument] = candles
-                else:
-                    missing.append(f"{instrument}: málo histórie")
-                self._update(done=i, total=len(pairs))
+            missing: list = []
+            data = self._fetch_pairs(pairs, timeframe, bar, days, missing)
             feeds = self._fetch_feeds(data, factories, days, missing)
             self._update(phase="Prehrávam stratégie na histórii", done=0, total=len(data) * len(factories))
             result = run(data, factories, timeframe, exit_settings=exit_settings, fee_pct=fee_pct, feeds=feeds,
                          progress=lambda done, total: self._update(done=done, total=total))
             self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
                          result=result, missing=missing)
+        except Exception as exc:   # report, never crash the server
+            self._update(status="error", phase="Chyba", error=f"{type(exc).__name__}: {exc}"[:300],
+                         finished_at_ms=int(self.clock() * 1000))
+
+
+class OptimizerService(BacktestService):
+    """Background "Nájdi najlepšie nastavenie" job (one at a time, read-only)."""
+
+    def start(self, *, pairs: list[str], timeframe: str, bar: str, days: int, fee_pct: float,
+              on_done: Callable[[dict], Any] | None = None) -> dict[str, Any]:
+        from botko_engine.backtest.optimizer import candidates
+        if days not in DAYS:
+            raise ValueError("Obdobie musí byť 3, 7 alebo 14 dní.")
+        if not pairs:
+            raise ValueError("Nie sú žiadne páry na vyhodnotenie.")
+        with self._lock:
+            if self.state.get("status") == "running":
+                raise RuntimeError("Hľadanie už beží.")
+            self.state = {"status": "running", "started_at_ms": int(self.clock() * 1000), "days": days,
+                          "timeframe": timeframe, "pairs": list(pairs), "fee_pct": fee_pct,
+                          "candidates": len(candidates(timeframe)),
+                          "phase": "Sťahujem sviečky z OKX", "done": 0, "total": len(pairs)}
+        threading.Thread(target=self._optimize_job, args=(pairs, timeframe, bar, days, fee_pct, on_done),
+                         name="botko-optimizer", daemon=True).start()
+        return self.snapshot()
+
+    def _optimize_job(self, pairs, timeframe, bar, days, fee_pct, on_done):
+        from botko_engine.backtest.optimizer import candidates, make_strategy, optimize
+        try:
+            missing: list = []
+            data = self._fetch_pairs(pairs, timeframe, bar, days, missing)
+            factories = {c["id"]: (lambda c=c: make_strategy(c)[0]) for c in candidates(timeframe)}
+            feeds = self._fetch_feeds(data, factories, days, missing)
+            self._update(phase="Skúšam nastavenia na histórii", done=0, total=1)
+            result = optimize(data, timeframe, feeds=feeds, fee_pct=fee_pct,
+                              progress=lambda done, total: self._update(done=done, total=total))
+            self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
+                         result=result, missing=missing)
+            if on_done:
+                try:
+                    on_done(self.snapshot())
+                except Exception:
+                    pass
         except Exception as exc:   # report, never crash the server
             self._update(status="error", phase="Chyba", error=f"{type(exc).__name__}: {exc}"[:300],
                          finished_at_ms=int(self.clock() * 1000))
