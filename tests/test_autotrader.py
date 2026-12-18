@@ -217,9 +217,18 @@ class AutoTraderTests(unittest.TestCase):
         self.okx.demo_book = (Decimal("100.2"), Decimal("100.3"))
         self.rsi = (34.0, 36.0)
         self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
-        # 100.3 * 1.005 = 100.8015 -> tick 100.80 (DEMO ask, not LIVE 100.1)
-        self.assertEqual(self.okx.placed[0]["price"], "100.80")
+        # Limit capped at LIVE ask + slippage: 100.1 * 1.005 = 100.6005 -> 100.60
+        self.assertEqual(self.okx.placed[0]["price"], "100.60")
         self.assertIn(("DEMO", PAIR), self.okx.ticker_calls)
+
+    def test_order_price_uses_cheaper_demo_ask(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.okx.demo_book = (Decimal("99.8"), Decimal("99.9"))   # DEMO cheaper than LIVE 100.1
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        # 99.9 * 1.005 = 100.3995 -> 100.39
+        self.assertEqual(self.okx.placed[0]["price"], "100.39")
 
     def test_no_buy_when_demo_book_is_above_live(self):
         trader, _ = self.make_trader()
