@@ -287,6 +287,10 @@ class OKXClient:
         instrument = self.require_allowed_usdc_spot_pair(instrument)
         return self._request("GET", "/api/v5/market/ticker", params={"instId": instrument}, demo_market=demo)
 
+    def get_spot_tickers(self, *, demo: bool = False) -> dict:
+        """All SPOT tickers in one request: LIVE by default, ``demo=True`` the DEMO books."""
+        return self._request("GET", "/api/v5/market/tickers", params={"instType": "SPOT"}, demo_market=demo)
+
     def get_candles(self, instrument: str, bar: str = "15m", limit: int = 100) -> dict:
         instrument = self.require_allowed_usdc_spot_pair(instrument)
         if not 1 <= int(limit) <= 300:

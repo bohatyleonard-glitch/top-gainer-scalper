@@ -102,6 +102,7 @@ body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sa
 .mrow select,.mrow input{background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
 .btn.danger{background:var(--red2);border-color:#8a2f3a;color:#ffd9de}.btn.danger:hover{filter:brightness(1.2)}
 .btn.sm{padding:4px 10px;font-size:11px}
+.gap{font:600 10px var(--mono);margin-top:2px;white-space:nowrap}
 .allst{display:flex;gap:4px;flex-wrap:wrap;min-width:200px;max-width:260px}
 .allst .st{font:600 10px var(--mono);padding:3px 6px;border-radius:6px;white-space:nowrap;cursor:help;opacity:.8}
 .allst .st b{font-weight:800;margin-right:2px}.allst .st.act{opacity:1;outline:1.5px solid currentColor;outline-offset:1px}
@@ -175,10 +176,10 @@ details.adv[open] summary{margin-bottom:10px}
      <span class="chip" id="scan-parallel">PARALELNÉ: —</span>
      <label class="chk" style="margin-left:auto"><input type="checkbox" id="scan-only-traded" onchange="renderScanner()">Iba páry bota</label>
     </div></div>
-    <div class="tbl"><table><thead><tr><th>PÁR</th><th>BOT</th><th>SIGNÁL</th><th>VŠETKY STRATÉGIE</th><th id="scan-ind-head">RSI A ZÓNY</th><th>ĎALŠÍ KROK</th><th class="r">CENA (LIVE)</th><th class="r">POZÍCIA</th><th>DÔVOD</th></tr></thead>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>BOT</th><th>SIGNÁL</th><th>VŠETKY STRATÉGIE</th><th id="scan-ind-head">RSI A ZÓNY</th><th>ĎALŠÍ KROK</th><th class="r" title="Horné číslo: cena na skutočnom trhu (podľa nej sú signály). Dole: o koľko je DEMO burza (kde sa obchoduje) drahšia pri nákupe a lacnejšia pri predaji.">CENA (LIVE) · DEMO</th><th class="r">POZÍCIA</th><th>DÔVOD</th></tr></thead>
     <tbody id="signals-body"><tr><td colspan="9" class="empty">Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.</td></tr></tbody></table></div>
     <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.</div>
-     <div class="help">VŠETKY STRATÉGIE: orámovaná značka = stratégia, podľa ktorej bot obchoduje. Ostatné sú iba na porovnanie, bot podľa nich nenakupuje. Po podržaní myši na značke uvidíš detail.</div></div>
+     <div class="help">CENA · DEMO: „DEMO OK“ = DEMO burza sedí so skutočným trhom, test je spoľahlivý. „DEMO ≠ LIVE“ = DEMO cena je iná, bot tam nekúpi a predaj môže byť horší ako na grafe. Čísla: o koľko je nákup drahší / predaj lacnejší ako na grafe. VŠETKY STRATÉGIE: orámovaná značka = stratégia, podľa ktorej bot obchoduje. Ostatné sú iba na porovnanie, bot podľa nich nenakupuje. Po podržaní myši na značke uvidíš detail.</div></div>
    </section>
 
 
@@ -506,6 +507,14 @@ function allStratCell(r){
  if(!w.childNodes.length)w.textContent='—';
  c.appendChild(w);return c;
 }
+// LIVE price, and how far the DEMO book (where orders fill) is from it.
+function priceCell(r){const c=td(smart(r.price),'r num');const b=r.book;if(!b)return c;
+ const g=document.createElement('div');g.className='gap '+(b.ok?'up':'warn');
+ g.textContent=(b.ok?'DEMO OK':'DEMO ≠ LIVE')+' · '+signed(b.buy_gap_pct,' %')+' / '+signed(b.sell_gap_pct,' %');
+ c.title='Nákup: DEMO '+smart(b.demo_ask)+' vs LIVE '+smart(b.live_ask)+' ('+signed(b.buy_gap_pct,' %')+')\n'
+  +'Predaj: DEMO '+smart(b.demo_bid)+' vs LIVE '+smart(b.live_bid)+' ('+signed(b.sell_gap_pct,' %')+')\n'
+  +(b.ok?'DEMO obchody tu sedia so skutočným trhom.':'Rozdiel je väčší ako sklz '+(scanData.max_slippage_pct||'0.5')+' %: bot tu nekúpi, kým sa DEMO cena nevráti k LIVE, a predaj môže byť horší ako na grafe.');
+ c.appendChild(g);return c;}
 function renderScanner(){
  const body=$('signals-body');
  if(!scanData||!(scanData.rows||[]).length){emptyRow(body,9,scanData&&scanData.error?('Skener: '+scanData.error):'Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.');return;}
@@ -532,7 +541,7 @@ function renderScanner(){
    c.appendChild(w);tr.appendChild(c);
    const lvl=sar?r.sar_value:r.hma_value;
    tr.appendChild(td(r.position?(sar?'drží · predaj pri červenom SAR / SL':'drží · predaj pri červenej HMA / SL'):(r.signal==='BUY'?'nákupný signál':(up==null?'čaká':(up?(sar?'modrý · čaká na nové otočenie':'zelená · čaká na nové otočenie'):(sar?'červený · čaká na otočenie na modrý':'červená · čaká na otočenie na zelenú')))+(lvl!=null?' · '+smart(lvl):'')),'muted'));
-   tr.appendChild(td(smart(r.price),'r num'));
+   tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
    tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down':'muted'));
@@ -545,7 +554,7 @@ function renderScanner(){
     w.appendChild(badge(r.above_ema?'NAD EMA':'POD EMA',r.above_ema?'b-buy':'b-wait'));}
    c.appendChild(w);tr.appendChild(c);
    tr.appendChild(td(r.position?'drží · predaj podľa SL / TS / TTP / HA':(r.signal==='BUY'?'nákupný signál':(r.fib_target!=null?'Fib hladina '+smart(r.fib_target):'čaká')),'muted'));
-   tr.appendChild(td(smart(r.price),'r num'));
+   tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
    tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down':'muted'));
@@ -564,7 +573,7 @@ function renderScanner(){
   if(r.hma_rising!=null)wrap.appendChild(badge(r.hma_rising?'HMA ▲':'HMA ▼',r.hma_rising?'b-buy':'b-sell'));
   rc.appendChild(wrap);tr.appendChild(rc);
   tr.appendChild(td(zoneAdvice(r,zones,sell,sellOn),'muted'));
-  tr.appendChild(td(smart(r.price),'r num'));
+  tr.appendChild(priceCell(r));
   if(r.position){const p=r.position;const c=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));c.title='Vstup '+smart(p.entry_price)+' · množstvo '+p.quantity;tr.appendChild(c);}
   else tr.appendChild(td('—','r muted'));
   tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down':'muted'));

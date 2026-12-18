@@ -289,6 +289,31 @@ class AutoTraderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 AutoTraderConfig(instruments=(PAIR,), max_parallel_trades=bad).validate()
 
+    def test_scanner_shows_demo_vs_live_gap(self):
+        trader, _ = self.make_trader()
+
+        def tickers(demo=False):
+            ask, bid = ("101.1", "98") if demo else ("100", "100")
+            return {"data": [{"instId": PAIR, "askPx": ask, "bidPx": bid}, {"instId": "X-USDC"}]}
+
+        self.okx.get_spot_tickers = tickers
+        row = trader.scan_market([PAIR])["rows"][0]
+        self.assertEqual(row["book"]["buy_gap_pct"], "1.10")
+        self.assertEqual(row["book"]["sell_gap_pct"], "-2.00")
+        self.assertFalse(row["book"]["ok"])
+        self.okx.get_spot_tickers = lambda demo=False: {"data": [{"instId": PAIR, "askPx": "100.2", "bidPx": "99.9"}]}
+        self.assertTrue(trader.scan_market([PAIR])["rows"][0]["book"]["ok"])
+        self.assertEqual(self.okx.placed, [])
+
+    def test_scanner_works_without_tickers(self):
+        trader, _ = self.make_trader()
+
+        def broken(demo=False):
+            raise OKXError("down")
+
+        self.okx.get_spot_tickers = broken
+        self.assertIsNone(trader.scan_market([PAIR])["rows"][0]["book"])
+
     def test_scanner_reports_all_pairs_without_ordering(self):
         self.okx.allowed = {PAIR, "ETH-USDC"}
         trader, _ = self.make_trader(instruments=(PAIR,))
