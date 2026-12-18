@@ -192,7 +192,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_dashboard_has_autotrader_kill_switch(self):
         response = self.client.get("/", auth=self.auth)
-        self.assertIn("AUTOMATICKÉ DEMO OBCHODOVANIE", response.text)
+        self.assertIn("Automatické DEMO obchodovanie", response.text)
         self.assertIn("KILL SWITCH", response.text)
         self.assertIn("NASTAVENIA STRATÉGIE", response.text)
 
