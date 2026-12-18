@@ -363,6 +363,21 @@ class OrderReservationTests(unittest.TestCase):
         )
         self.assertEqual(len(self.store.active_order_reservations()), 1)
 
+    def test_runtime_storage_diagnostics_reports_integrity_reservations_and_limits(self):
+        self.reserve("BKO_DIAGNOSTIC", pair="BTC-USDC", amount="25.50")
+        self.store.update_order_intent(
+            "BKO_DIAGNOSTIC", status="UNKNOWN", updated_at_ms=2000
+        )
+        restarted = SQLiteStore(self.path)
+        result = restarted.runtime_storage_diagnostics()
+        self.assertTrue(result["database"]["exists"])
+        self.assertGreater(result["database"]["size_bytes"], 0)
+        self.assertEqual(result["database"]["integrity_check"], "ok")
+        self.assertEqual(result["active_reservations"]["count"], 1)
+        self.assertEqual(result["active_reservations"]["total_quote_usdc"], "25.50")
+        self.assertEqual(result["unresolved_order_intents"]["unknown"], 1)
+        self.assertEqual(result["risk_settings"]["capital_usdc"], "100")
+
     def test_concurrent_reservations_are_serialized_by_sqlite(self):
         import threading
         barrier = threading.Barrier(2)
