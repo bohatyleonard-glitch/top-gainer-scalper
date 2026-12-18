@@ -113,6 +113,15 @@ class ExitManagerTests(unittest.TestCase):
         repeated = self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
         self.assertEqual(result.as_dict(), repeated.as_dict())
 
+    def test_legacy_state_without_cached_decision_fails_closed_for_same_candle(self):
+        self.store.save_strategy_state("BOTKO_EXIT_MANAGER_V1", "BTC-USDC", {
+            "opened_at_ms": self.position.opened_at_ms,
+            "peak_price": "110",
+            "last_candle_timestamp_ms": 2000,
+        }, 2000)
+        with self.assertRaisesRegex(ValueError, "nemá uložené rozhodnutie"):
+            self.manager.evaluate(self.position, self.candle(2000, "110", "99", "105"))
+
     def test_unconfirmed_candle_rejected_and_duplicate_is_idempotent(self):
         with self.assertRaisesRegex(ValueError, "potvrdené"):
             self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5", "0"))

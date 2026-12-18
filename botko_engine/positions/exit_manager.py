@@ -105,8 +105,12 @@ class ExitManager:
         last_ts = int(previous.get("last_candle_timestamp_ms") or 0) if same_position else 0
         if timestamp < last_ts:
             raise ValueError("Exit Manager odmieta staršiu sviečku.")
-        if timestamp == last_ts and isinstance(previous.get("last_decision"), dict):
-            cached = previous["last_decision"]
+        if timestamp == last_ts:
+            cached = previous.get("last_decision")
+            if not isinstance(cached, dict):
+                # Older persisted states may contain a peak but not the decision
+                # cache. Refuse to reinterpret that same candle with its own high.
+                raise ValueError("Exit Manager nemá uložené rozhodnutie pre už spracovanú sviečku.")
             return ExitDecision(
                 instrument=instrument, action=str(cached["action"]), reason=str(cached["reason"]),
                 stop_price=_number(cached["stop_price"], "stop_price", allow_zero=False),
