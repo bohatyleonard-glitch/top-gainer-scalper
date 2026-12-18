@@ -19,6 +19,7 @@ from typing import Any
 
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
+from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
 PROFILE_KEY = "strategy_profile_v1"
 HISTORY_KEY = "strategy_profile_history_v1"
@@ -26,7 +27,8 @@ HISTORY_LIMIT = 20
 TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1H", "2H", "4H")
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
-LOCKED_WHILE_OPEN = ("timeframe", "entry_mode")
+LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB")
 
 
 def _dec(value: Any, name: str, low: str, high: str) -> str:
@@ -60,6 +62,8 @@ def _bool(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class StrategyProfile:
+    # which strategy the bot trades with
+    strategy: str = "APEX_RSI"
     # trading
     instruments: tuple[str, ...] = ()
     timeframe: str = "15m"
@@ -90,6 +94,30 @@ class StrategyProfile:
     break_even_reserve_pct: str = "0.45"
     trailing_activation_pct: str = "0.75"
     trailing_gap_pct: str = "0.35"
+    # Volume + Fibonacci strategy (own entry and exit rules)
+    vf_mode: str = "ALL_GREEN"
+    vf_fast_len: int = 5
+    vf_slow_len: int = 20
+    vf_signal_len: int = 9
+    vf_pred_look: int = 3
+    vf_require_prediction: bool = True
+    vf_ema_len: int = 9
+    vf_ema_cross_event: bool = False
+    vf_pivot_len: int = 2
+    vf_fib_level: str = "0.786"
+    vf_fib_source: str = "HA"
+    vf_stop_loss_enabled: bool = True
+    vf_stop_loss_pct: str = "2"
+    vf_use_trailing: bool = True
+    vf_trail_pct: str = "1.5"
+    vf_use_breakeven: bool = True
+    vf_be_trigger_pct: str = "0.35"
+    vf_use_trailing_tp: bool = True
+    vf_ttp_trigger_pct: str = "0.8"
+    vf_ttp_callback_pct: str = "0.2"
+    vf_use_ha_exit: bool = True
+    vf_ha_exit_consecutive: int = 2
+    vf_fib_stop_enabled: bool = True
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -104,6 +132,7 @@ class StrategyProfile:
             "order_usdc": env.order_usdc, "max_slippage_pct": env.max_slippage_pct,
             "entry_mode": os.getenv("BOTKO_AUTO_ENTRY_MODE", "A").strip().upper() or "A",
             "max_parallel_trades": env.max_parallel_trades,
+            "strategy": env.strategy if env.strategy in STRATEGIES else "APEX_RSI",
             **{f.name: getattr(apex, f.name) for f in fields(cls) if hasattr(apex, f.name)
                and f.name not in {"entry_mode"}},
             **{f.name: getattr(exits, f.name) for f in fields(cls) if hasattr(exits, f.name)},
@@ -114,7 +143,7 @@ class StrategyProfile:
             # A broken env value must not block the dashboard; keep APEX defaults.
             return cls.from_dict({**raw, "instruments": [], "order_usdc": "50",
                                   "max_slippage_pct": "0.5", "entry_mode": "A", "timeframe": "15m",
-                                  "max_parallel_trades": 3})
+                                  "max_parallel_trades": 3, "strategy": "APEX_RSI"})
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], base: "StrategyProfile | None" = None) -> "StrategyProfile":
@@ -149,7 +178,43 @@ class StrategyProfile:
         candle_type = str(merged["candle_type"]).strip().lower()
         if candle_type not in {"normal", "heikin_ashi"}:
             raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
+        strategy = str(merged["strategy"]).strip().upper()
+        if strategy not in STRATEGIES:
+            raise ValueError("Stratégia musí byť APEX_RSI alebo VOLUME_FIB.")
+        vf_mode = str(merged["vf_mode"]).strip().upper()
+        if vf_mode not in VF_MODES:
+            raise ValueError("Neplatný režim stratégie Objem + Fib.")
+        vf_fib = str(merged["vf_fib_level"]).strip()
+        vf_fib = {"0.50": "0.5", ".5": "0.5"}.get(vf_fib, vf_fib)
+        if vf_fib not in FIB_LEVELS:
+            raise ValueError("Fibonacciho hladina musí byť 0.5, 0.618 alebo 0.786.")
+        vf_source = str(merged["vf_fib_source"]).strip().upper()
+        if vf_source not in {"HA", "REAL"}:
+            raise ValueError("Zdroj Fibonacciho hladín musí byť HA alebo REAL.")
         profile = cls(
+            strategy=strategy,
+            vf_mode=vf_mode,
+            vf_fast_len=_int(merged["vf_fast_len"], "Rýchla dĺžka objemu", 1, 100),
+            vf_slow_len=_int(merged["vf_slow_len"], "Pomalá dĺžka objemu", 2, 200),
+            vf_signal_len=_int(merged["vf_signal_len"], "Signálna čiara", 1, 100),
+            vf_pred_look=_int(merged["vf_pred_look"], "Citlivosť predikcie", 1, 10),
+            vf_require_prediction=_bool(merged["vf_require_prediction"]),
+            vf_ema_len=_int(merged["vf_ema_len"], "Dĺžka EMA", 2, 100),
+            vf_ema_cross_event=_bool(merged["vf_ema_cross_event"]),
+            vf_pivot_len=_int(merged["vf_pivot_len"], "Pivot", 1, 10),
+            vf_fib_level=vf_fib, vf_fib_source=vf_source,
+            vf_stop_loss_enabled=_bool(merged["vf_stop_loss_enabled"]),
+            vf_stop_loss_pct=_dec(merged["vf_stop_loss_pct"], "Stop-loss (%)", "0.3", "25"),
+            vf_use_trailing=_bool(merged["vf_use_trailing"]),
+            vf_trail_pct=_dec(merged["vf_trail_pct"], "Trailing stop (%)", "0.1", "10"),
+            vf_use_breakeven=_bool(merged["vf_use_breakeven"]),
+            vf_be_trigger_pct=_dec(merged["vf_be_trigger_pct"], "Break-even aktivácia (%)", "0.1", "5"),
+            vf_use_trailing_tp=_bool(merged["vf_use_trailing_tp"]),
+            vf_ttp_trigger_pct=_dec(merged["vf_ttp_trigger_pct"], "Trailing TP aktivácia (%)", "0.1", "10"),
+            vf_ttp_callback_pct=_dec(merged["vf_ttp_callback_pct"], "Trailing TP odstup (%)", "0.05", "3"),
+            vf_use_ha_exit=_bool(merged["vf_use_ha_exit"]),
+            vf_ha_exit_consecutive=_int(merged["vf_ha_exit_consecutive"], "Počet červených HA sviečok", 1, 3),
+            vf_fib_stop_enabled=_bool(merged["vf_fib_stop_enabled"]),
             instruments=pairs, timeframe=timeframe,
             order_usdc=_dec(merged["order_usdc"], "Suma na nákup (USDC)", "1", "1000"),
             max_slippage_pct=_dec(merged["max_slippage_pct"], "Max. sklz (%)", "0.05", "2"),
@@ -181,6 +246,10 @@ class StrategyProfile:
         return profile
 
     def check_relations(self) -> None:
+        self.volume_fib_settings()  # fast < slow, at least one protection, ...
+        if (self.vf_use_trailing_tp
+                and Decimal(self.vf_ttp_callback_pct) >= Decimal(self.vf_ttp_trigger_pct)):
+            raise ValueError("Objem + Fib: odstup trailing TP musí byť menší ako jeho aktivácia.")
         zones = [(n, Decimal(getattr(self, f"rsi_buy{n}_level")))
                  for n in (1, 2, 3) if getattr(self, f"rsi_buy{n}_enabled")]
         if not zones:
@@ -218,6 +287,23 @@ class StrategyProfile:
         settings.validate()
         return settings
 
+    def volume_fib_settings(self) -> VolumeFibSettings:
+        settings = VolumeFibSettings(
+            mode=self.vf_mode, fast_len=self.vf_fast_len, slow_len=self.vf_slow_len,
+            signal_len=self.vf_signal_len, pred_look=self.vf_pred_look,
+            require_prediction=self.vf_require_prediction, ema_len=self.vf_ema_len,
+            ema_cross_event=self.vf_ema_cross_event, pivot_len=self.vf_pivot_len,
+            fib_level=self.vf_fib_level, fib_source=self.vf_fib_source,
+            stop_loss_enabled=self.vf_stop_loss_enabled, stop_loss_pct=float(self.vf_stop_loss_pct),
+            use_trailing=self.vf_use_trailing, trail_pct=float(self.vf_trail_pct),
+            use_breakeven=self.vf_use_breakeven, be_trigger_pct=float(self.vf_be_trigger_pct),
+            use_trailing_tp=self.vf_use_trailing_tp, ttp_trigger_pct=float(self.vf_ttp_trigger_pct),
+            ttp_callback_pct=float(self.vf_ttp_callback_pct), use_ha_exit=self.vf_use_ha_exit,
+            ha_exit_consecutive=self.vf_ha_exit_consecutive, fib_stop_enabled=self.vf_fib_stop_enabled,
+        )
+        settings.validate()
+        return settings
+
     def exit_settings(self) -> ExitSettings:
         settings = ExitSettings(
             stop_loss_pct=Decimal(self.stop_loss_pct),
@@ -232,7 +318,7 @@ class StrategyProfile:
     def autotrader_config(self, base):
         return replace(base, instruments=tuple(self.instruments), timeframe=self.timeframe,
                        order_usdc=Decimal(self.order_usdc), max_slippage_pct=Decimal(self.max_slippage_pct),
-                       max_parallel_trades=int(self.max_parallel_trades))
+                       max_parallel_trades=int(self.max_parallel_trades), strategy=self.strategy)
 
     def changes_from(self, other: "StrategyProfile") -> dict[str, list]:
         mine, theirs = self.as_dict(), other.as_dict()

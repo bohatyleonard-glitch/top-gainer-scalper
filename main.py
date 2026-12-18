@@ -45,6 +45,7 @@ from botko_engine.accounting.service import AccountingService
 from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
+from botko_engine.strategy.volume_fib import VolumeFibStrategy
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
@@ -115,6 +116,9 @@ def build_autotrader() -> AutoTrader | None:
             # Separate peak/stop state from the dashboard preview (which also sees BKO fills).
             exit_manager=ExitManager(_store, namespace="BOTKO_AUTOTRADER_EXIT_V1"),
             config=AutoTraderConfig.from_env(),
+            volume_fib=VolumeFibStrategy(
+                lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit), state_store=_store,
+            ),
         )
     except Exception as exc:
         _runtime_status["autotrader_error"] = f"{type(exc).__name__}: {exc}"
