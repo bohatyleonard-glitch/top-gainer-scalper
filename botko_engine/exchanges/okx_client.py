@@ -146,8 +146,15 @@ class OKXClient:
                 if retryable_method and code in {"50011", "50013"} and attempt < self.max_retries:
                     time.sleep(min(0.5 * (2 ** attempt), 4.0))
                     continue
+                # Batch-style answers (code 1/2) carry the real reason per row
+                # (sCode / sMsg, e.g. 51008 insufficient balance). Show it.
+                details = []
+                for row in payload.get("data") or []:
+                    if isinstance(row, dict) and str(row.get("sCode") or "0") != "0":
+                        details.append(f"{row.get('sCode')} {str(row.get('sMsg') or '').strip()}".strip())
+                detail = f" [{'; '.join(details)[:300]}]" if details else ""
                 raise OKXError(
-                    f"OKX API error {payload.get('code')}: {payload.get('msg', 'unknown error')}",
+                    f"OKX API error {payload.get('code')}: {payload.get('msg', 'unknown error')}{detail}",
                     code=code,
                 )
             return payload

@@ -27,6 +27,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from botko_engine.exchanges.okx_client import OKXError
 from botko_engine.orders.service import OrderOutcomeUnknown
 
 STATE_NAMESPACE = "BOTKO_AUTOTRADER_V1"
@@ -591,7 +592,15 @@ class AutoTrader:
                     raise ValueError("Bot na tomto páre nemá pozíciu na predaj.")
                 coin = instrument.split("-")[0].upper()
                 attempts = int(((self._states().get(coin) or {}).get("exit") or {}).get("attempts") or 0)
-                result = {"state": "order", **self._submit_exit(position, "MANUAL_SELL", "", attempts)}
+                try:
+                    result = {"state": "order", **self._submit_exit(position, "MANUAL_SELL", "", attempts)}
+                except OKXError as exc:
+                    if getattr(exc, "code", None) is None:
+                        raise
+                    # OKX refused this attempt; the saved exit makes the next cycles retry it.
+                    print(f"[AUTOTRADER] manual sell {instrument} refused by OKX: {exc}", flush=True)
+                    raise ValueError(f"OKX tento pokus odmietlo ({exc}). Bot predaj zopakuje o 20 s "
+                                     "(pri zapnutom automatickom obchodovaní).") from exc
                 self._log_cycle(result)
                 return result
             if owner != "MANUAL":
