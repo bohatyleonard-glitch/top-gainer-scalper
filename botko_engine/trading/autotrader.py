@@ -39,6 +39,8 @@ ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                      "1H": 3600, "2H": 7200, "4H": 14400}
 HUNDRED = Decimal("100")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB")
+STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci"}
 ZERO = Decimal("0")
 
 
@@ -78,6 +80,7 @@ class AutoTraderConfig:
     max_consecutive_errors: int = 5
     dust_value_usdc: Decimal = Decimal("1")
     max_parallel_trades: int = 3
+    strategy: str = "APEX_RSI"
 
     def validate(self) -> None:
         if not self.instruments:
@@ -98,6 +101,8 @@ class AutoTraderConfig:
         if not 1 <= int(self.max_consecutive_errors) <= 100:
             raise ValueError("max_consecutive_errors musí byť 1 až 100.")
         _decimal(self.dust_value_usdc, "BOTKO_DUST_USDC", positive=False)
+        if str(self.strategy) not in STRATEGIES:
+            raise ValueError(f"Neznáma stratégia {self.strategy}.")
         if not 1 <= int(self.max_parallel_trades) <= 5:
             raise ValueError("Počet paralelných obchodov musí byť 1 až 5.")
 
@@ -114,6 +119,7 @@ class AutoTraderConfig:
             max_slippage_pct=Decimal(os.getenv("BOTKO_AUTO_MAX_SLIPPAGE_PCT", "0.5").strip() or "0.5"),
             dust_value_usdc=Decimal(os.getenv("BOTKO_DUST_USDC", "1").strip() or "1"),
             max_parallel_trades=int(os.getenv("BOTKO_AUTO_MAX_PARALLEL", "3").strip() or "3"),
+            strategy=os.getenv("BOTKO_AUTO_STRATEGY", "APEX_RSI").strip().upper() or "APEX_RSI",
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -125,6 +131,7 @@ class AutoTraderConfig:
             "max_consecutive_errors": int(self.max_consecutive_errors),
             "dust_value_usdc": format(Decimal(self.dust_value_usdc), "f"),
             "max_parallel_trades": int(self.max_parallel_trades),
+            "strategy": str(self.strategy),
         }
 
 
@@ -133,13 +140,15 @@ class AutoTrader:
 
     def __init__(self, *, okx, store, order_service, strategy, position_manager, exit_manager,
                  config: AutoTraderConfig, clock: Callable[[], float] = time.time,
-                 env_reader: Callable[[str], bool] = env_flag):
+                 env_reader: Callable[[str], bool] = env_flag, volume_fib=None):
         if position_manager.prefixes != ("BKS",):
             raise ValueError("Auto-trader smie spravovať iba strategické BKS pozície.")
         self.okx = okx
         self.store = store
         self.orders = order_service
-        self.strategy = strategy
+        self.strategies = {"APEX_RSI": strategy}
+        if volume_fib is not None:
+            self.strategies["VOLUME_FIB"] = volume_fib
         self.positions = position_manager
         self.exits = exit_manager
         self.config = config
@@ -149,12 +158,22 @@ class AutoTrader:
         self._rules_cache: dict[str, tuple[float, dict]] = {}
         self.last_status: dict[str, Any] = {"state": "starting"}
         self.last_scan: dict[str, Any] = {"updated_at_ms": None, "rows": []}
-        self.strategy.dust_checker = self.is_dust
-        try:
-            self.strategy.refresh_active_positions()
-        except Exception:
-            # The cycle reports ledger errors; construction must not crash startup.
-            pass
+        for item in self.strategies.values():
+            item.dust_checker = self.is_dust
+            try:
+                item.refresh_active_positions()
+            except Exception:
+                # The cycle reports ledger errors; construction must not crash startup.
+                pass
+
+    @property
+    def strategy(self):
+        """The strategy the bot trades with now (chosen in the strategy profile)."""
+        return self.strategies.get(str(self.config.strategy)) or self.strategies["APEX_RSI"]
+
+    @property
+    def apex(self):
+        return self.strategies["APEX_RSI"]
 
     # ------------------------------------------------------------------ state
     def _states(self) -> dict[str, dict]:
@@ -201,12 +220,17 @@ class AutoTrader:
         try:
             config = profile.autotrader_config(self.config)
             config.validate()
-            apex = profile.apex_settings(self.strategy.settings)
+            if config.strategy not in self.strategies:
+                raise ValueError("Táto stratégia nie je v bote dostupná.")
+            apex = profile.apex_settings(self.apex.settings)
             exits = profile.exit_settings()
+            volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             locked = []
             if config.timeframe != self.config.timeframe:
                 locked.append("timeframe")
-            if apex.entry_mode != str(self.strategy.settings.entry_mode).upper():
+            if config.strategy != self.config.strategy:
+                locked.append("stratégia")
+            if config.strategy == "APEX_RSI" and apex.entry_mode != str(self.apex.settings.entry_mode).upper():
                 locked.append("režim vstupov")
             if locked and self.has_open_strategy_exposure():
                 raise ValueError(
@@ -214,7 +238,9 @@ class AutoTrader:
                     "objednávku. Počkaj na predaj alebo zmeň iba ostatné nastavenia."
                 )
             self.config = config
-            self.strategy.settings = apex
+            self.apex.settings = apex
+            if volume_fib is not None:
+                self.strategies["VOLUME_FIB"].settings = volume_fib
             self.exits.settings = exits
         finally:
             self._cycle_lock.release()
@@ -225,9 +251,10 @@ class AutoTrader:
             return self.last_scan
         try:
             started = int(self.clock() * 1000)
-            settings = self.strategy.settings
+            settings = self.apex.settings
+            is_apex = self.config.strategy == "APEX_RSI"
             zones = [{"name": f"BUY{n}", "level": float(getattr(settings, f"rsi_buy{n}_level"))}
-                     for n in (1, 2, 3) if getattr(settings, f"rsi_buy{n}_enabled")]
+                     for n in (1, 2, 3) if is_apex and getattr(settings, f"rsi_buy{n}_enabled")]
             try:
                 positions = {p.instrument: p for p in self.positions.list_open_positions()}
             except ValueError:
@@ -244,6 +271,10 @@ class AutoTrader:
                         "buy_zone": ev.get("buy_zone") or "", "block_reason": ev.get("block_reason") or "",
                         "candle_ts": ev.get("signal_candle_ts") or "",
                         "entries_filled": ev.get("entries_filled") or 0,
+                        "note": ev.get("signal_note") or "",
+                        "volume_bullish": ev.get("volume_bullish"), "volume_crossover": ev.get("volume_crossover"),
+                        "above_ema": ev.get("above_ema"), "fib_target": ev.get("fib_target"),
+                        "oscillator": ev.get("oscillator"), "signal_line": ev.get("signal_line"),
                     })
                 except Exception as exc:
                     row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
@@ -268,7 +299,9 @@ class AutoTrader:
                 rows.append(row)
             self.last_scan = {
                 "updated_at_ms": started, "timeframe": self.config.timeframe,
-                "candle_type": str(settings.candle_type),
+                "candle_type": str(settings.candle_type) if is_apex else "heikin_ashi",
+                "strategy": str(self.config.strategy),
+                "strategy_label": STRATEGY_LABELS.get(str(self.config.strategy), ""),
                 "zones": zones, "sell_level": float(settings.rsi_sell_level),
                 "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
                 "max_parallel_trades": int(self.config.max_parallel_trades),
@@ -426,6 +459,16 @@ class AutoTrader:
     def _exit_reason(self, position, evaluation: dict | None) -> tuple[str, str]:
         """Return (reason, candle_ts) when the position must be closed, else ("", "")."""
         instrument = position.instrument
+        decide = getattr(self.strategy, "exit_decision", None)
+        if callable(decide):
+            # Strategies with their own exit rules (e.g. Volume + Fib).
+            decision = decide(position, self.config.timeframe)
+            if decision.get("reason"):
+                return str(decision["reason"]), str(decision.get("candle_ts") or "")
+            live_stop = decision.get("live_stop")
+            if live_stop is not None and self._book(instrument)["bid"] <= Decimal(str(live_stop)):
+                return "LIVE_STOP", str(decision.get("candle_ts") or "")
+            return "", ""
         stop = position.average_entry_price * (HUNDRED - self.exits.settings.stop_loss_pct) / HUNDRED
         candle_ts = ""
         candle = self._latest_confirmed_candle(instrument)
@@ -472,7 +515,9 @@ class AutoTrader:
             "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
             "switch_on": self.switch_on(),
             "active": self.env_allows() and self.switch_on(),
-            "entry_mode": str(self.strategy.settings.entry_mode).upper(),
+            "entry_mode": str(self.apex.settings.entry_mode).upper() if self.config.strategy == "APEX_RSI" else "A",
+            "strategy": str(self.config.strategy),
+            "strategy_label": STRATEGY_LABELS.get(str(self.config.strategy), ""),
             "config": self.config.as_dict(),
             "halted_reason": engine.get("halted_reason") or "",
             "disabled_reason": engine.get("disabled_reason") or "",

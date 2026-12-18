@@ -277,6 +277,79 @@ class AutoTraderTests(unittest.TestCase):
         self.assertEqual([z["level"] for z in scan["zones"]], [35.0, 40.0, 52.0])
         self.assertIs(trader.last_scan, scan)
 
+    def _fake_volume_fib(self):
+        from botko_engine.strategy.volume_fib import VolumeFibSettings
+        harness = self
+
+        class FakeVF:
+            def __init__(self):
+                self.settings = VolumeFibSettings()
+                self.dust_checker = None
+                self.buy = False
+                self.exit_reason = ""
+                self.live_stop = None
+                self.marks = []
+
+            def refresh_active_positions(self):
+                pass
+
+            def evaluate(self, instrument, tf, **_):
+                ts = str((int(harness.now * 1000) // TF_MS) * TF_MS - TF_MS)
+                return {"signal": "BUY" if self.buy else "WAIT", "buy": self.buy, "sell": False,
+                        "signal_candle_ts": ts, "price": 100, "buy_zone": "All Green",
+                        "block_reason": "", "signal_note": "Objem SILNÝ"}
+
+            def exit_decision(self, position, tf):
+                return {"reason": self.exit_reason, "candle_ts": "1", "live_stop": self.live_stop}
+
+            def mark_buy(self, instrument, candle_ts=""):
+                self.marks.append(("buy", instrument))
+
+            def mark_sell(self, instrument, candle_ts=""):
+                self.marks.append(("sell", instrument))
+
+        return FakeVF()
+
+    def test_volume_fib_strategy_trades_with_its_own_rules(self):
+        trader, apex = self.make_trader()
+        vf = self._fake_volume_fib()
+        trader.strategies["VOLUME_FIB"] = vf
+        trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "VOLUME_FIB"}))
+        self.assertIs(trader.strategy, vf)
+        trader.enable()
+        self.rsi = (34.0, 36.0)          # an APEX BUY must NOT matter any more
+        self.assertEqual(trader.run_cycle()["state"], "idle")
+        self.assertEqual(self.okx.placed, [])
+        vf.buy = True
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        vf.buy = False
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()               # settle -> mark_buy on the Volume+Fib strategy
+        self.assertEqual(vf.marks, [("buy", PAIR)])
+        # Strategy switch is locked while its position is open.
+        with self.assertRaises(ValueError):
+            trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "APEX_RSI"}))
+        self.orders._last_submit_monotonic = 0.0
+        self.assertEqual(trader.run_cycle()["state"], "idle")   # no exit yet (APEX SL is not used)
+        vf.exit_reason = "HA_EXIT"
+        result = trader.run_cycle()
+        self.assertEqual((result["action"], result["reason"]), ("SELL_SUBMITTED", "HA_EXIT"))
+
+    def test_volume_fib_live_fixed_stop(self):
+        trader, _ = self.make_trader()
+        vf = self._fake_volume_fib()
+        trader.strategies["VOLUME_FIB"] = vf
+        trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "VOLUME_FIB"}))
+        trader.enable()
+        vf.buy = True
+        trader.run_cycle()
+        vf.buy = False
+        trader.run_cycle()
+        self.orders._last_submit_monotonic = 0.0
+        vf.live_stop = 100.5            # bid 100 <= fixed stop -> immediate exit
+        result = trader.run_cycle()
+        self.assertEqual(result["reason"], "LIVE_STOP")
+
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()
         self.env["BOTKO_AUTO_TRADING_ENABLED"] = False
