@@ -197,9 +197,7 @@ footer{color:#5a5a5a}
 body{font:16px/1.55 var(--sans)!important;letter-spacing:0}
 *{letter-spacing:0!important;text-transform:none!important}
 .num,.mono,td,dd,.kpi .v,.big,.mini .v,.chip,.pgsub,.kpi .s,.ph .tag,#side .sec,#side .foot{font-family:var(--sans)!important;font-variant-numeric:tabular-nums}
-header.topbar .brand,header.topbar .logo{display:none!important}
 header.topbar{background:var(--bg)!important;backdrop-filter:none}
-.topbar-in{justify-content:flex-end!important}
 .chip{font-size:13.5px!important;border-radius:20px!important;padding:5px 12px!important}
 main.wrap{max-width:1180px;grid-template-columns:minmax(0,1fr)!important;gap:22px;padding:28px 32px 40px!important}
 main.wrap section.half{grid-column:1/-1!important}
@@ -252,6 +250,10 @@ html.light .zbar .fill{background:linear-gradient(90deg,#9fd3e6,#0b7fa5)!importa
 td{padding:12px 10px!important}th{padding:12px 10px!important}
 main.wrap{padding:24px 24px 40px!important}
 @media(max-width:900px){.kpi .v{font-size:22px!important}.kpi{padding:14px!important}.pgtitle{font-size:26px!important}}
+/* one page, no sidebar */
+#side{display:none!important}body{padding-left:0!important}.pghead,.pgsub{display:none!important}
+header.topbar .logo{background:var(--accent)!important}
+#theme-btn,#side #theme-btn{width:auto!important;margin:0!important;padding:6px 14px!important;border-radius:20px!important;font-size:14px!important;white-space:nowrap}
 #theme-btn{margin:0 0 10px;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line2);background:var(--panel2);color:var(--text);font:600 15px var(--sans);cursor:pointer}
 #side #theme-btn{margin-top:auto}#theme-btn+.foot{margin-top:0!important}
 #theme-btn:hover{border-color:var(--accent)}
@@ -293,13 +295,14 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
 <div class="sec first">HLAVNÉ</div><a data-p="prehlad"><span>▦</span>Prehľad</a>
 <div class="sec">OBCHODOVANIE</div><a data-p="skener"><span>⌕</span>Skener</a><a data-p="strategia"><span>⚙</span>Stratégia</a>
 <div class="sec">ÚČET</div><a data-p="dane"><span>€</span>Dane</a><a data-p="nast"><span>☰</span>Nastavenia</a>
-<button type="button" id="theme-btn" onclick="toggleTheme()"></button><div class="foot" id="side-foot">Režim <b style="color:var(--green)">DEMO</b> · OKX EEA<br>SPOT / USDC</div></nav>
+<div class="foot" id="side-foot">Režim <b style="color:var(--green)">DEMO</b> · OKX EEA<br>SPOT / USDC</div></nav>
 <header class="topbar"><div class="topbar-in">
  <div class="brand"><div class="logo">B</div><div><h1>BOTKO ENGINE</h1><small>APEX 6.12 · OKX EEA · SPOT / USDC</small></div></div>
  <span class="chip demo"><span class="dot on"></span>DEMO ONLY</span>
  <span class="chip" id="chip-conn"><span class="dot" id="conn-dot"></span><span id="conn-text">PRIPÁJAM…</span></span>
  <span class="chip" id="chip-auto"><span class="dot off" id="auto-dot"></span><span id="auto-chip-text">AUTO OFF</span></span>
  <span class="chip mono" id="clock">--:--:--</span>
+ <button type="button" id="theme-btn" onclick="toggleTheme()"></button>
 </div></header>
 
 <main class="wrap">
@@ -1093,17 +1096,13 @@ function sectionPages(sec){const id=sec.id||'',h=((sec.querySelector('h3')||{}).
  if(id==='strategy-editor'||id==='backtest')return ['strategia'];
  if(id==='tax-archives')return ['dane'];
  return ['nast'];}
-function showPage(k){if(!PAGES[k])k='prehlad';
- document.querySelectorAll('#side a').forEach(a=>a.classList.toggle('on',a.dataset.p===k));
- $('pg-title').textContent=PAGES[k][0];$('pg-sub').textContent=PAGES[k][1];
- document.querySelectorAll('main.wrap section').forEach(sec=>{const pg=sectionPages(sec);sec.classList.toggle('pg-hide',!pg.includes(k));
-  const h=((sec.querySelector('h3')||{}).textContent||'').toUpperCase();sec.classList.toggle('half',k==='prehlad'&&(sec.id==='autotrader'||h.includes('POSLEDNÉ OBCHODY')));
-  sec.style.order=k==='prehlad'?(sec.classList.contains('kpis')?0:h.includes('OTVORENÉ POZÍCIE')?1:2):k==='strategia'?(sec.id==='strategy-editor'?1:2):'';});
- try{localStorage.setItem('botkoPage',k);}catch(e){}
- if(location.hash!=='#'+k)history.replaceState(null,'','#'+k);window.scrollTo(0,0);}
-document.querySelectorAll('#side a').forEach(a=>a.addEventListener('click',()=>showPage(a.dataset.p)));
-window.addEventListener('hashchange',()=>showPage(location.hash.slice(1)));
-showPage(location.hash.slice(1)||(()=>{try{return localStorage.getItem('botkoPage')}catch(e){return ''}})()||'prehlad');
+function showPage(){
+ const rank=sec=>{const h=((sec.querySelector('h3')||{}).textContent||'').toUpperCase();
+  if(sec.classList.contains('kpis'))return 0;if(h.includes('OTVORENÉ POZÍCIE'))return 1;if(sec.id==='scanner')return 2;
+  if(sec.id==='autotrader')return 3;if(h.includes('POSLEDNÉ OBCHODY'))return 4;if(sec.id==='movers')return 5;
+  if(sec.id==='strategy-editor')return 6;if(sec.id==='backtest')return 7;if(sec.id==='tax-archives')return 8;return 9;};
+ document.querySelectorAll('main.wrap section').forEach(sec=>{sec.classList.remove('pg-hide','half');sec.style.order=rank(sec);});}
+showPage();
 
 function themeLabel(){const b=document.getElementById("theme-btn");if(b)b.textContent=document.documentElement.classList.contains("light")?"☾ Tmavý vzhľad":"☀ Svetlý vzhľad";}
 function toggleTheme(){const l=document.documentElement.classList.toggle("light");try{localStorage.setItem("botkoTheme",l?"light":"dark")}catch(e){}themeLabel();}
