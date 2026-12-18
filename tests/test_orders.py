@@ -21,7 +21,15 @@ class OrderServiceTests(unittest.TestCase):
         okx.place_limit_ioc_order.return_value = {"code": "0", "data": [{"sCode": "0", "ordId": "ord-1"}]}
         accounting = Mock()
         accounting.sync_order.return_value = {"complete": True, "fills_inserted": 1}
-        return OrderService(okx, accounting, max_quote_per_order=Decimal("100")), okx, accounting
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = SQLiteStore(os.path.join(tmp.name, "botko.sqlite3"))
+        store.save_engine_settings({
+            "capital_usdc": "1000", "max_order_usdc": "100",
+            "max_position_usdc": "1000", "max_exposure_usdc": "1000",
+            "max_open_positions": "4",
+        }, 1000)
+        return OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store), okx, accounting
 
     def test_buy_order_is_normalized_and_reconciled(self):
         service, okx, accounting = self.make_service()
@@ -108,7 +116,7 @@ class OrderServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
             store.save_engine_settings({
-                "capital_usdc": "2000", "max_order_usdc": "1000",
+                "capital_usdc": "2000", "max_order_usdc": "500",
                 "max_position_usdc": "500", "max_exposure_usdc": "1500",
                 "max_open_positions": "4",
             }, 1000)
@@ -137,9 +145,41 @@ class OrderServiceTests(unittest.TestCase):
                 service.submit_limit_ioc(instrument="ETH-USDC", side="buy", size="0.001", price="1000")
             okx.place_limit_ioc_order.assert_not_called()
 
+    def test_buy_fails_closed_when_persistent_risk_settings_are_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            service, okx, _ = self.make_service()
+            service = OrderService(okx, service.accounting, max_quote_per_order=Decimal("100"), state_store=store)
+            with self.assertRaisesRegex(ValueError, "limity nie sú kompletne uložené"):
+                service.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+                )
+            okx.place_limit_ioc_order.assert_not_called()
+
+    def test_buy_fails_closed_when_saved_order_limit_exceeds_position_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "2000", "max_order_usdc": "1500",
+                "max_position_usdc": "1000", "max_exposure_usdc": "1500",
+                "max_open_positions": "4",
+            }, 1000)
+            service, okx, accounting = self.make_service()
+            service = OrderService(okx, accounting, max_quote_per_order=Decimal("1500"), state_store=store)
+            with self.assertRaisesRegex(ValueError, "bezpečnostné vzťahy"):
+                service.submit_limit_ioc(
+                    instrument="BTC-USDC", side="buy", size="0.001", price="50000"
+                )
+            okx.place_limit_ioc_order.assert_not_called()
+
     def test_incomplete_accounting_keeps_new_orders_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "1000", "max_order_usdc": "1000",
+                "max_position_usdc": "1000", "max_exposure_usdc": "1000",
+                "max_open_positions": "4",
+            }, 1000)
             service, okx, accounting = self.make_service()
             accounting.sync_order.return_value = {"complete": False, "fills_seen": 0}
             service = OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store)
@@ -157,6 +197,11 @@ class OrderServiceTests(unittest.TestCase):
     def test_unknown_post_is_persisted_and_blocks_new_orders_after_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteStore(os.path.join(tmp, "botko.sqlite3"))
+            store.save_engine_settings({
+                "capital_usdc": "1000", "max_order_usdc": "1000",
+                "max_position_usdc": "1000", "max_exposure_usdc": "1000",
+                "max_open_positions": "4",
+            }, 1000)
             service, okx, accounting = self.make_service()
             service = OrderService(okx, accounting, max_quote_per_order=Decimal("100"), state_store=store)
             okx.place_limit_ioc_order.side_effect = TimeoutError("simulated network timeout")
