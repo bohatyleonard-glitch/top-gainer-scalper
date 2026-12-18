@@ -286,5 +286,78 @@ class OrderServiceTests(unittest.TestCase):
                 )
 
 
+class OrderReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "reservations.sqlite3")
+        self.store = SQLiteStore(self.path)
+        self.store.save_engine_settings({
+            "capital_usdc": "100", "max_order_usdc": "100",
+            "max_position_usdc": "100", "max_exposure_usdc": "100",
+            "max_open_positions": "2",
+        }, 1000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reserve(self, client_id, pair="BTC-USDC", amount="60"):
+        self.store.create_buy_order_intent_with_reservation(
+            client_order_id=client_id, instrument=pair, quote_amount=amount,
+            current_total="0", current_position="0", open_instruments=[],
+            created_at_ms=1000,
+        )
+
+    def test_active_reservation_prevents_exposure_overcommit(self):
+        self.reserve("BKO_FIRST")
+        with self.assertRaisesRegex(ValueError, "celkovú expozíciu"):
+            self.reserve("BKO_SECOND")
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
+
+    def test_reservation_survives_store_restart_and_releases_on_resolution(self):
+        self.reserve("BKO_RESTART")
+        restarted = SQLiteStore(self.path)
+        self.assertEqual(len(restarted.active_order_reservations()), 1)
+        restarted.update_order_intent(
+            "BKO_RESTART", status="RESOLVED", order_id="ord-1", updated_at_ms=2000
+        )
+        self.assertEqual(restarted.active_order_reservations(), [])
+
+    def test_unknown_order_keeps_capacity_reserved(self):
+        self.reserve("BKO_UNKNOWN")
+        self.store.update_order_intent(
+            "BKO_UNKNOWN", status="UNKNOWN", updated_at_ms=2000
+        )
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
+
+    def test_concurrent_reservations_are_serialized_by_sqlite(self):
+        import threading
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def attempt(client_id):
+            store = SQLiteStore(self.path)
+            barrier.wait()
+            try:
+                store.create_buy_order_intent_with_reservation(
+                    client_order_id=client_id, instrument="BTC-USDC",
+                    quote_amount="60", current_total="0", current_position="0",
+                    open_instruments=[], created_at_ms=1000,
+                )
+                outcomes.append("reserved")
+            except ValueError:
+                outcomes.append("blocked")
+
+        threads = [
+            threading.Thread(target=attempt, args=("BKO_THREAD_A",)),
+            threading.Thread(target=attempt, args=("BKO_THREAD_B",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(sorted(outcomes), ["blocked", "reserved"])
+        self.assertEqual(len(self.store.active_order_reservations()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
