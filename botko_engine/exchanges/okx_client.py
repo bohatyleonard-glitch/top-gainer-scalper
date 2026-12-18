@@ -318,8 +318,11 @@ class OKXClient:
             raise ValueError("A valid unique clOrdId is required")
         if not size or not price:
             raise ValueError("size and price are required")
-        body = {"instId": instrument, "tdMode": "cash", "side": side, "ordType": "limit",
-                "sz": str(size), "px": str(price), "tif": "ioc", "clOrdId": client_order_id}
+        # OKX v5 has no time-in-force field: immediate-or-cancel is its own ordType
+        # ("ioc" = limit price, unfilled rest cancelled at once). A plain "limit"
+        # would rest in the book and could fill minutes later at a stale price.
+        body = {"instId": instrument, "tdMode": "cash", "side": side, "ordType": "ioc",
+                "sz": str(size), "px": str(price), "clOrdId": client_order_id}
         return self._request("POST", "/api/v5/trade/order", private=True, body=body)
 
     def get_account_bills_page(

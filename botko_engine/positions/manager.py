@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 ZERO = Decimal("0")
+DUST_RATIO = Decimal("1000")  # remainder below 0.1 % of the sold holding
 BOTKO_PREFIXES = ("BKO", "BKS")
 
 
@@ -104,8 +105,9 @@ class PositionManager:
                 quote_cost = raw_qty * price - fee if fee_ccy == "USDC" else raw_qty * price
                 if quote_cost < ZERO:
                     raise ValueError(f"BUY fill {instrument} má zápornú obstarávaciu cenu.")
-                if item["qty"] == ZERO:
+                if item["qty"] == ZERO or item.get("ended"):
                     item["opened"] = timestamp
+                    item["ended"] = False
                 item["qty"] += qty
                 item["cost"] += quote_cost
                 item["buys"] += 1
@@ -115,6 +117,7 @@ class PositionManager:
                         f"SELL fill {instrument} prevyšuje Botko evidovanú pozíciu; "
                         "pozícia vyžaduje kontrolu účtovníctva."
                     )
+                before = item["qty"]
                 if item["qty"] > ZERO:
                     item["cost"] -= (item["cost"] / item["qty"]) * qty
                 item["qty"] -= qty
@@ -122,6 +125,11 @@ class PositionManager:
                 if item["qty"] == ZERO:
                     item["cost"] = ZERO
                     item["opened"] = 0
+                elif item["qty"] * DUST_RATIO < before:
+                    # Only a fee-rounding remainder is left: the trade is over, so the
+                    # next BUY starts a new holding (quantity stays exact). Exit
+                    # state is keyed by opened_at, so the old trade's peaks are not reused.
+                    item["ended"] = True
 
         result = []
         for instrument, item in positions.items():
