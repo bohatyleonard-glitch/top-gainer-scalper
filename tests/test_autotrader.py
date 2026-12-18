@@ -93,10 +93,13 @@ class FakeOKX:
 class FakeAccounting:
     def __init__(self, okx, store):
         self.okx, self.store = okx, store
+        self.sell_fill_limit = None  # simulate a thin DEMO book: partial SELL fills
 
     def sync_order(self, instrument, order_id):
         order = next(o for o in self.okx.orders.values() if o["ordId"] == order_id)
         qty = Decimal(order["size"])
+        if order["side"] == "sell" and self.sell_fill_limit is not None:
+            qty = min(qty, self.sell_fill_limit)
         self.store.insert_fill(ExecutionFill(
             "OKX", "DEMO", instrument, order_id, order["clOrdId"], f"t-{order_id}", order["side"],
             qty, Decimal(order["price"]), Decimal("0"), "USDC", int(time.time() * 1000),
@@ -171,6 +174,31 @@ class AutoTraderTests(unittest.TestCase):
         self.assertTrue("Zisk" in sell[0] or "Strata" in sell[0])
         trader.halt("test")
         self.assertIn("ZASTAVENÝ", sent[-1])
+
+    def test_partial_sell_sends_one_message_with_total(self):
+        trader, _ = self.make_trader()
+        sent = []
+        trader.notifier = sent.append
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()
+        bought = trader.positions.get_open_position(PAIR).quantity
+        self.accounting.sell_fill_limit = (bought / 3).quantize(Decimal("0.001"))
+        self.orders._last_submit_monotonic = 0.0
+        trader.manual_sell(PAIR)
+        for _ in range(12):
+            self.orders._last_submit_monotonic = 0.0
+            trader.run_cycle()
+            position = trader.positions.get_open_position(PAIR)
+            if position is None or trader.is_dust(PAIR, position.quantity):
+                break
+        self.orders._last_submit_monotonic = 0.0
+        trader.run_cycle()
+        sell = [m for m in sent if "PREDAJ" in m]
+        self.assertEqual(len(sell), 1, sent)
+        self.assertIn("po kúskoch", sell[0])
 
     def test_broken_notifier_never_breaks_trading(self):
         trader, _ = self.make_trader()

@@ -647,15 +647,32 @@ class AutoTrader:
         elif side == "sell":
             position = self.positions.get_open_position(instrument)
             flat = position is None or self.is_dust(instrument, position.quantity)
-            exit_state = states.get(instrument.split("-")[0].upper(), {})
+            base_key = instrument.split("-")[0].upper()
+            exit_state = states.get(base_key, {})
+            # A sale filled in several pieces is announced once, with the total,
+            # when the position is closed (not once per partial fill).
+            acc = exit_state.get("sell_acc") or {}
+            if summary is not None:
+                qty = Decimal(str(acc.get("qty") or "0")) + summary["qty"]
+                value = Decimal(str(acc.get("value") or "0")) + summary["value"]
+                acc = {"qty": format(qty, "f"), "value": format(value, "f"), "n": int(acc.get("n") or 0) + 1}
             if flat:
                 if filled > 0 or position is None:
                     self.strategy.mark_sell(instrument, candle_ts)
                 exit_state.pop("exit", None)
-                self._save(instrument.split("-")[0].upper(), exit_state)
+                exit_state.pop("sell_acc", None)
+                if acc.get("qty") and Decimal(acc["qty"]) > 0:
+                    qty, value = Decimal(acc["qty"]), Decimal(acc["value"])
+                    summary = {"qty": qty, "value": value, "avg": value / qty, "pieces": int(acc.get("n") or 1)}
+            elif summary is not None:
+                exit_state["sell_acc"] = acc
+            self._save(base_key, exit_state)
+            if not flat and summary is not None:
+                self._save(PENDING_KEY, {})
+                return "clear"  # partial piece: stay quiet, the total follows
         self._save(PENDING_KEY, {})
         if intent["status"] == "RESOLVED":
-            self._notify(self._trade_message(pending, summary, still_open=(side == "sell" and not flat)))
+            self._notify(self._trade_message(pending, summary, still_open=False))
         return "clear"
 
     def _trade_message(self, pending: dict, summary: dict | None, *, still_open: bool = False) -> str:
@@ -685,6 +702,8 @@ class AutoTrader:
                          f"({sign}{pct.quantize(Decimal('0.01'))} %) pred poplatkom za predaj")
         except (InvalidOperation, ValueError):
             pass
+        if int(summary.get("pieces") or 1) > 1:
+            text += f"\nPredané po kúskoch ({summary['pieces']}×), spolu."
         if still_open:
             text += "\nPredala sa iba časť – zvyšok bot dopredá v ďalších kolách."
         return text
