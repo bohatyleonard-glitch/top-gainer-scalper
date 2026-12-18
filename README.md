@@ -109,3 +109,20 @@ plus advanced RSI options.
   is open.
 - Defaults = APEX 6.12 values + `BOTKO_AUTO_*` env; "ŠTANDARDNÉ NASTAVENIA"
   removes the saved profile and returns to them.
+
+### Strategies (each with its own rules and settings)
+
+`strategy` selects the one strategy the bot trades with (`BOTKO_AUTO_STRATEGY`
+sets the default). Switching is locked while a BKS position or order is open.
+
+| Key | Buy | Sell / protection |
+|---|---|---|
+| `APEX_RSI` | RSI crosses a BUY zone from below; optional **HMA filter** (default on, length 24): buys only while the HMA is rising | RSI SELL cross, stop-loss, BE, trailing TP |
+| `VOLUME_FIB` | Volume oscillator + Fibonacci modes | stop-loss, trailing, BE, trailing TP, HA exit, Fib stop |
+| `PSAR` | Parabolic SAR turns blue (close ≥ SAR); optional T3 Fast > Slow filter | SAR turns red, % stop-loss, optional ATR stop / take-profit (live) |
+| `HMA` | HMA turns rising | HMA turns falling, % stop-loss |
+
+All signals use closed candles only; stops use the real OKX entry price. SPOT
+only: the SAR script's short side is never traded. Indicator ports live in
+`botko_engine/strategy/indicators.py` (ta.wma, ta.hma, ta.rma, ta.atr, ta.sar,
+T3).

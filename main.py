@@ -46,6 +46,7 @@ from botko_engine.accounting.fifo import calculate_fifo_realized_pnl
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.strategy.volume_fib import VolumeFibStrategy
+from botko_engine.strategy.trend import HmaStrategy, PsarStrategy
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
@@ -119,6 +120,12 @@ def build_autotrader() -> AutoTrader | None:
             volume_fib=VolumeFibStrategy(
                 lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit), state_store=_store,
             ),
+            extra_strategies={
+                "PSAR": PsarStrategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+                                     state_store=_store),
+                "HMA": HmaStrategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+                                   state_store=_store),
+            },
         )
     except Exception as exc:
         _runtime_status["autotrader_error"] = f"{type(exc).__name__}: {exc}"
@@ -139,11 +146,12 @@ async def lifespan(app: FastAPI):
         )
     if _client is not None:
         try:
-            strategy_settings = Apex612Settings(entry_mode=os.getenv("BOTKO_AUTO_ENTRY_MODE", "A").strip().upper() or "A")
+            strategy_settings = Apex612Settings(entry_mode=os.getenv("BOTKO_AUTO_ENTRY_MODE", "A").strip().upper() or "A",
+                                                hma_filter_enabled=True)
             strategy_settings.validate()
         except ValueError as exc:
             _runtime_status["autotrader_error"] = str(exc)
-            strategy_settings = Apex612Settings()
+            strategy_settings = Apex612Settings(hma_filter_enabled=True)
         # OKX bar names are case-sensitive (1H, not 1h); the strategy lower-cases timeframes.
         _strategy = Apex612Strategy(
             lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),

@@ -174,9 +174,11 @@ class AutoTraderTests(unittest.TestCase):
     def test_apply_profile_changes_running_bot(self):
         trader, strategy = self.make_trader()
         profile = StrategyProfile.from_dict({"instruments": [PAIR], "rsi_buy1_level": "30",
-                                             "stop_loss_pct": "4", "order_usdc": "25"})
+                                             "stop_loss_pct": "4", "order_usdc": "25",
+                                             "hma_filter_enabled": False})
         trader.apply_profile(profile)
         self.assertEqual(strategy.settings.rsi_buy1_level, 30.0)
+        self.assertFalse(strategy.settings.hma_filter_enabled)
         self.assertEqual(trader.exits.settings.stop_loss_pct, Decimal("4"))
         self.assertEqual(trader.config.order_usdc, Decimal("25"))
         # Trading still works with the new size.
@@ -288,6 +290,7 @@ class AutoTraderTests(unittest.TestCase):
                 self.buy = False
                 self.exit_reason = ""
                 self.live_stop = None
+                self.take_profit = None
                 self.marks = []
 
             def refresh_active_positions(self):
@@ -300,7 +303,8 @@ class AutoTraderTests(unittest.TestCase):
                         "block_reason": "", "signal_note": "Objem SILNÝ"}
 
             def exit_decision(self, position, tf):
-                return {"reason": self.exit_reason, "candle_ts": "1", "live_stop": self.live_stop}
+                return {"reason": self.exit_reason, "candle_ts": "1", "live_stop": self.live_stop,
+                        "live_take_profit": self.take_profit}
 
             def mark_buy(self, instrument, candle_ts=""):
                 self.marks.append(("buy", instrument))
@@ -349,6 +353,31 @@ class AutoTraderTests(unittest.TestCase):
         vf.live_stop = 100.5            # bid 100 <= fixed stop -> immediate exit
         result = trader.run_cycle()
         self.assertEqual(result["reason"], "LIVE_STOP")
+
+    def test_psar_strategy_slot_and_live_take_profit(self):
+        trader, _ = self.make_trader()
+        sar = self._fake_volume_fib()
+        trader.strategies["PSAR"] = sar
+        trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "PSAR"}))
+        self.assertIs(trader.strategy, sar)
+        self.assertEqual(trader.status()["strategy_label"], "Parabolic SAR")
+        trader.enable()
+        sar.buy = True
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        sar.buy = False
+        trader.run_cycle()
+        self.orders._last_submit_monotonic = 0.0
+        sar.take_profit = 101.0          # bid 100 < TP -> hold
+        self.assertEqual(trader.run_cycle()["state"], "idle")
+        sar.take_profit = 99.5           # bid 100 >= TP -> sell
+        self.assertEqual(trader.run_cycle()["reason"], "TAKE_PROFIT")
+
+    def test_unknown_extra_strategy_is_rejected(self):
+        with self.assertRaises(ValueError):
+            AutoTrader(okx=self.okx, store=self.store, order_service=self.orders, strategy=Mock(),
+                       position_manager=PositionManager(self.store, prefixes=("BKS",)),
+                       exit_manager=ExitManager(self.store), config=AutoTraderConfig(instruments=(PAIR,)),
+                       extra_strategies={"MAGIC": Mock()})
 
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()

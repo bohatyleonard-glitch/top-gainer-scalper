@@ -1,0 +1,343 @@
+"""Two independent trend strategies ported from the owner's TradingView scripts.
+
+PSAR  ("Bjorgum SAR Strategy (Blue=Buy, Red=Sell)")
+  BUY  = the Parabolic SAR turns blue (close >= SAR) on a closed candle.
+  SELL = the SAR turns red (close < SAR) on a closed candle.
+  Optional: T3 Fast > T3 Slow filter for buys, ATR stop-loss / take-profit,
+  fixed % stop-loss. SPOT only, so the script's SHORT side is never traded:
+  a red SAR only closes the long position.
+
+HMA   ("BOTKO HMA BUY / SELL")
+  BUY  = the HMA turns rising (green) on a closed candle.
+  SELL = the HMA turns falling (red) on a closed candle.
+  Optional fixed % stop-loss.
+
+Both share the AutoTrader interface of VolumeFibStrategy: evaluate,
+exit_decision, mark_buy, mark_sell, refresh_active_positions. Exits are
+stateless: every check recomputes from the REAL entry price of the OKX fill and
+the candles that closed after it, so a restart never loses anything.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Callable
+
+from botko_engine.strategy.indicators import (
+    SOURCES, atr, heikin_ashi, hma, parse_okx_candles, psar, source, t3,
+)
+
+TF_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
+         "1h": 3_600_000, "2h": 7_200_000, "4h": 14_400_000}
+CANDLE_TYPES = ("normal", "heikin_ashi")
+
+
+def hma_state(candles: list[dict], length: int, src: str = "close") -> dict:
+    """HMA colour on the last two closed candles: rising = green, falling = red."""
+    series = hma(source(candles, src), int(length))
+    if len(series) < 3 or series[-1] is None or series[-2] is None or series[-3] is None:
+        return {"ready": False, "value": None, "rising": None, "falling": None,
+                "turned_up": False, "turned_down": False}
+    now, prev, before = series[-1], series[-2], series[-3]
+    rising, falling = now > prev, now < prev
+    return {"ready": True, "value": now, "rising": rising, "falling": falling,
+            "turned_up": rising and not prev > before, "turned_down": falling and not prev < before,
+            "series": series}
+
+
+@dataclass
+class PsarSettings:
+    start: float = 0.043
+    increment: float = 0.043
+    maximum: float = 0.34
+    candle_type: str = "normal"
+    exit_on_red: bool = True
+    t3_filter: bool = False           # buy only while T3 Fast > T3 Slow (script draws it only)
+    t3_fast_len: int = 5
+    t3_slow_len: int = 8
+    t3_alpha: float = 0.7
+    use_atr_risk: bool = False        # script: "Pouzit fixny ATR Stop-Loss / Take-Profit"
+    atr_len: int = 14
+    atr_sl_mult: float = 1.5
+    atr_tp_mult: float = 3.0
+    stop_loss_enabled: bool = True
+    stop_loss_pct: float = 2.0
+
+    def validate(self) -> None:
+        if not 0.001 <= float(self.start) <= 0.5 or not 0.001 <= float(self.increment) <= 0.5:
+            raise ValueError("SAR štart a krok musia byť 0.001 až 0.5.")
+        if not float(self.start) <= float(self.maximum) <= 1:
+            raise ValueError("SAR maximum musí byť aspoň štart a najviac 1.")
+        if str(self.candle_type) not in CANDLE_TYPES:
+            raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
+        if not 1 <= int(self.t3_fast_len) <= 50 or not 1 <= int(self.t3_slow_len) <= 50:
+            raise ValueError("T3 dĺžky musia byť 1 až 50.")
+        if not 0 <= float(self.t3_alpha) <= 1:
+            raise ValueError("T3 alpha musí byť 0 až 1.")
+        if not 1 <= int(self.atr_len) <= 100:
+            raise ValueError("ATR dĺžka musí byť 1 až 100.")
+        if not (self.exit_on_red or self.stop_loss_enabled or self.use_atr_risk):
+            raise ValueError("SAR: zapni aspoň predaj pri červenom SAR, stop-loss alebo ATR stop – "
+                             "obchod nesmie byť bez ochrany.")
+
+
+@dataclass
+class HmaSettings:
+    length: int = 24
+    src: str = "close"
+    candle_type: str = "normal"
+    exit_on_red: bool = True
+    stop_loss_enabled: bool = True
+    stop_loss_pct: float = 2.0
+
+    def validate(self) -> None:
+        if not 2 <= int(self.length) <= 200:
+            raise ValueError("HMA dĺžka musí byť 2 až 200.")
+        if str(self.src) not in SOURCES:
+            raise ValueError("HMA zdroj musí byť close, hl2, hlc3 alebo ohlc4.")
+        if str(self.candle_type) not in CANDLE_TYPES:
+            raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
+        if not (self.exit_on_red or self.stop_loss_enabled):
+            raise ValueError("HMA: zapni aspoň predaj pri červenej HMA alebo stop-loss – "
+                             "obchod nesmie byť bez ochrany.")
+
+
+class _TrendStrategy:
+    STRATEGY_NAME = ""
+    STRATEGY_KEY = ""
+    STRATEGY_ORDER_CLIENT_ID_PREFIX = "BKS"
+
+    def __init__(self, candle_reader: Callable[[str, str, int], dict], settings=None, state_store=None):
+        self.candle_reader = candle_reader
+        self.settings = settings or self.default_settings()
+        self.state_store = state_store
+        self.active_positions: set[str] = set()
+        self.last_sell_candle: dict[str, str] = {}
+        self.last_signal: dict[str, dict] = {}
+        self.dust_checker: Callable[[str, Any], bool] | None = None
+        if state_store is not None and callable(getattr(state_store, "load_strategy_states", None)):
+            for coin, state in state_store.load_strategy_states(self.STRATEGY_NAME).items():
+                if state.get("last_sell_candle"):
+                    self.last_sell_candle[coin] = str(state["last_sell_candle"])
+        self.refresh_active_positions()
+
+    @staticmethod
+    def default_settings():  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    # ----------------------------------------------------------- positions
+    def refresh_active_positions(self) -> None:
+        reader = getattr(self.state_store, "list_strategy_fill_balances", None)
+        if not callable(reader):
+            return
+        active = set()
+        for instrument, quantity in reader(self.STRATEGY_ORDER_CLIENT_ID_PREFIX).items():
+            amount = Decimal(str(quantity))
+            if amount > 0 and not (self.dust_checker and self.dust_checker(str(instrument).upper(), amount)):
+                active.add(str(instrument).split("-")[0].upper())
+        self.active_positions = active
+
+    def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
+        coin = symbol.split("-")[0].upper()
+        if self.state_store is None:
+            self.active_positions.add(coin)
+        else:
+            self.refresh_active_positions()
+
+    def mark_sell(self, symbol: str, candle_ts: str = "") -> None:
+        coin = symbol.split("-")[0].upper()
+        if candle_ts:
+            self.last_sell_candle[coin] = candle_ts
+        if self.state_store is None:
+            self.active_positions.discard(coin)
+        else:
+            self.refresh_active_positions()
+        saver = getattr(self.state_store, "save_strategy_state", None)
+        if callable(saver):
+            saver(self.STRATEGY_NAME, coin, {"last_sell_candle": self.last_sell_candle.get(coin, "")})
+
+    # ------------------------------------------------------------- candles
+    def _candles(self, symbol: str, tf: str) -> list[dict]:
+        response = self.candle_reader(symbol, tf, 300)
+        if not isinstance(response, dict) or response.get("code") not in (None, "0"):
+            return []
+        return [c for c in parse_okx_candles(response.get("data") or []) if c["confirm"] == "1"]
+
+    def _chart(self, real: list[dict]) -> list[dict]:
+        return heikin_ashi(real) if str(self.settings.candle_type) == "heikin_ashi" else real
+
+    # ---------------------------------------------------------- interface
+    def _min_candles(self) -> int:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def _signals(self, chart: list[dict]) -> dict:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def evaluate(self, symbol: str, bar_tf: str = "15m", *, exit_only_for_active: bool = False) -> dict:
+        self.settings.validate()
+        coin = symbol.split("-")[0].upper()
+        tf = str(bar_tf or "15m")
+        real = self._candles(symbol, tf)
+        if len(real) < self._min_candles():
+            return {"symbol": symbol, "signal": "NO_DATA", "buy": False, "sell": False,
+                    "block_reason": "Nedostatok potvrdených sviečok", "signal_candle_ts": "",
+                    "price": None, "strategy": self.STRATEGY_KEY, "rsi": None, "rsi_previous": None}
+        ind = self._signals(self._chart(real))
+        candle_ts = str(real[-1]["ts"])
+        active = coin in self.active_positions
+        block = ""
+        buy = bool(ind["buy"]) and not exit_only_for_active
+        if buy and active:
+            buy, block = False, "Token už je nakúpený"
+        elif buy and self.last_sell_candle.get(coin) == candle_ts:
+            buy, block = False, "Na tejto sviečke bol predaj"
+        elif ind.get("block"):
+            buy, block = False, ind["block"]
+        signal = "HOLD" if active else ("BUY" if buy else ("BLOCKED" if block else "WAIT"))
+        result = {"symbol": symbol, "signal": signal, "buy": buy, "sell": False,
+                  "buy_zone": ind.get("buy_label", "") if buy else "", "block_reason": block,
+                  "signal_note": ind.get("note", ""), "signal_candle_ts": candle_ts,
+                  "price": real[-1]["close"], "timeframe": tf, "strategy": self.STRATEGY_KEY,
+                  "entries_filled": 1 if active else 0, "rsi": None, "rsi_previous": None,
+                  **ind.get("scanner", {})}
+        self.last_signal[coin] = result
+        return result
+
+    def _after_fill(self, candles: list[dict], position, tf: str) -> list[int]:
+        tf_ms = TF_MS.get(tf.lower(), 900_000)
+        opened = int(position.opened_at_ms)
+        return [i for i, c in enumerate(candles) if c["ts"] + tf_ms > opened]
+
+    def _pct_stop(self, entry: float) -> float | None:
+        s = self.settings
+        return entry * (1 - float(s.stop_loss_pct) / 100) if s.stop_loss_enabled else None
+
+
+class PsarStrategy(_TrendStrategy):
+    STRATEGY_NAME = "BOTKO_PSAR_V1"
+    STRATEGY_KEY = "PSAR"
+
+    @staticmethod
+    def default_settings() -> PsarSettings:
+        return PsarSettings()
+
+    def _min_candles(self) -> int:
+        s = self.settings
+        # OKX returns at most 300 candles; every bound stays well below that.
+        return min(250, max(30, int(s.atr_len) * 2 + 5 if s.use_atr_risk else 0,
+                            int(s.t3_slow_len) * 4 + 10 if s.t3_filter else 0))
+
+    def series(self, chart: list[dict]) -> dict:
+        s = self.settings
+        highs, lows, closes = [c["high"] for c in chart], [c["low"] for c in chart], [c["close"] for c in chart]
+        sar = psar(highs, lows, closes, float(s.start), float(s.increment), float(s.maximum))
+        bull = [None if v is None else closes[i] >= v for i, v in enumerate(sar)]
+        return {"sar": sar, "bull": bull, "closes": closes, "highs": highs, "lows": lows}
+
+    def _signals(self, chart: list[dict]) -> dict:
+        s = self.settings
+        data = self.series(chart)
+        sar, bull = data["sar"], data["bull"]
+        now, prev = bull[-1], bull[-2]
+        turned_up = bool(now) and prev is False
+        # T3 is always computed for the scanner; it blocks buys only with t3_filter on.
+        fast = t3(data["closes"], int(s.t3_fast_len), float(s.t3_alpha))
+        slow = t3(data["closes"], int(s.t3_slow_len), float(s.t3_alpha))
+        t3_bull = fast[-1] > slow[-1]
+        block = ""
+        if turned_up and s.t3_filter and not t3_bull:
+            block = "T3 filter: rýchla T3 je pod pomalou"
+        note = f"SAR {'MODRÝ (pod cenou)' if now else 'ČERVENÝ (nad cenou)'} = {sar[-1]:.6g}"
+        if turned_up:
+            note += " · práve sa otočil na modrý"
+        return {"buy": turned_up, "block": block, "buy_label": "SAR modrý", "note": note,
+                "scanner": {"sar_bull": bool(now), "sar_value": sar[-1], "sar_turned": turned_up,
+                            "t3_bull": t3_bull}}
+
+    def exit_decision(self, position, bar_tf: str) -> dict:
+        s = self.settings
+        entry = float(position.average_entry_price)
+        tf = str(bar_tf or "15m")
+        real = self._candles(position.instrument, tf)
+        pct_stop = self._pct_stop(entry)
+        atr_stop = atr_tp = None
+        detail: dict[str, Any] = {"entry": entry, "fixed_stop": pct_stop}
+        if entry <= 0 or len(real) < 3:
+            return {"reason": "", "candle_ts": "", "live_stop": pct_stop, "detail": detail}
+        chart = self._chart(real)
+        after = self._after_fill(real, position, tf)
+        if s.use_atr_risk:
+            # ATR of the signal candle = last candle that closed before the fill.
+            signal_index = (after[0] - 1) if after else len(real) - 1
+            atr_series = atr([c["high"] for c in chart], [c["low"] for c in chart],
+                             [c["close"] for c in chart], int(s.atr_len))
+            value = atr_series[signal_index] if signal_index >= 0 else None
+            if value is not None:
+                atr_stop = entry - value * float(s.atr_sl_mult)
+                atr_tp = entry + value * float(s.atr_tp_mult)
+        stops = [v for v in (pct_stop, atr_stop) if v is not None]
+        live_stop = max(stops) if stops else None
+        detail.update({"atr_stop": atr_stop, "atr_take_profit": atr_tp, "live_stop": live_stop})
+        if not after:
+            return {"reason": "", "candle_ts": "", "live_stop": live_stop,
+                    "live_take_profit": atr_tp, "detail": detail}
+        candle_ts = str(real[-1]["ts"])
+        close = real[-1]["close"]
+        reason = ""
+        if pct_stop is not None and close <= pct_stop:
+            reason = "STOP_LOSS"
+        elif atr_stop is not None and close <= atr_stop:
+            reason = "ATR_STOP"
+        elif s.exit_on_red:
+            bull = self.series(chart)["bull"]
+            if any(bull[i] is False for i in after):
+                reason = "SAR_RED"
+        return {"reason": reason, "candle_ts": candle_ts, "live_stop": live_stop,
+                "live_take_profit": atr_tp, "detail": detail}
+
+
+class HmaStrategy(_TrendStrategy):
+    STRATEGY_NAME = "BOTKO_HMA_V1"
+    STRATEGY_KEY = "HMA"
+
+    @staticmethod
+    def default_settings() -> HmaSettings:
+        return HmaSettings()
+
+    def _min_candles(self) -> int:
+        length = int(self.settings.length)
+        return length + int(length ** 0.5) + 5   # HMA(200) needs ~219 of the 300 OKX candles
+
+    def _signals(self, chart: list[dict]) -> dict:
+        s = self.settings
+        st = hma_state(chart, int(s.length), str(s.src))
+        if not st["ready"]:
+            return {"buy": False, "block": "HMA ešte nemá dosť dát", "note": "",
+                    "scanner": {"hma_rising": None, "hma_value": None}}
+        note = f"HMA({s.length}) {'ZELENÁ (rastie)' if st['rising'] else 'ČERVENÁ (klesá)'} = {st['value']:.6g}"
+        if st["turned_up"]:
+            note += " · práve sa otočila na zelenú"
+        return {"buy": st["turned_up"], "buy_label": "HMA zelená", "note": note,
+                "scanner": {"hma_rising": bool(st["rising"]), "hma_value": st["value"],
+                            "hma_turned": st["turned_up"]}}
+
+    def exit_decision(self, position, bar_tf: str) -> dict:
+        s = self.settings
+        entry = float(position.average_entry_price)
+        tf = str(bar_tf or "15m")
+        real = self._candles(position.instrument, tf)
+        pct_stop = self._pct_stop(entry)
+        detail: dict[str, Any] = {"entry": entry, "fixed_stop": pct_stop}
+        after = self._after_fill(real, position, tf)
+        if entry <= 0 or not after:
+            return {"reason": "", "candle_ts": "", "live_stop": pct_stop, "detail": detail}
+        candle_ts = str(real[-1]["ts"])
+        reason = ""
+        if pct_stop is not None and real[-1]["close"] <= pct_stop:
+            reason = "STOP_LOSS"
+        elif s.exit_on_red:
+            series = hma(source(self._chart(real), str(s.src)), int(s.length))
+            if any(i >= 1 and series[i] is not None and series[i - 1] is not None and series[i] < series[i - 1]
+                   for i in after):
+                reason = "HMA_RED"
+        return {"reason": reason, "candle_ts": candle_ts, "live_stop": pct_stop, "detail": detail}

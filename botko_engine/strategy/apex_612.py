@@ -36,6 +36,12 @@ class Apex612Settings:
     # BUY1 -> BUY2 -> BUY3. Entry n is triggered only by a crossover of zone n
     # and only after entry n-1 has a reconciled fill (see mark_buy).
     entry_mode: str = "A"
+    # HMA trend filter (owner request): RSI zone BUYs are allowed only while the
+    # HMA on the signal candle is rising (green). Exits are never filtered.
+    # Off in the pure APEX port; the bot turns it on (main.py / StrategyProfile).
+    hma_filter_enabled: bool = False
+    hma_filter_len: int = 24
+    hma_filter_source: str = "close"
 
     def validate(self) -> None:
         if not 2 <= int(self.rsi_len) <= 100:
@@ -48,6 +54,10 @@ class Apex612Settings:
             raise ValueError("Nepodporovaný RSI smoothing.")
         if str(self.entry_mode).upper() not in {"A", "B"}:
             raise ValueError("Režim vstupov musí byť A alebo B.")
+        if not 2 <= int(self.hma_filter_len) <= 200:
+            raise ValueError("HMA filter: dĺžka musí byť 2 až 200.")
+        if str(self.hma_filter_source).lower() not in {"close", "hl2", "hlc3", "ohlc4"}:
+            raise ValueError("HMA filter: zdroj musí byť close, hl2, hlc3 alebo ohlc4.")
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -312,6 +322,13 @@ class Apex612Strategy:
                 block = f"Pauza po obchode ({int(cooldown - since)}s)"
             else:
                 buy = True
+        hma_info: dict = {}
+        if s.hma_filter_enabled:
+            hma_info = self._hma_filter(eval_candles)
+            if buy and not hma_info.get("hma_rising"):
+                buy = False
+                block = ("HMA filter: HMA je červená – nákup zakázaný" if hma_info.get("hma_rising") is False
+                         else "HMA filter: nedostatok dát pre HMA")
         if buy and s.rsi_15m_filter_enabled and tf in {"3m", "5m", "8m", "10m"}:
             c15 = self._candles(symbol, "15m")
             if s.rsi_only_confirmed:
@@ -358,6 +375,8 @@ class Apex612Strategy:
         else:
             signal = "WAIT"
         note = f"[{'HA' if s.candle_type == 'heikin_ashi' else 'NORM'}] RSI({s.rsi_len}) {curr:.2f} (pred {prev:.2f}) | BUY>{'/'.join(f'{v:.0f}' for _, v in zones) or 'OFF'} / SELL<{s.rsi_sell_level:.0f}"
+        if hma_info.get("hma_rising") is not None:
+            note += f" | HMA({s.hma_filter_len}) {'ZELENÁ' if hma_info['hma_rising'] else 'ČERVENÁ'}"
         result = {
             "symbol": symbol,
             "signal": signal,
@@ -375,10 +394,28 @@ class Apex612Strategy:
             "entry_mode": str(s.entry_mode).upper(),
             "entries_filled": int(self.entries_filled.get(coin, 0)) if coin in self.active_positions else 0,
             "strategy": "APEX 6.12 RSI 3 ZONES",
+            **hma_info,
         }
         self.last_signal[coin] = result
         self._persist_coin_state(coin)
         return result
+
+    def _hma_filter(self, eval_candles: list) -> dict:
+        """HMA colour on the RSI signal candle (same candles as RSI: normal or HA)."""
+        from botko_engine.strategy.indicators import heikin_ashi, parse_okx_candles
+        from botko_engine.strategy.trend import hma_state
+
+        s = self.settings
+        candles = parse_okx_candles(eval_candles)
+        if s.candle_type == "heikin_ashi":
+            candles = heikin_ashi(candles)
+        try:
+            state = hma_state(candles, int(s.hma_filter_len), str(s.hma_filter_source).lower())
+        except ValueError:
+            state = {"ready": False}
+        if not state.get("ready"):
+            return {"hma_rising": None, "hma_value": None}
+        return {"hma_rising": bool(state["rising"]), "hma_value": state["value"]}
 
     def mark_buy(self, symbol: str, candle_ts: str = "") -> None:
         """Record a BUY only after its OKX fills have been reconciled and stored."""

@@ -19,6 +19,8 @@ from typing import Any
 
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
+from botko_engine.strategy.indicators import SOURCES
+from botko_engine.strategy.trend import CANDLE_TYPES, HmaSettings, PsarSettings
 from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
 PROFILE_KEY = "strategy_profile_v1"
@@ -28,7 +30,7 @@ TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1H", "2H", "4H")
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
 LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA")
 
 
 def _dec(value: Any, name: str, low: str, high: str) -> str:
@@ -118,6 +120,33 @@ class StrategyProfile:
     vf_use_ha_exit: bool = True
     vf_ha_exit_consecutive: int = 2
     vf_fib_stop_enabled: bool = True
+    # HMA filter for the RSI strategy: RSI buys only while the HMA is green
+    hma_filter_enabled: bool = True
+    hma_filter_len: int = 24
+    hma_filter_source: str = "close"
+    # Parabolic SAR strategy (Bjorgum SAR, long only on SPOT)
+    sar_start: str = "0.043"
+    sar_increment: str = "0.043"
+    sar_maximum: str = "0.34"
+    sar_candle_type: str = "normal"
+    sar_exit_on_red: bool = True
+    sar_t3_filter: bool = False
+    sar_t3_fast_len: int = 5
+    sar_t3_slow_len: int = 8
+    sar_t3_alpha: str = "0.7"
+    sar_use_atr_risk: bool = False
+    sar_atr_len: int = 14
+    sar_atr_sl_mult: str = "1.5"
+    sar_atr_tp_mult: str = "3"
+    sar_stop_loss_enabled: bool = True
+    sar_stop_loss_pct: str = "2"
+    # HMA strategy (BOTKO HMA BUY / SELL)
+    hma_len: int = 24
+    hma_source: str = "close"
+    hma_candle_type: str = "normal"
+    hma_exit_on_red: bool = True
+    hma_stop_loss_enabled: bool = True
+    hma_stop_loss_pct: str = "2"
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -136,6 +165,7 @@ class StrategyProfile:
             **{f.name: getattr(apex, f.name) for f in fields(cls) if hasattr(apex, f.name)
                and f.name not in {"entry_mode"}},
             **{f.name: getattr(exits, f.name) for f in fields(cls) if hasattr(exits, f.name)},
+            "hma_filter_enabled": True,
         }
         try:
             return cls.from_dict(raw)
@@ -180,7 +210,16 @@ class StrategyProfile:
             raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
         strategy = str(merged["strategy"]).strip().upper()
         if strategy not in STRATEGIES:
-            raise ValueError("Stratégia musí byť APEX_RSI alebo VOLUME_FIB.")
+            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR alebo HMA.")
+        choices = {}
+        for key, allowed, label in (("hma_filter_source", SOURCES, "HMA filter zdroj"),
+                                    ("hma_source", SOURCES, "HMA zdroj"),
+                                    ("sar_candle_type", CANDLE_TYPES, "SAR sviečky"),
+                                    ("hma_candle_type", CANDLE_TYPES, "HMA sviečky")):
+            value = str(merged[key]).strip().lower()
+            if value not in allowed:
+                raise ValueError(f"{label}: povolené je {', '.join(allowed)}.")
+            choices[key] = value
         vf_mode = str(merged["vf_mode"]).strip().upper()
         if vf_mode not in VF_MODES:
             raise ValueError("Neplatný režim stratégie Objem + Fib.")
@@ -193,6 +232,27 @@ class StrategyProfile:
             raise ValueError("Zdroj Fibonacciho hladín musí byť HA alebo REAL.")
         profile = cls(
             strategy=strategy,
+            **choices,
+            hma_filter_enabled=_bool(merged["hma_filter_enabled"]),
+            hma_filter_len=_int(merged["hma_filter_len"], "HMA filter dĺžka", 2, 200),
+            sar_start=_dec(merged["sar_start"], "SAR štart", "0.001", "0.5"),
+            sar_increment=_dec(merged["sar_increment"], "SAR krok", "0.001", "0.5"),
+            sar_maximum=_dec(merged["sar_maximum"], "SAR maximum", "0.001", "1"),
+            sar_exit_on_red=_bool(merged["sar_exit_on_red"]),
+            sar_t3_filter=_bool(merged["sar_t3_filter"]),
+            sar_t3_fast_len=_int(merged["sar_t3_fast_len"], "T3 rýchla dĺžka", 1, 50),
+            sar_t3_slow_len=_int(merged["sar_t3_slow_len"], "T3 pomalá dĺžka", 1, 50),
+            sar_t3_alpha=_dec(merged["sar_t3_alpha"], "T3 alpha", "0", "1"),
+            sar_use_atr_risk=_bool(merged["sar_use_atr_risk"]),
+            sar_atr_len=_int(merged["sar_atr_len"], "ATR dĺžka", 1, 100),
+            sar_atr_sl_mult=_dec(merged["sar_atr_sl_mult"], "SL násobok ATR", "0.1", "20"),
+            sar_atr_tp_mult=_dec(merged["sar_atr_tp_mult"], "TP násobok ATR", "0.1", "50"),
+            sar_stop_loss_enabled=_bool(merged["sar_stop_loss_enabled"]),
+            sar_stop_loss_pct=_dec(merged["sar_stop_loss_pct"], "SAR stop-loss (%)", "0.3", "25"),
+            hma_len=_int(merged["hma_len"], "HMA dĺžka", 2, 200),
+            hma_exit_on_red=_bool(merged["hma_exit_on_red"]),
+            hma_stop_loss_enabled=_bool(merged["hma_stop_loss_enabled"]),
+            hma_stop_loss_pct=_dec(merged["hma_stop_loss_pct"], "HMA stop-loss (%)", "0.3", "25"),
             vf_mode=vf_mode,
             vf_fast_len=_int(merged["vf_fast_len"], "Rýchla dĺžka objemu", 1, 100),
             vf_slow_len=_int(merged["vf_slow_len"], "Pomalá dĺžka objemu", 2, 200),
@@ -247,6 +307,10 @@ class StrategyProfile:
 
     def check_relations(self) -> None:
         self.volume_fib_settings()  # fast < slow, at least one protection, ...
+        if Decimal(self.sar_maximum) < Decimal(self.sar_start):
+            raise ValueError("SAR maximum musí byť aspoň taký ako SAR štart.")
+        self.psar_settings()
+        self.hma_settings()
         if (self.vf_use_trailing_tp
                 and Decimal(self.vf_ttp_callback_pct) >= Decimal(self.vf_ttp_trigger_pct)):
             raise ValueError("Objem + Fib: odstup trailing TP musí byť menší ako jeho aktivácia.")
@@ -283,6 +347,8 @@ class StrategyProfile:
             rsi_15m_filter_enabled=self.rsi_15m_filter_enabled,
             require_fresh_buy_after_exit=self.require_fresh_buy_after_exit,
             reentry_cooldown_sec=float(self.reentry_cooldown_sec), entry_mode=self.entry_mode,
+            hma_filter_enabled=self.hma_filter_enabled, hma_filter_len=self.hma_filter_len,
+            hma_filter_source=self.hma_filter_source,
         )
         settings.validate()
         return settings
@@ -300,6 +366,27 @@ class StrategyProfile:
             use_trailing_tp=self.vf_use_trailing_tp, ttp_trigger_pct=float(self.vf_ttp_trigger_pct),
             ttp_callback_pct=float(self.vf_ttp_callback_pct), use_ha_exit=self.vf_use_ha_exit,
             ha_exit_consecutive=self.vf_ha_exit_consecutive, fib_stop_enabled=self.vf_fib_stop_enabled,
+        )
+        settings.validate()
+        return settings
+
+    def psar_settings(self) -> PsarSettings:
+        settings = PsarSettings(
+            start=float(self.sar_start), increment=float(self.sar_increment), maximum=float(self.sar_maximum),
+            candle_type=self.sar_candle_type, exit_on_red=self.sar_exit_on_red,
+            t3_filter=self.sar_t3_filter, t3_fast_len=self.sar_t3_fast_len, t3_slow_len=self.sar_t3_slow_len,
+            t3_alpha=float(self.sar_t3_alpha), use_atr_risk=self.sar_use_atr_risk, atr_len=self.sar_atr_len,
+            atr_sl_mult=float(self.sar_atr_sl_mult), atr_tp_mult=float(self.sar_atr_tp_mult),
+            stop_loss_enabled=self.sar_stop_loss_enabled, stop_loss_pct=float(self.sar_stop_loss_pct),
+        )
+        settings.validate()
+        return settings
+
+    def hma_settings(self) -> HmaSettings:
+        settings = HmaSettings(
+            length=self.hma_len, src=self.hma_source, candle_type=self.hma_candle_type,
+            exit_on_red=self.hma_exit_on_red, stop_loss_enabled=self.hma_stop_loss_enabled,
+            stop_loss_pct=float(self.hma_stop_loss_pct),
         )
         settings.validate()
         return settings

@@ -39,8 +39,9 @@ ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                      "1H": 3600, "2H": 7200, "4H": 14400}
 HUNDRED = Decimal("100")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB")
-STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci"}
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA")
+STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci",
+                   "PSAR": "Parabolic SAR", "HMA": "HMA trend"}
 ZERO = Decimal("0")
 
 
@@ -140,7 +141,8 @@ class AutoTrader:
 
     def __init__(self, *, okx, store, order_service, strategy, position_manager, exit_manager,
                  config: AutoTraderConfig, clock: Callable[[], float] = time.time,
-                 env_reader: Callable[[str], bool] = env_flag, volume_fib=None):
+                 env_reader: Callable[[str], bool] = env_flag, volume_fib=None,
+                 extra_strategies: dict | None = None):
         if position_manager.prefixes != ("BKS",):
             raise ValueError("Auto-trader smie spravovať iba strategické BKS pozície.")
         self.okx = okx
@@ -149,6 +151,10 @@ class AutoTrader:
         self.strategies = {"APEX_RSI": strategy}
         if volume_fib is not None:
             self.strategies["VOLUME_FIB"] = volume_fib
+        for key, item in (extra_strategies or {}).items():
+            if key not in STRATEGIES or key == "APEX_RSI":
+                raise ValueError(f"Neznáma stratégia {key}.")
+            self.strategies[key] = item
         self.positions = position_manager
         self.exits = exit_manager
         self.config = config
@@ -225,6 +231,8 @@ class AutoTrader:
             apex = profile.apex_settings(self.apex.settings)
             exits = profile.exit_settings()
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
+            others = {key: getattr(profile, method)() for key, method in
+                      (("PSAR", "psar_settings"), ("HMA", "hma_settings")) if key in self.strategies}
             locked = []
             if config.timeframe != self.config.timeframe:
                 locked.append("timeframe")
@@ -241,6 +249,8 @@ class AutoTrader:
             self.apex.settings = apex
             if volume_fib is not None:
                 self.strategies["VOLUME_FIB"].settings = volume_fib
+            for key, settings in others.items():
+                self.strategies[key].settings = settings
             self.exits.settings = exits
         finally:
             self._cycle_lock.release()
@@ -275,6 +285,10 @@ class AutoTrader:
                         "volume_bullish": ev.get("volume_bullish"), "volume_crossover": ev.get("volume_crossover"),
                         "above_ema": ev.get("above_ema"), "fib_target": ev.get("fib_target"),
                         "oscillator": ev.get("oscillator"), "signal_line": ev.get("signal_line"),
+                        "hma_rising": ev.get("hma_rising"), "hma_value": ev.get("hma_value"),
+                        "hma_turned": ev.get("hma_turned"), "sar_bull": ev.get("sar_bull"),
+                        "sar_value": ev.get("sar_value"), "sar_turned": ev.get("sar_turned"),
+                        "t3_bull": ev.get("t3_bull"),
                     })
                 except Exception as exc:
                     row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
@@ -299,7 +313,10 @@ class AutoTrader:
                 rows.append(row)
             self.last_scan = {
                 "updated_at_ms": started, "timeframe": self.config.timeframe,
-                "candle_type": str(settings.candle_type) if is_apex else "heikin_ashi",
+                "candle_type": (str(settings.candle_type) if is_apex else
+                                str(getattr(self.strategy.settings, "candle_type", "heikin_ashi"))),
+                "hma_filter": ({"enabled": bool(settings.hma_filter_enabled), "length": int(settings.hma_filter_len)}
+                               if is_apex else None),
                 "strategy": str(self.config.strategy),
                 "strategy_label": STRATEGY_LABELS.get(str(self.config.strategy), ""),
                 "zones": zones, "sell_level": float(settings.rsi_sell_level),
@@ -465,9 +482,14 @@ class AutoTrader:
             decision = decide(position, self.config.timeframe)
             if decision.get("reason"):
                 return str(decision["reason"]), str(decision.get("candle_ts") or "")
-            live_stop = decision.get("live_stop")
-            if live_stop is not None and self._book(instrument)["bid"] <= Decimal(str(live_stop)):
+            live_stop, take_profit = decision.get("live_stop"), decision.get("live_take_profit")
+            if live_stop is None and take_profit is None:
+                return "", ""
+            bid = self._book(instrument)["bid"]
+            if live_stop is not None and bid <= Decimal(str(live_stop)):
                 return "LIVE_STOP", str(decision.get("candle_ts") or "")
+            if take_profit is not None and bid >= Decimal(str(take_profit)):
+                return "TAKE_PROFIT", str(decision.get("candle_ts") or "")
             return "", ""
         stop = position.average_entry_price * (HUNDRED - self.exits.settings.stop_loss_pct) / HUNDRED
         candle_ts = ""
