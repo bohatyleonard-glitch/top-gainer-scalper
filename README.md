@@ -10,10 +10,12 @@ This build is a development integration package based on Botko Engine v1.0 and t
 - Strategy module has no access to the order service and cannot submit orders. `BOTKO_ORDER_EXECUTION_ENABLED` remains `0` by default.
 
 ## Important differences / not yet ported
-- This is the **RSI signal layer only**. APEX's position lifecycle and exit monitor (stop-loss, candle-wick stop, TTP/lock/trailing, position sizing, parallel trade limits, partial-fill recovery and sell execution) have not yet been connected to Botko's order/accounting lifecycle.
+- This remains a **signal-and-risk-management integration build**. Position accounting and protective exit decisions are now connected in read-only/preview mode; automated position scanning, execution of exit decisions, candle-wick lookback, partial-exit recovery and full sell lifecycle are not yet enabled.
 - The supplied APEX 6.12 file does not contain a working HMA calculation in the strategy evaluator. HMA is therefore not silently invented or enabled here.
 - APEX UI settings persistence, scanner loop, Telegram actions and dashboard are not copied. Botko dashboard remains the Botko dashboard.
 - The Botko order service currently supports guarded limit IOC orders; this integration does not translate an APEX BUY/SELL signal into an order.
+- `PositionManager` now rebuilds Botko-owned open positions from reconciled BKO/BKS fills (net base quantity and USDC fee-aware remaining cost). `GET /api/positions` exposes the read-only DEMO position list.
+- `ExitManager` now evaluates confirmed OKX candles using SL 2.55%, BE activation 0.50% / reserve 0.45%, and trailing activation 0.75% / gap 0.35%. Its peak/candle state is persisted in the existing SQLite strategy-state table. `POST /api/positions/exit-preview` returns a decision only; it never submits a SELL.
 - Public candles are read through the configured OKX EEA API client; no private DEMO credentials are sent with market-candle requests. Private account and order calls remain DEMO-signed with `x-simulated-trading: 1`.
 
 ## Strategy defaults configured for Botko – APEX 6.12
@@ -41,11 +43,16 @@ The Botko dashboard has been deployed to Render and connected to the OKX DEMO ac
 
 ## Required next phase before any automated DEMO trading
 1. Add parity tests comparing APEX and Botko signals on the same recorded OKX candle fixtures.
-2. Port position lifecycle and protective exits into the Botko engine without allowing strategy code to place orders directly.
-3. Add a dedicated execution adapter for the intended order types and reconcile every order by `ordId`, `clOrdId` and individual `tradeId` fills.
+2. Complete position lifecycle integration: verify restart recovery, partial exits, and Botko-owned versus external OKX balances.
+3. Connect exit decisions to a dedicated SELL execution adapter, with a durable exit intent and no duplicate SELL after an unknown POST outcome.
 4. Test partial fills, timeout/unknown POST outcomes, restart recovery, duplicate prevention, fee-in-base and fee-in-quote cases.
 5. Validate monthly CSV against actual OKX DEMO history and the intended Blockpit import format.
 6. Run a supervised OKX DEMO end-to-end test before considering any further activation.
 
 ## Environment
 Copy `.env.example` to `.env` and set the DEMO credentials and dashboard credentials. For Render, mount persistent disk and set `BOTKO_DB_PATH=/var/data/botko_engine.sqlite3`. Keep `BOTKO_MODE=DEMO` and `BOTKO_ORDER_EXECUTION_ENABLED=0`.
+
+
+### Protective exit preview — OHLC safety
+
+The DEMO Exit Manager evaluates each confirmed candle against the protective stop derived from the peak known before that candle. A candle's own high is applied only to the next confirmed candle because OHLC data does not reveal whether the high occurred before or after the low. The endpoint is a decision preview only and never submits a SELL order.
