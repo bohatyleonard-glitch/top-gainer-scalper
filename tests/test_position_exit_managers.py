@@ -102,12 +102,14 @@ class ExitManagerTests(unittest.TestCase):
         self.assertEqual(third.action, "EXIT_SIGNAL")
         self.assertEqual(third.reason, "TRAILING_TTP")
 
-    def test_unconfirmed_and_duplicate_candles_are_rejected(self):
+    def test_unconfirmed_candle_rejected_and_duplicate_is_idempotent(self):
         with self.assertRaisesRegex(ValueError, "potvrdené"):
             self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5", "0"))
-        self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+        first = self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+        repeated = self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+        self.assertEqual(first.as_dict(), repeated.as_dict())
         with self.assertRaisesRegex(ValueError, "staršiu"):
-            self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+            self.manager.evaluate(self.position, self.candle(1500, "100", "99", "99.5"))
 
 
 if __name__ == "__main__":
