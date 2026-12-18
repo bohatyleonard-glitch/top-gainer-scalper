@@ -4,10 +4,10 @@ on:
   pull_request:
     branches:
       - main
-      - botko-atomic-buy-reservations
   push:
     branches:
       - main
+      - botko-atomic-buy-reservations
   workflow_dispatch:
 
 permissions:
