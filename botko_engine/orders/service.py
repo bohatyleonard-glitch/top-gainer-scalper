@@ -142,6 +142,7 @@ class OrderService:
 
         quantities = self.state_store.list_botko_position_balances()
         position_values: dict[str, Decimal] = {}
+        market_prices: dict[str, Decimal] = {}
         for pair, quantity_text in quantities.items():
             quantity = _d(quantity_text, "net_base_qty")
             ticker = self.okx.get_ticker(pair)
@@ -149,7 +150,17 @@ class OrderService:
             if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != pair:
                 raise ValueError(f"Nie je možné overiť aktuálnu cenu otvorenej pozície {pair}; BUY je zablokovaný.")
             last_price = _d(rows[0].get("last"), f"{pair}.last")
+            market_prices[pair] = last_price
             position_values[pair] = quantity * last_price
+
+        # Include the requested pair even when it is currently flat. The store
+        # re-reads the fill ledger under its write lock before accepting the reservation.
+        if instrument not in market_prices:
+            ticker = self.okx.get_ticker(instrument)
+            rows = ticker.get("data") or []
+            if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
+                raise ValueError(f"Nie je možné overiť aktuálnu cenu {instrument}; BUY je zablokovaný.")
+            market_prices[instrument] = _d(rows[0].get("last"), f"{instrument}.last")
 
         current_total = sum(position_values.values(), Decimal("0"))
         current_position = position_values.get(instrument, Decimal("0"))
@@ -168,9 +179,7 @@ class OrderService:
         if current_total + proposed_quote > capital:
             raise ValueError("BUY by prekročil pridelený kapitál Botka.")
         return {
-            "current_total": current_total,
-            "current_position": current_position,
-            "open_instruments": list(position_values),
+            "market_prices": {pair: _fmt(price) for pair, price in market_prices.items()},
         }
 
     def _submit_limit_ioc(self, *, instrument: str, side: str, size: str, price: str) -> dict:
@@ -228,9 +237,7 @@ class OrderService:
                 self.state_store.create_buy_order_intent_with_reservation(
                     client_order_id=client_id, instrument=instrument,
                     quote_amount=_fmt(quote_value),
-                    current_total=_fmt(risk_snapshot["current_total"]),
-                    current_position=_fmt(risk_snapshot["current_position"]),
-                    open_instruments=risk_snapshot["open_instruments"],
+                    market_prices=risk_snapshot["market_prices"],
                     created_at_ms=created_at_ms,
                 )
             else:
