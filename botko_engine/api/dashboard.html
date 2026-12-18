@@ -6,9 +6,9 @@
 <style>
 :root{color-scheme:dark;--bg:#05070c;--bg2:#0a0e17;--panel:#0d121c;--panel2:#111827;--line:#1b2433;--line2:#263247;
 --text:#e8eef9;--muted:#7d8ba3;--dim:#56627a;--green:#1fe0a0;--green2:#0b3d2e;--red:#ff4d6d;--red2:#3d1220;
---amber:#ffb547;--amber2:#3a2a0e;--cyan:#38d4ff;--violet:#9b8cff;--mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace}
+--amber:#ffb547;--amber2:#3a2a0e;--cyan:#38d4ff;--accent:#ff8a3d;--accent2:#2a1608;--violet:#9b8cff;--mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace}
 *{box-sizing:border-box}html,body{margin:0}
-body{background:radial-gradient(1200px 500px at 85% -10%,rgba(56,212,255,.10),transparent 60%),radial-gradient(900px 400px at -10% 10%,rgba(31,224,160,.07),transparent 60%),var(--bg);
+body{background:radial-gradient(900px 380px at 90% -12%,rgba(255,138,61,.09),transparent 60%),var(--bg);
 color:var(--text);font:14px/1.45 Inter,"Segoe UI",Roboto,Arial,sans-serif;min-height:100vh}
 .num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .up{color:var(--green)}.down{color:var(--red)}.warn{color:var(--amber)}.muted{color:var(--muted)}
@@ -17,7 +17,7 @@ color:var(--text);font:14px/1.45 Inter,"Segoe UI",Roboto,Arial,sans-serif;min-he
 .topbar-in{max-width:1440px;margin:auto;padding:12px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:11px;margin-right:auto}
 .logo{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:900;color:#04140e;
-background:linear-gradient(135deg,var(--green),var(--cyan));box-shadow:0 0 22px rgba(31,224,160,.35)}
+background:linear-gradient(135deg,#ffb36b,var(--accent));box-shadow:0 0 22px rgba(255,138,61,.35)}
 .brand h1{margin:0;font-size:16px;letter-spacing:.16em}.brand small{display:block;color:var(--muted);font-size:10.5px;letter-spacing:.14em}
 .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);font-size:11.5px;font-weight:700;letter-spacing:.06em;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
@@ -29,20 +29,24 @@ background:linear-gradient(135deg,var(--green),var(--cyan));box-shadow:0 0 22px 
 .wrap{max-width:1440px;margin:auto;padding:18px 20px 40px}
 .kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:14px}
 .kpi{background:linear-gradient(165deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:14px 15px;position:relative;overflow:hidden}
-.kpi:after{content:"";position:absolute;inset:auto -30% -60% auto;width:120px;height:120px;border-radius:50%;background:radial-gradient(circle,rgba(56,212,255,.07),transparent 70%)}
+.kpi:before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:2px;border-radius:2px;background:var(--accent);opacity:.7}
 .kpi .k{font-size:10.5px;color:var(--muted);font-weight:800;letter-spacing:.13em}
 .kpi .v{font-family:var(--mono);font-size:22px;font-weight:700;margin:8px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .s{font-size:11.5px;color:var(--muted)}
+.full{display:flex;flex-direction:column;gap:14px;margin-bottom:14px;min-width:0}
+#scanner td{padding:8px 9px}#scanner th{padding:8px 9px}
+#scanner td.wrap-txt{white-space:normal;min-width:120px;max-width:230px;font-size:12.5px}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;align-items:start}
 .col{display:flex;flex-direction:column;gap:14px;min-width:0}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .ph{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 15px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.015),transparent)}
-.ph h3{margin:0;font-size:12px;letter-spacing:.14em;font-weight:800}
+.ph h3{margin:0;font-size:12px;letter-spacing:.14em;font-weight:800;display:flex;align-items:center;gap:8px}
+.ph h3:before{content:"";width:3px;height:13px;border-radius:2px;background:var(--accent)}
 .ph .tag{font-size:10.5px;color:var(--muted);letter-spacing:.08em}
 .pb{padding:14px 15px}
 .btn{border:1px solid var(--line2);background:#121a28;color:#cfe3ff;border-radius:9px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;letter-spacing:.04em}
-.btn:hover{background:#182338}.btn:disabled{opacity:.5;cursor:not-allowed}
-.btn.go{background:linear-gradient(135deg,#0f5a43,#0c4a5c);border-color:#1f8f6d;color:#d8fff1}
+.btn:hover{background:#182338;border-color:var(--accent)}.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.go{background:linear-gradient(135deg,#ff9a52,#f06a1d);border-color:#ff9a52;color:#1b0b02}
 .btn.go:hover{filter:brightness(1.15)}
 .btn.kill{background:#3b0f1b;border-color:#8a2a3f;color:#ffd1db}.btn.kill:hover{background:#561526}
 .btn.sm{padding:6px 9px;font-size:11px}
@@ -50,7 +54,7 @@ background:linear-gradient(135deg,var(--green),var(--cyan));box-shadow:0 0 22px 
 table{width:100%;border-collapse:collapse}
 th{font-size:10.5px;color:var(--muted);text-align:left;font-weight:800;letter-spacing:.1em;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:10px 12px;border-bottom:1px solid rgba(27,36,51,.6);white-space:nowrap}
-tr:last-child td{border-bottom:0}tbody tr:hover{background:rgba(56,212,255,.03)}
+tr:last-child td{border-bottom:0}tbody tr:hover{background:rgba(255,138,61,.05)}
 td.r,th.r{text-align:right}
 .tbl{overflow-x:auto}
 .empty{padding:22px 15px;color:var(--muted);text-align:center;font-size:13px}
@@ -106,7 +110,7 @@ body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sa
 .movers{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:0 16px 8px}
 .movers .mvh{font:800 11px var(--mono);letter-spacing:.08em;margin:4px 0 6px}
 @media(max-width:900px){.movers{grid-template-columns:1fr}}
-.allst{display:flex;gap:4px;flex-wrap:wrap;min-width:200px;max-width:260px}
+.allst{display:flex;gap:4px;flex-wrap:wrap;min-width:150px;max-width:210px}
 .allst .st{font:600 10px var(--mono);padding:3px 6px;border-radius:6px;white-space:nowrap;cursor:help;opacity:.8}
 .allst .st b{font-weight:800;margin-right:2px}.allst .st.act{opacity:1;outline:1.5px solid currentColor;outline-offset:1px}
 .hmaf{margin-top:10px;padding-top:10px;border-top:1px dashed #23324a}
@@ -152,8 +156,7 @@ details.adv[open] summary{margin-bottom:10px}
   <div class="kpi"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" id="auto-state">OFF</div><div class="s" id="auto-state-hint">DEMO auto-trader je vypnutý</div></div>
  </section>
 
- <div class="grid">
-  <div class="col">
+<div class="full">
    <section class="panel">
     <div class="ph"><h3>OTVORENÉ POZÍCIE</h3><span class="tag">AUTO = stratégia (BKS) · MANUAL = ručné (BKO)</span></div>
     <div class="tbl"><table><thead><tr><th>PÁR</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">VSTUP</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">P&amp;L</th><th class="r">OTVORENÉ</th><th class="r">AKCIA</th></tr></thead>
@@ -168,18 +171,6 @@ details.adv[open] summary{margin-bottom:10px}
      <div class="help">Ručne kúpenú pozíciu potom stráži bot podľa vybranej stratégie (stop-loss a predaj). Ktorúkoľvek pozíciu môžeš kedykoľvek predať tlačidlom PREDAŤ v tabuľke vyššie.</div>
      <div class="alert" id="man-alert"></div>
     </div>
-   </section>
-
-   <section class="panel" id="movers">
-    <div class="ph"><h3>TOP POHYBY · OKX LIVE SPOT · 24 H</h3>
-     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="mv-meta">—</span>
-      <select id="mv-quote" onchange="loadMovers(true)" aria-label="Mena"><option>USDC</option><option>USDT</option></select>
-      <button class="btn sm" onclick="loadMovers(true)">OBNOVIŤ ↻</button></div></div>
-    <div class="movers">
-     <div><div class="mvh up">▲ NAJVIAC RASTÚ</div><div class="tbl"><table><thead><tr><th>#</th><th>PÁR</th><th class="r">24H</th><th class="r">CENA</th><th class="r">OBJEM 24H</th></tr></thead><tbody id="mv-gainers"><tr><td colspan="5" class="empty">Načítavam…</td></tr></tbody></table></div></div>
-     <div><div class="mvh down">▼ NAJVIAC KLESAJÚ</div><div class="tbl"><table><thead><tr><th>#</th><th>PÁR</th><th class="r">24H</th><th class="r">CENA</th><th class="r">OBJEM 24H</th></tr></thead><tbody id="mv-losers"><tr><td colspan="5" class="empty">Načítavam…</td></tr></tbody></table></div></div>
-    </div>
-    <div class="pb" style="padding-top:0"><div class="help">Iba čítanie skutočného trhu OKX, nič sa nekupuje. Zmena za posledných 24 h, bez stablecoinov a bez párov s objemom pod 50 000. Značka BOT = pár je v zozname bota (dá sa obchodovať a ručne kúpiť).</div><div class="msg" id="mv-msg"></div></div>
    </section>
 
    <section class="panel" id="scanner">
@@ -197,7 +188,22 @@ details.adv[open] summary{margin-bottom:10px}
      <div class="help">CENA · DEMO: „DEMO OK“ = DEMO burza sedí so skutočným trhom, test je spoľahlivý. „DEMO ≠ LIVE“ = DEMO cena je iná, bot tam nekúpi a predaj môže byť horší ako na grafe. Čísla: o koľko je nákup drahší / predaj lacnejší ako na grafe. VŠETKY STRATÉGIE: orámovaná značka = stratégia, podľa ktorej bot obchoduje. Ostatné sú iba na porovnanie, bot podľa nich nenakupuje. Po podržaní myši na značke uvidíš detail.</div></div>
    </section>
 
+   <section class="panel" id="movers">
+    <div class="ph"><h3>TOP POHYBY · OKX LIVE SPOT · 24 H</h3>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="mv-meta">—</span>
+      <select id="mv-quote" onchange="loadMovers(true)" aria-label="Mena"><option>USDC</option><option>USDT</option></select>
+      <button class="btn sm" onclick="loadMovers(true)">OBNOVIŤ ↻</button></div></div>
+    <div class="movers">
+     <div><div class="mvh up">▲ NAJVIAC RASTÚ</div><div class="tbl"><table><thead><tr><th>#</th><th>PÁR</th><th class="r">24H</th><th class="r">CENA</th><th class="r">OBJEM 24H</th></tr></thead><tbody id="mv-gainers"><tr><td colspan="5" class="empty">Načítavam…</td></tr></tbody></table></div></div>
+     <div><div class="mvh down">▼ NAJVIAC KLESAJÚ</div><div class="tbl"><table><thead><tr><th>#</th><th>PÁR</th><th class="r">24H</th><th class="r">CENA</th><th class="r">OBJEM 24H</th></tr></thead><tbody id="mv-losers"><tr><td colspan="5" class="empty">Načítavam…</td></tr></tbody></table></div></div>
+    </div>
+    <div class="pb" style="padding-top:0"><div class="help">Iba čítanie skutočného trhu OKX, nič sa nekupuje. Zmena za posledných 24 h, bez stablecoinov a bez párov s objemom pod 50 000. Značka BOT = pár je v zozname bota (dá sa obchodovať a ručne kúpiť).</div><div class="msg" id="mv-msg"></div></div>
+   </section>
 
+
+</div>
+ <div class="grid">
+  <div class="col">
    <section class="panel" id="strategy-editor">
     <div class="ph"><h3>NASTAVENIA STRATÉGIE</h3><span class="tag" id="sp-tag">APEX 6.12</span></div>
     <div class="pb">
@@ -548,7 +554,7 @@ function renderScanner(){
   tr.appendChild(allStratCell(r));
   if(scanData.strategy==='PSAR'||scanData.strategy==='HMA'){
    const sar=scanData.strategy==='PSAR';
-   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:190px';
+   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:150px';
    const up=sar?r.sar_bull:r.hma_rising, turned=sar?r.sar_turned:r.hma_turned;
    if(up==null){w.textContent='—';}
    else{w.appendChild(badge(sar?(up?'SAR MODRÝ':'SAR ČERVENÝ'):(up?'HMA ZELENÁ':'HMA ČERVENÁ'),up?'b-buy':'b-sell'));
@@ -556,26 +562,26 @@ function renderScanner(){
     if(sar&&r.t3_bull!=null)w.appendChild(badge(r.t3_bull?'T3 ▲':'T3 ▼',r.t3_bull?'b-buy':'b-wait'));}
    c.appendChild(w);tr.appendChild(c);
    const lvl=sar?r.sar_value:r.hma_value;
-   tr.appendChild(td(r.position?(sar?'drží · predaj pri červenom SAR / SL':'drží · predaj pri červenej HMA / SL'):(r.signal==='BUY'?'nákupný signál':(up==null?'čaká':(up?(sar?'modrý · čaká na nové otočenie':'zelená · čaká na nové otočenie'):(sar?'červený · čaká na otočenie na modrý':'červená · čaká na otočenie na zelenú')))+(lvl!=null?' · '+smart(lvl):'')),'muted'));
+   tr.appendChild(td(r.position?(sar?'drží · predaj pri červenom SAR / SL':'drží · predaj pri červenej HMA / SL'):(r.signal==='BUY'?'nákupný signál':(up==null?'čaká':(up?(sar?'modrý · čaká na nové otočenie':'zelená · čaká na nové otočenie'):(sar?'červený · čaká na otočenie na modrý':'červená · čaká na otočenie na zelenú')))+(lvl!=null?' · '+smart(lvl):'')),'muted wrap-txt'));
    tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
-   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down':'muted'));
+   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down wrap-txt':'muted wrap-txt'));
    body.appendChild(tr);return;}
   if(scanData.strategy==='VOLUME_FIB'){
-   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:190px';
+   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:150px';
    if(r.volume_bullish==null){w.textContent='—';}
    else{w.appendChild(badge(r.volume_bullish?'OBJEM SILNÝ':'OBJEM SLABÝ',r.volume_bullish?'b-buy':'b-wait'));
     if(r.volume_crossover)w.appendChild(badge('PREKRÍŽENIE','b-hold'));
     w.appendChild(badge(r.above_ema?'NAD EMA':'POD EMA',r.above_ema?'b-buy':'b-wait'));}
    c.appendChild(w);tr.appendChild(c);
-   tr.appendChild(td(r.position?'drží · predaj podľa SL / TS / TTP / HA':(r.signal==='BUY'?'nákupný signál':(r.fib_target!=null?'Fib hladina '+smart(r.fib_target):'čaká')),'muted'));
+   tr.appendChild(td(r.position?'drží · predaj podľa SL / TS / TTP / HA':(r.signal==='BUY'?'nákupný signál':(r.fib_target!=null?'Fib hladina '+smart(r.fib_target):'čaká')),'muted wrap-txt'));
    tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
-   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down':'muted'));
+   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down wrap-txt':'muted wrap-txt'));
    body.appendChild(tr);return;}
-  const rc=document.createElement('td');const wrap=document.createElement('div');wrap.className='rsi';wrap.style.minWidth='190px';
+  const rc=document.createElement('td');const wrap=document.createElement('div');wrap.className='rsi';wrap.style.minWidth='150px';
   const val=document.createElement('span');val.className='num';val.style.minWidth='58px';
   const v=Number(r.rsi), pv=Number(r.rsi_previous);
   val.textContent=Number.isFinite(v)?v.toFixed(1):'—';
@@ -588,11 +594,11 @@ function renderScanner(){
   wrap.appendChild(val);wrap.appendChild(bar);
   if(r.hma_rising!=null)wrap.appendChild(badge(r.hma_rising?'HMA ▲':'HMA ▼',r.hma_rising?'b-buy':'b-sell'));
   rc.appendChild(wrap);tr.appendChild(rc);
-  tr.appendChild(td(zoneAdvice(r,zones,sell,sellOn),'muted'));
+  tr.appendChild(td(zoneAdvice(r,zones,sell,sellOn),'muted wrap-txt'));
   tr.appendChild(priceCell(r));
   if(r.position){const p=r.position;const c=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));c.title='Vstup '+smart(p.entry_price)+' · množstvo '+p.quantity;tr.appendChild(c);}
   else tr.appendChild(td('—','r muted'));
-  tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down':'muted'));
+  tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down wrap-txt':'muted wrap-txt'));
   body.appendChild(tr);});
  const n=(scanData.rows||[]).length;$('scan-count').textContent=n;
  $('scan-ind-head').textContent={VOLUME_FIB:'OBJEM · EMA',PSAR:'SAR · T3',HMA:'HMA'}[scanData.strategy]||((scanData.hma_filter&&scanData.hma_filter.enabled)?'RSI A ZÓNY · HMA FILTER':'RSI A ZÓNY');
