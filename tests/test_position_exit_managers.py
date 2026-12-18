@@ -41,6 +41,13 @@ class PositionManagerTests(unittest.TestCase):
         self.assertEqual(position.quantity, Decimal("0.6"))
         self.assertEqual(position.remaining_cost_usdc, Decimal("60"))
 
+    def test_same_timestamp_numeric_trade_ids_are_sorted_numerically(self):
+        # OKX trade IDs are numeric strings: lexical ordering would put "10"
+        # before "2" and replay this SELL before its BUY.
+        self.add_fill("buy", "0.1", "100", "0.1", ts=1000, trade="2")
+        self.add_fill("sell", "0.1", "110", "0.1", ts=1000, trade="10")
+        self.assertEqual(self.manager.list_open_positions(), [])
+
     def test_foreign_fills_are_excluded(self):
         fill = ExecutionFill(
             exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
