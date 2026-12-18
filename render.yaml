@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    startCommand: python main.py
     healthCheckPath: /health
     disk:
       name: botko-engine-data
@@ -15,6 +15,14 @@ services:
         value: DEMO
       - key: BOTKO_ORDER_EXECUTION_ENABLED
         value: "0"
+      - key: BOTKO_MARKET_TYPE
+        value: SPOT
+      - key: BOTKO_QUOTE_CURRENCY
+        value: USDC
+      - key: OKX_USE_DEMO
+        value: "true"
+      - key: OKX_DEMO_BASE_URL
+        value: https://eea.okx.com
       - key: BOTKO_CAPITAL_USDC
         value: "1000"
       - key: BOTKO_MAX_ORDER_USDC
