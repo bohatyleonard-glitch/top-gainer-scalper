@@ -203,8 +203,9 @@ class OrderService:
             raise ValueError(f"Objem objednávky je pod minimálnou hodnotou {min_notional} USDC.")
         if quote_value > self.max_quote_per_order:
             raise ValueError(f"Objednávka prekračuje DEMO limit {self.max_quote_per_order} USDC.")
+        risk_snapshot = None
         if side == "buy":
-            self._validate_portfolio_risk(instrument, quote_value)
+            risk_snapshot = self._validate_portfolio_risk(instrument, quote_value)
 
         # Validate spendable funds before submitting. Reserve a small fee buffer for BUY.
         base, _quote = instrument.split("-", 1)
@@ -222,7 +223,8 @@ class OrderService:
         created_at_ms = int(time.time() * 1000)
         if self.state_store is not None:
             if side == "buy":
-                risk_snapshot = self._validate_portfolio_risk(instrument, quote_value)
+                if risk_snapshot is None:
+                    raise ValueError("BUY risk snapshot is missing; order is blocked.")
                 self.state_store.create_buy_order_intent_with_reservation(
                     client_order_id=client_id, instrument=instrument,
                     quote_amount=_fmt(quote_value),
