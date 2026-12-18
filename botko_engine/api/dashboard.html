@@ -1164,7 +1164,7 @@ function renderOptimizer(st){
   tr.appendChild(td(String(i+1)+(i===0&&x.verified?' ★':''),'num'));
   const c=document.createElement('td');c.appendChild(badge(STRAT_SHORT[x.strategy]||x.strategy,x.verified?'b-buy':'b-wait'));
   if(x.verified){const v=document.createElement('small');v.className='up';v.textContent=' ✓ OVERENÉ';c.appendChild(v);}tr.appendChild(c);
-  const l=td(x.label,'wrap-txt');l.title=Object.entries(x.settings||{}).map(([k,v])=>(SP_LABELS[k]||k)+': '+spShowK(k,v)).join('\n');tr.appendChild(l);
+  const l=td(x.label+(x.trades===0?' · nekúpila nič (trh nesplnil podmienky)':''),'wrap-txt'+(x.trades===0?' muted':''));l.title=Object.entries(x.settings||{}).map(([k,v])=>(SP_LABELS[k]||k)+': '+spShowK(k,v)).join('\n');tr.appendChild(l);
   tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
   tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.search_pct));tr.appendChild(pctCell(x.check_pct));
   tr.appendChild(td(x.profit_factor==null?'—':String(x.profit_factor),'r num'));tr.appendChild(td(x.max_drawdown_pct==null?'—':'-'+num(x.max_drawdown_pct,1)+' %','r num'));
