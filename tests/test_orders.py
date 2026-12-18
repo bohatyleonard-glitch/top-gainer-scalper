@@ -339,6 +339,23 @@ class OrderReservationTests(unittest.TestCase):
                 created_at_ms=2000,
             )
 
+    def test_pending_reservation_counts_toward_maximum_open_positions(self):
+        self.store.save_engine_settings({
+            "capital_usdc": "100", "max_order_usdc": "100",
+            "max_position_usdc": "100", "max_exposure_usdc": "100",
+            "max_open_positions": "1",
+        }, 2000)
+        self.reserve("BKO_FIRST_PAIR", pair="BTC-USDC", amount="10")
+        with self.assertRaisesRegex(ValueError, "maximálny počet pozícií"):
+            self.reserve("BKO_SECOND_PAIR", pair="ETH-USDC", amount="10")
+
+    def test_rejected_order_releases_reservation(self):
+        self.reserve("BKO_REJECTED")
+        self.store.update_order_intent(
+            "BKO_REJECTED", status="REJECTED", error_code="51000", updated_at_ms=2000
+        )
+        self.assertEqual(self.store.active_order_reservations(), [])
+
     def test_unknown_order_keeps_capacity_reserved(self):
         self.reserve("BKO_UNKNOWN")
         self.store.update_order_intent(
