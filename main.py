@@ -848,6 +848,51 @@ def _scanner_payload() -> dict[str, Any]:
             "available": _autotrader is not None, "error": _runtime_status.get("scanner_error")}
 
 
+_backtest_service = None
+BACKTEST_FEE_PCT = 0.1   # OKX SPOT taker fee (regular tier), charged on BUY and SELL
+
+
+class BacktestRequest(BaseModel):
+    days: int = 7
+
+
+def _backtest_factories() -> dict:
+    """Fresh copies of the bot's strategies with the owner's current settings."""
+    import copy
+    factories = {}
+    for key, strategy in _autotrader.strategies.items():
+        settings = copy.deepcopy(strategy.settings)
+        factories[key] = (lambda cls, st: (lambda: cls(lambda *a: {}, copy.deepcopy(st))))(type(strategy), settings)
+    return factories
+
+
+@app.get("/api/backtest")
+def backtest_status(_: str = Depends(require_dashboard_auth)):
+    state = _backtest_service.snapshot() if _backtest_service is not None else {"status": "idle"}
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/backtest/run")
+def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_auth)):
+    """Replay every strategy on past LIVE candles of all scanner pairs. Read-only, never orders."""
+    global _backtest_service
+    if _autotrader is None or _client is None:
+        raise HTTPException(status_code=503, detail="Bot nie je pripravený (chýba OKX klient alebo úložisko).")
+    from botko_engine.backtest.service import BacktestService
+    if _backtest_service is None:
+        _backtest_service = BacktestService(_client)
+    try:
+        state = _backtest_service.start(
+            pairs=_scanner_pairs(), timeframe=_autotrader.config.timeframe, bar=okx_bar(_autotrader.config.timeframe),
+            days=int(request.days), factories=_backtest_factories(),
+            exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
 _top_movers_cache: dict[str, tuple[float, dict]] = {}
 
 
