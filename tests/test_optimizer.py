@@ -46,5 +46,21 @@ class OptimizerTests(unittest.TestCase):
         self.assertIn("HMA", out["best_per_strategy"])
 
 
+class RankingTests(unittest.TestCase):
+    def test_candidate_without_trades_goes_last(self):
+        from unittest import mock
+        import botko_engine.backtest.optimizer as opt
+        rows = {"HMA:a": [{"pct": -2.0, "opened_ms": 1, "closed_ms": 2}], "HMA:b": []}
+        cands = [{"id": k, "strategy": "HMA", "label": k, "settings": {}} for k in rows]
+
+        def fake_replay(instrument, candles, strategy, *a, **kw):
+            return {"all_trades": rows[strategy]}
+        with mock.patch.object(opt, "candidates", lambda *a, **k: cands), \
+                mock.patch.object(opt, "make_strategy", lambda c: (c["id"], None)), \
+                mock.patch.object(opt, "replay", fake_replay):
+            out = opt.optimize({"A-USDC": [["0"] * 8] * 400}, "30m")
+        self.assertEqual([r["id"] for r in out["candidates"]], ["HMA:a", "HMA:b"])
+
+
 if __name__ == "__main__":
     unittest.main()

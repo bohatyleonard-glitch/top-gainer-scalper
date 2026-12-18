@@ -164,7 +164,8 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
         row = score(cand, per_pair, split_ms)
         row["errors"] = errors
         results.append(row)
-    results.sort(key=lambda r: (r["verified"], r["total_pct"]), reverse=True)
+    # Verified first, then by total; a candidate that never traded says nothing and goes last.
+    results.sort(key=lambda r: (r["verified"], r["trades"] > 0, r["total_pct"]), reverse=True)
     best_per_strategy = {}
     for r in results:
         best_per_strategy.setdefault(r["strategy"], r["id"])
