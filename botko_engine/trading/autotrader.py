@@ -268,6 +268,7 @@ class AutoTrader:
                 rows.append(row)
             self.last_scan = {
                 "updated_at_ms": started, "timeframe": self.config.timeframe,
+                "candle_type": str(settings.candle_type),
                 "zones": zones, "sell_level": float(settings.rsi_sell_level),
                 "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
                 "max_parallel_trades": int(self.config.max_parallel_trades),
