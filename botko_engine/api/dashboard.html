@@ -402,6 +402,7 @@ details.adv[open] summary{margin-bottom:10px}
       <dt>Čakajúca objednávka</dt><dd id="auto-pending">—</dd>
       <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
+      <dt>Dnes (denný limit)</dt><dd id="auto-daily">—</dd>
       <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
      <div class="alert err" id="auto-halt"></div>
@@ -419,6 +420,7 @@ details.adv[open] summary{margin-bottom:10px}
       <div class="field"><label for="max_position_usdc">MAX POZÍCIA</label><input id="max_position_usdc" type="number" min="0.01" step="0.01"></div>
       <div class="field"><label for="max_exposure_usdc">MAX EXPOZÍCIA</label><input id="max_exposure_usdc" type="number" min="0.01" step="0.01"></div>
       <div class="field"><label for="max_open_positions">MAX POČET POZÍCIÍ</label><input id="max_open_positions" type="number" min="1" max="50" step="1"></div>
+      <div class="field full"><label for="max_daily_loss_pct">DENNÝ LIMIT STRATY (% z kapitálu · 0 = vypnutý)</label><input id="max_daily_loss_pct" type="number" min="0" max="50" step="0.1"></div>
      </div>
      <div class="actions"><button class="btn" onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button></div>
      <div class="msg" id="settings-message" aria-live="polite"></div>
@@ -715,6 +717,7 @@ async function loadAutoTrader(){
    Object.entries(lc.errors||{}).forEach(([k,v])=>{cycleSignals[k]=Object.assign({},cycleSignals[k]||{}, {block_reason:v});});
    cycleAt=lc.at_ms||0;if(scanData)renderScanner();}
   const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
+  const dl=d.daily_loss||{};$('auto-daily').textContent=dl.realized_usdc==null?'—':(signed(dl.realized_usdc,' USDC')+' · '+(dl.closed_trades||0)+' obch.'+(Number(dl.limit_usdc)>0?' · limit −'+dl.limit_usdc+' USDC':' · limit vypnutý')+(dl.blocked?' · DOSIAHNUTÝ – nákupy stoja do polnoci':''));$('auto-daily').className=dl.blocked?'down':(Number(dl.realized_usdc)<0?'warn':'up');
   const tg=d.telegram||{};$('auto-tg').textContent=tg.configured?('ZAPNUTÝ · odoslané '+(tg.sent||0)+(tg.failed?' · chyby '+tg.failed:'')+(tg.last_error?' ('+tg.last_error+')':'')):'nenastavený';$('auto-tg').className=tg.configured?(tg.last_error?'warn':'up'):'muted';
   const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
   clearLoadError('auto-message','Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.');
@@ -750,12 +753,12 @@ async function loadRuntimeStorageDiagnostics(){
 }
 async function loadRiskSettings(){
  try{const d=await getJSON('/api/settings/risk');
-  ['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'].forEach(k=>{$(k).value=d[k]??'';});
+  ['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions','max_daily_loss_pct'].forEach(k=>{$(k).value=d[k]??'';});
   $('settings-message').textContent='Načítané uložené limity.';}
  catch(e){$('settings-message').textContent='Limity sa nepodarilo načítať.';}
 }
 async function saveRiskSettings(){
- const keys=['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'];
+ const keys=['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions','max_daily_loss_pct'];
  const payload={};keys.forEach(k=>payload[k]=$(k).value);payload.max_open_positions=Number(payload.max_open_positions);
  $('settings-message').textContent='Ukladám…';
  try{const d=await getJSON('/api/settings/risk',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});

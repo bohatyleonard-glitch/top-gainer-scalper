@@ -296,6 +296,61 @@ class DashboardTests(unittest.TestCase):
         with mock.patch.object(main, "_autotrader", None):
             self.assertEqual(self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7}).status_code, 503)
 
+    def test_risk_settings_daily_loss_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "settings.sqlite3"))
+            old_store = main._store
+            main._store = store
+            try:
+                base = {"capital_usdc": "5000", "max_order_usdc": "1000", "max_position_usdc": "2000",
+                        "max_exposure_usdc": "4500", "max_open_positions": 4}
+                self.assertEqual(main.current_risk_settings()["max_daily_loss_pct"], "3")
+                response = self.client.put("/api/settings/risk", auth=self.auth,
+                                           json={**base, "max_daily_loss_pct": "2,5"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(store.get_engine_settings()["max_daily_loss_pct"], "2.5")
+                for bad in ("-1", "51", "abc"):
+                    response = self.client.put("/api/settings/risk", auth=self.auth,
+                                               json={**base, "max_daily_loss_pct": bad})
+                    self.assertEqual(response.status_code, 400, bad)
+                response = self.client.put("/api/settings/risk", auth=self.auth,
+                                           json={**base, "max_daily_loss_pct": "0"})
+                self.assertEqual(store.get_engine_settings()["max_daily_loss_pct"], "0")
+            finally:
+                main._store = old_store
+
+    def test_daily_summary_sent_once_after_evening_hour(self):
+        from datetime import datetime
+        from unittest import mock
+        from botko_engine.trading.daily import TZ
+
+        class Notifier:
+            configured = True
+
+            def __init__(self):
+                self.sent = []
+
+            def notify(self, text):
+                self.sent.append(text)
+                return True
+
+        notifier = Notifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "s.sqlite3"))
+            with mock.patch.object(main, "_store", store), mock.patch.object(main, "_notifier", notifier), \
+                    mock.patch.object(main, "_autotrader", None), mock.patch.object(main, "_position_manager", None), \
+                    mock.patch.object(main, "DAILY_SUMMARY_HOUR", 21):
+                morning = datetime(2026, 12, 18, 20, 59, tzinfo=TZ).timestamp()
+                evening = datetime(2026, 12, 18, 21, 1, tzinfo=TZ).timestamp()
+                self.assertFalse(main.send_daily_summary_if_due(morning))
+                self.assertTrue(main.send_daily_summary_if_due(evening))
+                self.assertFalse(main.send_daily_summary_if_due(evening + 600))
+                self.assertEqual(len(notifier.sent), 1)
+                self.assertIn("Denný súhrn", notifier.sent[0])
+                self.assertIn("2026-12-18", notifier.sent[0])
+                next_day = datetime(2026, 12, 19, 21, 5, tzinfo=TZ).timestamp()
+                self.assertTrue(main.send_daily_summary_if_due(next_day))
+
     def test_telegram_test_endpoint(self):
         from unittest import mock
         from botko_engine.notify.telegram import TelegramNotifier

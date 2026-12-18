@@ -50,7 +50,7 @@ from botko_engine.strategy.trend import HmaStrategy, PsarStrategy
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
-    AutoTrader, AutoTraderConfig, ENABLE_CONFIRMATION as AUTOTRADER_CONFIRMATION, okx_bar,
+    AutoTrader, AutoTraderConfig, ENABLE_CONFIRMATION as AUTOTRADER_CONFIRMATION, okx_bar, STRATEGY_LABELS,
 )
 from botko_engine.trading.strategy_profile import (
     StrategyProfile, clear_profile, load_history, load_profile, save_profile,
@@ -174,6 +174,7 @@ async def lifespan(app: FastAPI):
     order_recovery_task = asyncio.create_task(order_recovery_loop())
     autotrader_task = asyncio.create_task(autotrader_loop())
     scanner_task = asyncio.create_task(scanner_loop())
+    summary_task = asyncio.create_task(daily_summary_loop())
     try:
         yield
     finally:
@@ -182,6 +183,7 @@ async def lifespan(app: FastAPI):
         order_recovery_task.cancel()
         autotrader_task.cancel()
         scanner_task.cancel()
+        summary_task.cancel()
         await asyncio.gather(task, accounting_task, order_recovery_task, autotrader_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
@@ -231,6 +233,7 @@ try:
             "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
             "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
             "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+            "max_daily_loss_pct": os.getenv("BOTKO_MAX_DAILY_LOSS_PCT", "3"),
         }
         if not _store.get_engine_settings():
             _store.save_engine_settings(defaults, int(time.time() * 1000))
@@ -258,6 +261,7 @@ class RiskSettingsRequest(BaseModel):
     max_position_usdc: str = Field(min_length=1, max_length=40)
     max_exposure_usdc: str = Field(min_length=1, max_length=40)
     max_open_positions: int = Field(ge=1, le=50)
+    max_daily_loss_pct: str = Field(default="3", min_length=1, max_length=10)
 
 
 class StrategyEvalRequest(BaseModel):
@@ -423,6 +427,47 @@ def _scanner_pairs() -> list[str]:
     return sorted(dict.fromkeys(pairs))
 
 
+DAILY_SUMMARY_HOUR = int(os.getenv("BOTKO_DAILY_SUMMARY_HOUR", "21") or "21")
+
+
+def send_daily_summary_if_due(now_s: float | None = None) -> bool:
+    """Send today's Telegram summary once, after DAILY_SUMMARY_HOUR local time."""
+    from datetime import datetime
+    from botko_engine.trading.daily import TZ, daily_loss_limit, day_stats, local_day, summary_text
+    if _store is None or not _notifier.configured:
+        return False
+    now_s = time.time() if now_s is None else now_s
+    day = local_day(now_s)
+    if datetime.fromtimestamp(now_s, TZ).hour < DAILY_SUMMARY_HOUR:
+        return False
+    settings = _store.get_engine_settings()
+    if settings.get("daily_summary_sent_day") == day:
+        return False
+    stats = day_stats(_store.list_botko_fills(), now_s)
+    limit = daily_loss_limit(settings)
+    try:
+        positions = [p for p in _position_manager.list_open_positions()
+                     if not (_autotrader and _autotrader.is_dust_cached(p.instrument, p.quantity))] \
+            if _position_manager is not None else []
+    except Exception:
+        positions = []
+    text = summary_text(
+        stats, open_positions=len(positions), auto_on=bool(_autotrader and _autotrader.switch_on()),
+        strategy=STRATEGY_LABELS.get(str(_autotrader.config.strategy), "") if _autotrader else "—",
+        limit_usdc=limit, blocked=limit > 0 and stats["realized_usdc"] <= -limit)
+    _store.save_engine_settings({"daily_summary_sent_day": day}, int(now_s * 1000))
+    return _notifier.notify(text)
+
+
+async def daily_summary_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(send_daily_summary_if_due)
+        except Exception as exc:
+            print(f"[TELEGRAM] daily summary failed: {type(exc).__name__}")
+        await asyncio.sleep(60)
+
+
 async def scanner_loop() -> None:
     """Refresh the read-only market scanner (all allowed pairs, LIVE data) every 60 s."""
     await asyncio.sleep(15)
@@ -573,6 +618,7 @@ def current_risk_settings() -> dict[str, str]:
         "max_position_usdc": os.getenv("BOTKO_MAX_POSITION_USDC", "1000"),
         "max_exposure_usdc": os.getenv("BOTKO_MAX_EXPOSURE_USDC", "1000"),
         "max_open_positions": os.getenv("BOTKO_MAX_OPEN_POSITIONS", "4"),
+        "max_daily_loss_pct": os.getenv("BOTKO_MAX_DAILY_LOSS_PCT", "3"),
     }
     if _store is None:
         return defaults
@@ -1052,8 +1098,15 @@ def update_risk_settings(payload: RiskSettingsRequest, _: str = Depends(require_
         raise HTTPException(status_code=400, detail="Limit jednej pozície nesmie byť vyšší ako celková expozícia.")
     if values["max_exposure_usdc"] > capital:
         raise HTTPException(status_code=400, detail="Celková expozícia nesmie prekročiť pridelený kapitál.")
+    try:
+        daily_loss = Decimal(str(payload.max_daily_loss_pct).replace(",", "."))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Denný limit straty musí byť číslo.") from exc
+    if not daily_loss.is_finite() or not Decimal("0") <= daily_loss <= Decimal("50"):
+        raise HTTPException(status_code=400, detail="Denný limit straty musí byť 0 až 50 % (0 = vypnutý).")
     settings = {key: format(value, "f") for key, value in values.items()}
     settings["max_open_positions"] = str(payload.max_open_positions)
+    settings["max_daily_loss_pct"] = format(daily_loss.normalize(), "f")
     _store.save_engine_settings(settings, int(time.time() * 1000))
     return JSONResponse({"status": "saved", "risk_settings": settings},
                         headers={"Cache-Control": "no-store"})

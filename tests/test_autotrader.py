@@ -186,6 +186,46 @@ class AutoTraderTests(unittest.TestCase):
         self.assertIn(trader.run_cycle()["state"], {"idle", "pausing"})
         self.assertIsNotNone(trader.positions.get_open_position(PAIR))   # BUY booked despite the error
 
+    def test_daily_loss_limit_blocks_new_buys_and_notifies_once(self):
+        self.store.save_engine_settings({"max_daily_loss_pct": "0.3"}, 2000)
+        trader, _ = self.make_trader()
+        sent = []
+        trader.notifier = sent.append
+        trader.manual_buy(PAIR, "50")
+        trader.run_cycle()
+        self.okx.bid = Decimal("90")                     # sell 10 % lower -> loss about 5 USDC
+        self.orders._last_submit_monotonic = 0.0
+        trader.manual_sell(PAIR)
+        trader.run_cycle()
+        self.next_candle()
+        daily = trader.daily_loss_status()
+        self.assertTrue(daily["blocked"])
+        self.assertEqual(daily["limit_usdc"], "3.00")
+        self.assertLess(Decimal(daily["realized_usdc"]), Decimal("-3"))
+        trader.enable()
+        self.okx.bid = Decimal("100")
+        self.rsi = (34.0, 36.0)
+        placed = len(self.okx.placed)
+        trader.run_cycle()
+        self.assertEqual(len(self.okx.placed), placed)  # no automatic BUY
+        self.assertIn("Denný limit", trader.last_status["signals"][PAIR]["block_reason"])
+        self.next_candle()
+        trader.run_cycle()
+        self.assertEqual(len([m for m in sent if "Denný limit straty" in m]), 1)
+        self.assertTrue(trader.status()["daily_loss"]["blocked"])
+
+    def test_daily_loss_limit_zero_is_off(self):
+        self.store.save_engine_settings({"max_daily_loss_pct": "0"}, 2000)
+        trader, _ = self.make_trader()
+        trader.manual_buy(PAIR, "50")
+        trader.run_cycle()
+        self.okx.bid = Decimal("90")
+        self.orders._last_submit_monotonic = 0.0
+        trader.manual_sell(PAIR)
+        trader.run_cycle()
+        self.next_candle()
+        self.assertFalse(trader.daily_loss_status()["blocked"])
+
     def test_disabled_by_default_sends_nothing(self):
         trader, _ = self.make_trader()
         self.rsi = (34.0, 36.0)
