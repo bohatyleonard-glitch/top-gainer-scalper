@@ -440,7 +440,7 @@ class AutoTrader:
                 return {"state": "halted", "instrument": instrument, "error": str(exc)}
 
         # 2) Entries.
-        signals: dict[str, str] = {}
+        signals: dict[str, dict] = {}
         for instrument in universe:
             coin = instrument.split("-")[0].upper()
             try:
@@ -448,7 +448,13 @@ class AutoTrader:
             except Exception as exc:
                 errors[instrument] = f"{type(exc).__name__}: {exc}"[:300]
                 continue
-            signals[instrument] = str(evaluation.get("signal"))
+            signals[instrument] = {
+                "signal": str(evaluation.get("signal") or ""),
+                "rsi": evaluation.get("rsi"), "rsi_previous": evaluation.get("rsi_previous"),
+                "price": evaluation.get("price"), "buy_zone": evaluation.get("buy_zone") or "",
+                "block_reason": evaluation.get("block_reason") or "",
+                "candle_ts": evaluation.get("signal_candle_ts") or "",
+            }
             if not evaluation.get("buy"):
                 continue
             candle_ts = str(evaluation.get("signal_candle_ts") or "")

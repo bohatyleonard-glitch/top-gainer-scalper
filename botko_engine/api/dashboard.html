@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BOTKO ENGINE · Trading Terminal</title>
+<style>
+:root{color-scheme:dark;--bg:#05070c;--bg2:#0a0e17;--panel:#0d121c;--panel2:#111827;--line:#1b2433;--line2:#263247;
+--text:#e8eef9;--muted:#7d8ba3;--dim:#56627a;--green:#1fe0a0;--green2:#0b3d2e;--red:#ff4d6d;--red2:#3d1220;
+--amber:#ffb547;--amber2:#3a2a0e;--cyan:#38d4ff;--violet:#9b8cff;--mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:radial-gradient(1200px 500px at 85% -10%,rgba(56,212,255,.10),transparent 60%),radial-gradient(900px 400px at -10% 10%,rgba(31,224,160,.07),transparent 60%),var(--bg);
+color:var(--text);font:14px/1.45 Inter,"Segoe UI",Roboto,Arial,sans-serif;min-height:100vh}
+.num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.up{color:var(--green)}.down{color:var(--red)}.warn{color:var(--amber)}.muted{color:var(--muted)}
+/* top bar */
+.topbar{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);background:rgba(5,7,12,.78);border-bottom:1px solid var(--line)}
+.topbar-in{max-width:1440px;margin:auto;padding:12px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:11px;margin-right:auto}
+.logo{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:900;color:#04140e;
+background:linear-gradient(135deg,var(--green),var(--cyan));box-shadow:0 0 22px rgba(31,224,160,.35)}
+.brand h1{margin:0;font-size:16px;letter-spacing:.16em}.brand small{display:block;color:var(--muted);font-size:10.5px;letter-spacing:.14em}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);font-size:11.5px;font-weight:700;letter-spacing:.06em;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.dot.on{background:var(--green);box-shadow:0 0 10px var(--green);animation:pulse 1.8s infinite}
+.dot.off{background:var(--amber)}.dot.err{background:var(--red);box-shadow:0 0 10px var(--red)}
+@keyframes pulse{50%{opacity:.45}}
+.chip.demo{border-color:#1d5a47;color:#7ff0c8;background:#08201a}
+/* layout */
+.wrap{max-width:1440px;margin:auto;padding:18px 20px 40px}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.kpi{background:linear-gradient(165deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:14px 15px;position:relative;overflow:hidden}
+.kpi:after{content:"";position:absolute;inset:auto -30% -60% auto;width:120px;height:120px;border-radius:50%;background:radial-gradient(circle,rgba(56,212,255,.07),transparent 70%)}
+.kpi .k{font-size:10.5px;color:var(--muted);font-weight:800;letter-spacing:.13em}
+.kpi .v{font-family:var(--mono);font-size:22px;font-weight:700;margin:8px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .s{font-size:11.5px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;align-items:start}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.ph{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 15px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.015),transparent)}
+.ph h3{margin:0;font-size:12px;letter-spacing:.14em;font-weight:800}
+.ph .tag{font-size:10.5px;color:var(--muted);letter-spacing:.08em}
+.pb{padding:14px 15px}
+.btn{border:1px solid var(--line2);background:#121a28;color:#cfe3ff;border-radius:9px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;letter-spacing:.04em}
+.btn:hover{background:#182338}.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.go{background:linear-gradient(135deg,#0f5a43,#0c4a5c);border-color:#1f8f6d;color:#d8fff1}
+.btn.go:hover{filter:brightness(1.15)}
+.btn.kill{background:#3b0f1b;border-color:#8a2a3f;color:#ffd1db}.btn.kill:hover{background:#561526}
+.btn.sm{padding:6px 9px;font-size:11px}
+/* tables */
+table{width:100%;border-collapse:collapse}
+th{font-size:10.5px;color:var(--muted);text-align:left;font-weight:800;letter-spacing:.1em;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px 12px;border-bottom:1px solid rgba(27,36,51,.6);white-space:nowrap}
+tr:last-child td{border-bottom:0}tbody tr:hover{background:rgba(56,212,255,.03)}
+td.r,th.r{text-align:right}
+.tbl{overflow-x:auto}
+.empty{padding:22px 15px;color:var(--muted);text-align:center;font-size:13px}
+.badge{display:inline-block;padding:3px 8px;border-radius:6px;font-size:10.5px;font-weight:800;letter-spacing:.06em}
+.b-buy{background:var(--green2);color:var(--green)}.b-sell{background:var(--red2);color:var(--red)}
+.b-hold{background:#14263a;color:var(--cyan)}.b-wait{background:#171d29;color:var(--muted)}.b-blk{background:var(--amber2);color:var(--amber)}
+.b-auto{background:#1a1640;color:var(--violet)}.b-man{background:#171d29;color:#b5c1d6}
+.pair{font-weight:800;letter-spacing:.02em}.pair small{color:var(--muted);font-weight:600}
+/* rsi bar */
+.rsi{display:flex;align-items:center;gap:8px;min-width:150px}
+.rsibar{position:relative;flex:1;height:6px;border-radius:4px;background:linear-gradient(90deg,#1fe0a033 0 35%,#38d4ff22 35% 70%,#ff4d6d33 70%)}
+.rsibar i{position:absolute;top:-3px;width:3px;height:12px;border-radius:2px;background:#fff;box-shadow:0 0 8px #fff}
+/* auto-trader */
+.switch{display:flex;align-items:center;gap:14px;padding:16px;border-radius:12px;border:1px solid var(--line2);background:#0a0f18;margin-bottom:12px}
+.big{font-family:var(--mono);font-size:30px;font-weight:800;letter-spacing:.04em}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;font-size:12.5px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis}
+.alert{margin-top:12px;padding:10px 12px;border-radius:10px;font-size:12.5px;display:none}
+.alert.show{display:block}.alert.err{background:var(--red2);border:1px solid #6b1f32;color:#ffc2cf}
+.alert.info{background:#0d1c2b;border:1px solid #1d3a55;color:#bfe6ff}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.msg{font-size:12px;color:var(--muted);margin-top:8px;min-height:16px}
+/* forms */
+.form{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:flex;flex-direction:column;gap:5px}.field.full{grid-column:1/-1}
+.field label{font-size:10.5px;color:var(--muted);font-weight:800;letter-spacing:.08em}
+.field input,.field select{width:100%;background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
+.field input:focus,.field select:focus{outline:2px solid #1f6f8a;border-color:transparent}
+.mini{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mini>div{min-width:0;background:#0a0f18;border:1px solid var(--line);border-radius:10px;padding:10px}
+.mini .v,.mini .s{overflow-wrap:anywhere}.mini .k{font-size:10px;color:var(--muted);font-weight:800;letter-spacing:.1em}.mini .v{font-family:var(--mono);font-size:16px;font-weight:700;margin-top:4px}
+.mini .s{font-size:10.5px;color:var(--muted)}
+.pairs{display:flex;flex-wrap:wrap;gap:6px}
+.pairs span{font:11.5px var(--mono);padding:5px 8px;border-radius:7px;border:1px solid var(--line2);background:#0a0f18;color:#c5d5e9}
+.pairs span.on{border-color:#1f8f6d;color:var(--green);background:#08201a}
+footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--dim);font-size:11px}
+@media(max-width:1180px){.grid{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .v{font-size:18px}.wrap{padding:14px 12px 30px}.form{grid-template-columns:1fr}.topbar-in{padding:10px 12px}}
+</style></head>
+<body>
+<header class="topbar"><div class="topbar-in">
+ <div class="brand"><div class="logo">B</div><div><h1>BOTKO ENGINE</h1><small>APEX 6.12 · OKX EEA · SPOT / USDC</small></div></div>
+ <span class="chip demo"><span class="dot on"></span>DEMO ONLY</span>
+ <span class="chip" id="chip-conn"><span class="dot" id="conn-dot"></span><span id="conn-text">PRIPÁJAM…</span></span>
+ <span class="chip" id="chip-auto"><span class="dot off" id="auto-dot"></span><span id="auto-chip-text">AUTO OFF</span></span>
+ <span class="chip mono" id="clock">--:--:--</span>
+</div></header>
+
+<main class="wrap">
+ <section class="kpis">
+  <div class="kpi"><div class="k">USDC ZOSTATOK</div><div class="v" id="balance">—</div><div class="s" id="available">Dostupné: —</div></div>
+  <div class="kpi"><div class="k">OTVORENÉ POZÍCIE</div><div class="v" id="kpi-positions">—</div><div class="s" id="kpi-exposure">Hodnota: — USDC</div></div>
+  <div class="kpi"><div class="k">NEREALIZOVANÝ P&amp;L</div><div class="v" id="kpi-unrealized">—</div><div class="s">podľa aktuálnej ceny</div></div>
+  <div class="kpi"><div class="k">REALIZOVANÝ P&amp;L DNES</div><div class="v" id="kpi-today">—</div><div class="s" id="kpi-total">Celkovo: — USDC</div></div>
+  <div class="kpi"><div class="k">ÚSPEŠNOSŤ</div><div class="v" id="kpi-winrate">—</div><div class="s" id="kpi-closed">Uzavreté predaje: —</div></div>
+  <div class="kpi"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" id="auto-state">OFF</div><div class="s" id="auto-state-hint">DEMO auto-trader je vypnutý</div></div>
+ </section>
+
+ <div class="grid">
+  <div class="col">
+   <section class="panel">
+    <div class="ph"><h3>OTVORENÉ POZÍCIE</h3><span class="tag">AUTO = stratégia (BKS) · MANUAL = ručné (BKO)</span></div>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">VSTUP</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">P&amp;L</th><th class="r">OTVORENÉ</th></tr></thead>
+    <tbody id="positions-body"><tr><td colspan="8" class="empty">Načítavam…</td></tr></tbody></table></div>
+   </section>
+
+   <section class="panel">
+    <div class="ph"><h3>SIGNÁLY STRATÉGIE</h3><button class="btn sm" onclick="scanSignals()">SKONTROLOVAŤ TERAZ ↻</button></div>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>SIGNÁL</th><th>RSI</th><th class="r">CENA</th><th>ZÓNA / DÔVOD</th></tr></thead>
+    <tbody id="signals-body"><tr><td colspan="5" class="empty">Signály sa zobrazia po prvom cykle auto-tradera alebo po kliknutí na SKONTROLOVAŤ.</td></tr></tbody></table></div>
+    <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Kontrola signálov iba číta trh, nikdy nič nekupuje.</div></div>
+   </section>
+
+   <section class="panel">
+    <div class="ph"><h3>POSLEDNÉ OBCHODY</h3><span class="tag">ZOSÚLADENÉ FILLY Z OKX</span></div>
+    <div class="tbl"><table><thead><tr><th>ČAS</th><th>PÁR</th><th>STRANA</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">POPLATOK</th><th class="r">P&amp;L</th></tr></thead>
+    <tbody id="trades-body"><tr><td colspan="9" class="empty">Načítavam…</td></tr></tbody></table></div>
+   </section>
+
+   <section class="panel" id="tax-archives">
+    <div class="ph"><h3>MESAČNÉ DAŇOVÉ ARCHÍVY</h3><button class="btn sm" onclick="loadTaxArchives()">OBNOVIŤ ↻</button></div>
+    <div class="pb">
+     <div class="form">
+      <div class="field"><label for="archive-month">MESIAC</label><select id="archive-month"><option value="">Načítavam mesiace…</option></select></div>
+      <div class="field"><label>STIAHNUŤ</label><div class="actions" style="margin-top:0"><button class="btn" onclick="downloadTaxArchive()">STIAHNUŤ OBCHODY CSV</button><button class="btn" onclick="downloadMovementArchive()">STIAHNUŤ POHYBY CSV</button></div></div>
+     </div>
+     <div class="msg" id="archive-message">Mesačné CSV výpisy (Blockpit) sa ukladajú na trvalý disk.</div>
+    </div>
+   </section>
+  </div>
+
+  <div class="col">
+   <section class="panel" id="autotrader">
+    <div class="ph"><h3>AUTOMATICKÉ DEMO OBCHODOVANIE</h3><button class="btn sm" onclick="loadAutoTrader()">↻</button></div>
+    <div class="pb">
+     <div class="switch"><span class="dot off" id="auto-dot-big" style="width:14px;height:14px"></span><div><div class="big" id="auto-big">OFF</div><div class="muted" style="font-size:12px" id="auto-sub">Vypnuté</div></div></div>
+     <dl class="kv">
+      <dt>Prostredie (Render)</dt><dd id="auto-env">—</dd>
+      <dt>Vypínač</dt><dd id="auto-switch">—</dd>
+      <dt>Páry</dt><dd id="auto-pairs">—</dd>
+      <dt>Timeframe · režim</dt><dd id="auto-tf">—</dd>
+      <dt>Suma na nákup</dt><dd id="auto-size">—</dd>
+      <dt>Čakajúca objednávka</dt><dd id="auto-pending">—</dd>
+      <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
+      <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
+     </dl>
+     <div class="alert err" id="auto-halt"></div>
+     <div class="actions"><button class="btn go" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn kill" onclick="disableAutoTrader()">■ VYPNÚŤ (KILL SWITCH)</button></div>
+     <div class="msg" id="auto-message">Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.</div>
+    </div>
+   </section>
+
+   <section class="panel">
+    <div class="ph"><h3>RIZIKOVÉ LIMITY</h3><span class="tag">SQLITE</span></div>
+    <div class="pb">
+     <div class="form">
+      <div class="field full"><label for="capital_usdc">KAPITÁL BOTKA (USDC)</label><input id="capital_usdc" type="number" min="0.01" step="0.01"></div>
+      <div class="field"><label for="max_order_usdc">MAX OBJEDNÁVKA</label><input id="max_order_usdc" type="number" min="0.01" step="0.01"></div>
+      <div class="field"><label for="max_position_usdc">MAX POZÍCIA</label><input id="max_position_usdc" type="number" min="0.01" step="0.01"></div>
+      <div class="field"><label for="max_exposure_usdc">MAX EXPOZÍCIA</label><input id="max_exposure_usdc" type="number" min="0.01" step="0.01"></div>
+      <div class="field"><label for="max_open_positions">MAX POČET POZÍCIÍ</label><input id="max_open_positions" type="number" min="1" max="50" step="1"></div>
+     </div>
+     <div class="actions"><button class="btn" onclick="saveRiskSettings()">ULOŽIŤ LIMITY</button></div>
+     <div class="msg" id="settings-message" aria-live="polite"></div>
+    </div>
+   </section>
+
+   <section class="panel" id="runtime-storage">
+    <div class="ph"><h3>STAV SYSTÉMU</h3><button class="btn sm" onclick="refreshAll()">↻</button></div>
+    <div class="pb">
+     <div class="mini">
+      <div><div class="k">OKX API</div><div class="v" id="api">—</div><div class="s" id="latency">—</div></div>
+      <div><div class="k">POVOLENÉ PÁRY</div><div class="v" id="paircount">—</div><div class="s">SPOT / USDC</div></div>
+      <div><div class="k">ÚČTOVNÍCTVO</div><div class="v" id="acc-state">—</div><div class="s" id="acc-sub">—</div></div>
+      <div><div class="k">SQLITE</div><div class="v" id="storage-integrity">—</div><div class="s" id="storage-size">—</div></div>
+      <div><div class="k">REZERVÁCIE</div><div class="v" id="reservation-count">—</div><div class="s" id="reservation-total">— USDC</div></div>
+      <div><div class="k">NEVYRIEŠENÉ</div><div class="v" id="intent-count">—</div><div class="s" id="intent-breakdown">PENDING — · UNKNOWN —</div></div>
+     </div>
+     <div class="msg" id="message">—</div>
+     <div class="msg" id="storage-message"></div>
+    </div>
+   </section>
+
+   <section class="panel">
+    <div class="ph"><h3>OBCHODNÝ UNIVERZUM</h3><span class="tag">ZELENÉ = AUTO</span></div>
+    <div class="pb"><div class="pairs" id="pairs"><span>Páry sa načítajú po pripojení účtu.</span></div></div>
+   </section>
+  </div>
+ </div>
+</main>
+<footer><span>BOTKO ENGINE v1.3 · iba OKX DEMO · LIVE je v kóde zablokovaný</span><span id="updated">Zatiaľ nenačítané</span></footer>
+
+<script>
+const $=id=>document.getElementById(id);
+let autoInstruments=[], lastSignals={};
+function num(v,d=2){const n=Number(v);return Number.isFinite(n)?n.toLocaleString('sk-SK',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';}
+function smart(v){const n=Number(v);if(!Number.isFinite(n))return '—';const a=Math.abs(n);return num(n,a>=1000?2:a>=1?4:a>=0.01?6:8);}
+function signed(v,suffix=''){const n=Number(v);if(v===null||v===undefined||!Number.isFinite(n))return '—';return (n>0?'+':'')+num(n,2)+suffix;}
+function cls(v){const n=Number(v);return !Number.isFinite(n)||n===0?'':(n>0?'up':'down');}
+function setPnl(el,v,suffix=' USDC'){el.textContent=signed(v,suffix);el.className='v '+cls(v);}
+function td(text,className){const c=document.createElement('td');if(className)c.className=className;c.textContent=text;return c;}
+function badge(text,kind){const s=document.createElement('span');s.className='badge '+kind;s.textContent=text;return s;}
+function tdNode(node,className){const c=document.createElement('td');if(className)c.className=className;c.appendChild(node);return c;}
+function emptyRow(body,cols,text){body.innerHTML='';const tr=document.createElement('tr');const c=td(text,'empty');c.colSpan=cols;tr.appendChild(c);body.appendChild(tr);}
+function ago(ms){if(!ms)return '—';const s=Math.max(0,(Date.now()-ms)/1000);if(s<60)return Math.round(s)+' s';if(s<3600)return Math.round(s/60)+' min';if(s<86400)return (s/3600).toFixed(1)+' h';return (s/86400).toFixed(1)+' d';}
+function pairCell(inst){const c=document.createElement('td');const [b,q]=String(inst||'').split('-');c.className='pair';c.textContent=b||'';const sm=document.createElement('small');sm.textContent=q?' / '+q:'';c.appendChild(sm);return c;}
+async function getJSON(url,opts){const r=await fetch(url,Object.assign({cache:'no-store'},opts||{}));let d={};try{d=await r.json();}catch(e){}if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));return d;}
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('sk-SK');},1000);
+
+async function refreshStatus(){
+ try{
+  const d=await getJSON('/api/status');
+  $('api').textContent=d.api_reachable?'ONLINE':'OFFLINE';$('api').className='v '+(d.api_reachable?'up':'warn');
+  $('latency').textContent=d.latency_ms==null?'—':('odozva '+d.latency_ms+' ms');
+  $('balance').textContent=d.usdc==null?'—':num(d.usdc,2);
+  $('available').textContent='Dostupné: '+(d.available_usdc==null?'—':num(d.available_usdc,2)+' USDC');
+  $('paircount').textContent=d.pairs_count==null?'—':d.pairs_count;
+  const ok=d.account_connected, reach=d.api_reachable;
+  $('conn-dot').className='dot '+(ok?'on':reach?'off':'err');
+  $('conn-text').textContent=ok?'OKX DEMO PRIPOJENÉ':reach?'API DOSTUPNÉ':'BEZ SPOJENIA';
+  const acc=String(d.accounting_sync_state||'—');
+  $('acc-state').textContent=acc.toUpperCase();$('acc-state').className='v '+(acc==='ok'?'up':acc==='error'?'down':'warn');
+  $('acc-sub').textContent=d.last_accounting_sync_ms?('pred '+ago(d.last_accounting_sync_ms)):'—';
+  const box=$('pairs');box.innerHTML='';
+  (d.pairs||[]).forEach(p=>{const e=document.createElement('span');e.textContent=p;if(autoInstruments.includes(p))e.className='on';box.appendChild(e);});
+  if(!(d.pairs||[]).length){const e=document.createElement('span');e.textContent='Zatiaľ žiadne páry.';box.appendChild(e);}
+  $('message').textContent=d.accounting_error?('Účtovníctvo: '+d.accounting_error):(d.message||'');
+  $('updated').textContent='Aktualizované '+new Date().toLocaleTimeString('sk-SK');
+ }catch(e){$('conn-dot').className='dot err';$('conn-text').textContent='CHYBA DASHBOARDU';$('message').textContent='Stav sa nepodarilo načítať ('+e.message+').';}
+}
+
+async function loadLive(){
+ try{
+  const d=await getJSON('/api/dashboard/live');
+  const pos=d.positions||[], p=d.pnl||{};
+  $('kpi-positions').textContent=pos.length;
+  $('kpi-exposure').textContent='Hodnota: '+num(p.open_value_usdc,2)+' USDC';
+  setPnl($('kpi-unrealized'),p.unrealized_usdc);setPnl($('kpi-today'),p.realized_today_usdc);
+  $('kpi-total').textContent='Celkovo: '+signed(p.realized_total_usdc,' USDC');
+  $('kpi-winrate').textContent=p.win_rate_pct==null?'—':p.win_rate_pct+' %';
+  $('kpi-closed').textContent='Uzavreté predaje: '+(p.closed_sells??0)+' · ziskové '+(p.winning_sells??0);
+  const pb=$('positions-body');
+  if(!pos.length){emptyRow(pb,8,'Žiadne otvorené Botko pozície.');}
+  else{pb.innerHTML='';pos.forEach(x=>{const tr=document.createElement('tr');
+   tr.appendChild(pairCell(x.instrument));
+   tr.appendChild(tdNode(badge(x.owner,x.owner==='AUTO'?'b-auto':'b-man')));
+   tr.appendChild(td(smart(x.quantity),'r num'));tr.appendChild(td(smart(x.average_entry_price),'r num'));
+   tr.appendChild(td(smart(x.last_price),'r num'));tr.appendChild(td(num(x.market_value_usdc,2),'r num'));
+   const pnl=td(x.unrealized_pnl_usdc==null?'—':signed(x.unrealized_pnl_usdc)+' ('+signed(x.unrealized_pnl_pct,' %')+')','r num '+cls(x.unrealized_pnl_usdc));
+   tr.appendChild(pnl);tr.appendChild(td(ago(x.opened_at_ms),'r muted'));pb.appendChild(tr);});}
+  const tb=$('trades-body'), trades=d.recent_trades||[];
+  if(!trades.length){emptyRow(tb,9,'Zatiaľ žiadne Botko obchody.');}
+  else{tb.innerHTML='';trades.forEach(t=>{const tr=document.createElement('tr');
+   tr.appendChild(td(new Date(t.timestamp_ms).toLocaleString('sk-SK',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}),'num muted'));
+   tr.appendChild(pairCell(t.instrument));
+   tr.appendChild(tdNode(badge(t.side,t.side==='BUY'?'b-buy':'b-sell')));
+   tr.appendChild(tdNode(badge(t.owner,t.owner==='AUTO'?'b-auto':'b-man')));
+   tr.appendChild(td(smart(t.quantity),'r num'));tr.appendChild(td(smart(t.price),'r num'));
+   tr.appendChild(td(num(t.value_usdc,2),'r num'));tr.appendChild(td(smart(t.fee)+' '+(t.fee_currency||''),'r num muted'));
+   tr.appendChild(td(t.realized_pnl_usdc==null?'—':signed(t.realized_pnl_usdc),'r num '+cls(t.realized_pnl_usdc)));tb.appendChild(tr);});}
+  if((d.errors||[]).length) $('message').textContent=d.errors.join(' · ');
+ }catch(e){emptyRow($('positions-body'),8,'Pozície sa nepodarilo načítať ('+e.message+').');}
+}
+
+function signalKind(s){return s==='BUY'?'b-buy':s==='SELL'?'b-sell':s==='HOLD'?'b-hold':s==='BLOCKED'?'b-blk':'b-wait';}
+function renderSignals(){
+ const body=$('signals-body'), keys=Object.keys(lastSignals).sort();
+ if(!keys.length){emptyRow(body,5,'Signály sa zobrazia po prvom cykle auto-tradera alebo po kliknutí na SKONTROLOVAŤ.');return;}
+ body.innerHTML='';
+ keys.forEach(k=>{const s=lastSignals[k]||{};const tr=document.createElement('tr');tr.appendChild(pairCell(k));
+  tr.appendChild(tdNode(badge(s.signal||'—',signalKind(s.signal))));
+  const rsiCell=document.createElement('td');const wrap=document.createElement('div');wrap.className='rsi';
+  const val=document.createElement('span');val.className='num';val.style.minWidth='46px';
+  const r=Number(s.rsi);val.textContent=Number.isFinite(r)?r.toFixed(1):'—';
+  const bar=document.createElement('div');bar.className='rsibar';const mark=document.createElement('i');
+  mark.style.left=(Number.isFinite(r)?Math.max(0,Math.min(100,r)):50)+'%';bar.appendChild(mark);
+  wrap.appendChild(val);wrap.appendChild(bar);rsiCell.appendChild(wrap);tr.appendChild(rsiCell);
+  tr.appendChild(td(smart(s.price),'r num'));
+  tr.appendChild(td(s.error||s.buy_zone||s.block_reason||'—',s.error?'down':'muted'));body.appendChild(tr);});
+}
+async function scanSignals(){
+ const list=autoInstruments.length?autoInstruments:['BTC-USDC'];
+ $('signals-msg').textContent='Kontrolujem '+list.join(', ')+'… (iba čítanie, nič sa nekupuje)';
+ let tf='15m';try{tf=(await getJSON('/api/autotrader')).config?.timeframe||'15m';}catch(e){}
+ for(const inst of list){
+  try{const d=await getJSON('/api/strategy/evaluate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instrument:inst,timeframe:tf})});
+   lastSignals[inst]={signal:d.signal,rsi:d.rsi,price:d.price,buy_zone:d.buy_zone,block_reason:d.block_reason};}
+  catch(e){lastSignals[inst]={signal:'CHYBA',error:e.message};}
+ }
+ renderSignals();$('signals-msg').textContent='Skontrolované '+new Date().toLocaleTimeString('sk-SK')+' · timeframe '+tf+' · iba potvrdené sviečky.';
+}
+
+async function loadAutoTrader(){
+ try{
+  const d=await getJSON('/api/autotrader');
+  const on=!!d.active;
+  ['auto-dot','auto-dot-big'].forEach(id=>$(id).className='dot '+(on?'on':(d.halted_reason?'err':'off')));
+  $('auto-chip-text').textContent=on?'AUTO ON':'AUTO OFF';
+  $('auto-state').textContent=on?'ON':'OFF';$('auto-state').className='v '+(on?'up':'warn');
+  $('auto-big').textContent=on?'ON':'OFF';$('auto-big').className='big '+(on?'up':'warn');
+  if(!d.available){$('auto-sub').textContent='Nedostupný';$('auto-state-hint').textContent='Auto-trader nie je dostupný';
+   const a=$('auto-halt');a.textContent=d.error||'';a.className='alert err'+(d.error?' show':'');return;}
+  const envOk=d.env_order_execution_enabled&&d.env_auto_trading_enabled;
+  $('auto-sub').textContent=on?'Bot obchoduje na DEMO účte':(d.halted_reason?'Zastavené bezpečnostnou poistkou':(!envOk?'Zamknuté na Renderi':'Pripravené – zapni vypínač'));
+  $('auto-state-hint').textContent=on?'DEMO auto-trader beží':'DEMO auto-trader je vypnutý';
+  $('auto-env').textContent=envOk?'POVOLENÉ':'ZAMKNUTÉ';$('auto-env').className=envOk?'up':'warn';
+  $('auto-switch').textContent=d.switch_on?'ZAPNUTÝ':'VYPNUTÝ';$('auto-switch').className=d.switch_on?'up':'warn';
+  const c=d.config||{};autoInstruments=c.instruments||[];
+  $('auto-pairs').textContent=autoInstruments.length?autoInstruments.join(', '):'nenastavené';
+  $('auto-tf').textContent=(c.timeframe||'—')+' · režim '+(d.entry_mode||'—');
+  $('auto-size').textContent=(c.order_usdc||'—')+' USDC · sklz '+(c.max_slippage_pct||'—')+' %';
+  const p=d.pending_order;$('auto-pending').textContent=p&&p.client_order_id?(String(p.side).toUpperCase()+' '+p.instrument):'žiadna';
+  const ex=Object.keys(d.exits_in_progress||{});$('auto-exits').textContent=ex.length?ex.join(', '):'žiadne';
+  const lc=d.last_cycle||{};$('auto-cycle').textContent=String(lc.state||'—').toUpperCase()+(lc.at_ms?' · pred '+ago(lc.at_ms):'');
+  if(lc.signals&&Object.keys(lc.signals).length){
+   Object.entries(lc.signals).forEach(([k,v])=>{lastSignals[k]=typeof v==='object'?v:{signal:v};});
+   Object.entries(lc.errors||{}).forEach(([k,v])=>{lastSignals[k]=Object.assign({},lastSignals[k]||{}, {block_reason:v});});
+   renderSignals();$('signals-msg').textContent='Z posledného cyklu auto-tradera ('+ago(lc.at_ms)+' dozadu).';}
+  const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
+  const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
+ }catch(e){$('auto-message').textContent='Stav auto-tradera sa nepodarilo načítať ('+e.message+').';}
+}
+async function enableAutoTrader(){
+ const phrase=prompt('Zapnutie automatického DEMO obchodovania.\nNapíš presne: BOTKO_DEMO_AUTOTRADING_ON');
+ if(phrase===null)return;
+ try{await getJSON('/api/autotrader/enable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmation:phrase})});
+  $('auto-message').textContent='Auto DEMO obchodovanie ZAPNUTÉ. Prvý cyklus do 20 s.';}
+ catch(e){$('auto-message').textContent=e.message;}
+ loadAutoTrader();
+}
+async function disableAutoTrader(){
+ try{await getJSON('/api/autotrader/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+  $('auto-message').textContent='Auto-trader VYPNUTÝ. Čakajúca objednávka sa ešte zosúladí, nová sa neodošle.';}
+ catch(e){$('auto-message').textContent=e.message;}
+ loadAutoTrader();
+}
+
+function formatStorageBytes(v){const b=Number(v||0);if(!Number.isFinite(b)||b<0)return '—';if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}
+async function loadRuntimeStorageDiagnostics(){
+ try{const d=await getJSON('/api/runtime-storage-diagnostics');
+  const ok=String(d.database?.integrity_check??'')==='ok';
+  $('storage-integrity').textContent=ok?'OK':'CHYBA';$('storage-integrity').className='v '+(ok?'up':'down');
+  $('storage-size').textContent=formatStorageBytes(d.database?.size_bytes)+' · WAL '+formatStorageBytes(d.database?.wal_size_bytes);
+  $('reservation-count').textContent=String(d.active_reservations?.count??0);
+  $('reservation-total').textContent=(d.active_reservations?.total_quote_usdc??'0')+' USDC';
+  const i=d.unresolved_order_intents||{};$('intent-count').textContent=String(i.total??0);$('intent-count').className='v '+((i.total||0)>0?'warn':'');
+  $('intent-breakdown').textContent='PENDING '+(i.pending??0)+' · UNKNOWN '+(i.unknown??0);
+  $('storage-message').textContent='';
+ }catch(e){$('storage-message').textContent='Diagnostika databázy nedostupná ('+e.message+').';}
+}
+async function loadRiskSettings(){
+ try{const d=await getJSON('/api/settings/risk');
+  ['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'].forEach(k=>{$(k).value=d[k]??'';});
+  $('settings-message').textContent='Načítané uložené limity.';}
+ catch(e){$('settings-message').textContent='Limity sa nepodarilo načítať.';}
+}
+async function saveRiskSettings(){
+ const keys=['capital_usdc','max_order_usdc','max_position_usdc','max_exposure_usdc','max_open_positions'];
+ const payload={};keys.forEach(k=>payload[k]=$(k).value);payload.max_open_positions=Number(payload.max_open_positions);
+ $('settings-message').textContent='Ukladám…';
+ try{const d=await getJSON('/api/settings/risk',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  keys.forEach(k=>$(k).value=d.risk_settings[k]);$('settings-message').textContent='Limity uložené.';}
+ catch(e){$('settings-message').textContent=e.message||'Uloženie zlyhalo.';}
+}
+async function loadTaxArchives(){
+ const msg=$('archive-message'), select=$('archive-month');
+ try{const [tax,mov]=await Promise.all([getJSON('/api/tax-archives'),getJSON('/api/movement-archives')]);
+  const months=[...new Set([...(tax.archives||[]).map(x=>x.month),...(mov.archives||[]).map(x=>x.month)])].sort().reverse();
+  const prev=select.value;select.innerHTML='';
+  if(!months.length){const o=document.createElement('option');o.value='';o.textContent='Zatiaľ bez archívov';select.appendChild(o);msg.textContent='Zatiaľ nie sú uložené žiadne archívy.';return;}
+  months.forEach(m=>{const o=document.createElement('option');o.value=m;o.textContent=m;select.appendChild(o);});
+  if(months.includes(prev))select.value=prev;msg.textContent='Dostupné mesiace: '+months.join(', ');
+ }catch(e){msg.textContent='Archívy sa nepodarilo načítať ('+e.message+').';}
+}
+function selectedArchiveMonth(){const m=$('archive-month').value;if(!m){$('archive-message').textContent='Najprv vyber mesiac.';return null;}return m;}
+function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/tax-archives/'+encodeURIComponent(m);}
+function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
+
+async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
+refreshAll();loadRiskSettings();loadTaxArchives();
+setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);
+</script></body></html>

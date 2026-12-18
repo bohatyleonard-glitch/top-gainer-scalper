@@ -482,6 +482,19 @@ class SQLiteStore:
                 raise ValueError(f"Invalid Botko fill side for {instrument}")
         return {instrument: format(quantity, "f") for instrument, quantity in balances.items() if quantity > 0}
 
+    def list_botko_fills(self, limit: int | None = None) -> list[dict]:
+        """Botko-owned (BKO manual / BKS strategy) DEMO fills, newest first when limited."""
+        query = """SELECT * FROM fills WHERE exchange='OKX' AND account_mode='DEMO'
+                   AND (UPPER(client_order_id) LIKE 'BKO%' OR UPPER(client_order_id) LIKE 'BKS%')"""
+        params: list = []
+        if limit is not None:
+            query += " ORDER BY timestamp_ms DESC, CAST(trade_id AS INTEGER) DESC LIMIT ?"
+            params.append(max(1, min(int(limit), 500)))
+        else:
+            query += " ORDER BY timestamp_ms ASC, CAST(trade_id AS INTEGER) ASC"
+        with closing(self.connect()) as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+
     def get_fills_for_order(self, instrument: str, order_id: str) -> list[dict]:
         with closing(self.connect()) as conn:
             rows = conn.execute(
