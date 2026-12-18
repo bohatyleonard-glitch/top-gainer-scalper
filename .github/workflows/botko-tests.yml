@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - main
+      - botko-position-exit-managers
   workflow_dispatch:
 
 permissions:

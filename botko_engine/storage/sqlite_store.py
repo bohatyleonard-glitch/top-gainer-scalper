@@ -523,7 +523,10 @@ class SQLiteStore:
         if end_ms is not None:
             query += " AND timestamp_ms < ?"
             params.append(int(end_ms))
-        query += " ORDER BY timestamp_ms ASC, trade_id ASC"
+        # OKX trade IDs are numeric strings. Use a numeric tie-breaker when
+        # multiple fills share the same millisecond; lexical order ("10" < "2")
+        # can otherwise replay a SELL before its earlier BUY.
+        query += " ORDER BY timestamp_ms ASC, CAST(trade_id AS INTEGER) ASC, trade_id ASC"
         with closing(self.connect()) as conn:
             return [dict(row) for row in conn.execute(query, params).fetchall()]
 

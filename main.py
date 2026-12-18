@@ -44,6 +44,8 @@ from botko_engine.storage.sqlite_store import SQLiteStore
 from botko_engine.accounting.service import AccountingService
 from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
+from botko_engine.positions import PositionManager
+from botko_engine.positions.exit_manager import ExitManager
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -73,11 +75,16 @@ _runtime_status: dict[str, Any] = {
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
+_position_manager: PositionManager | None = None
+_exit_manager: ExitManager | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _order_service, _strategy
+    global _order_service, _strategy, _position_manager, _exit_manager
+    if _store is not None:
+        _position_manager = PositionManager(_store)
+        _exit_manager = ExitManager(_store)
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "1000"))
         _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order, state_store=_store)
@@ -182,6 +189,11 @@ class OrderRequest(BaseModel):
     size: str = Field(min_length=1, max_length=40)
     price: str = Field(min_length=1, max_length=40)
     confirmation: str = Field(min_length=8, max_length=80)
+
+
+class ExitPreviewRequest(BaseModel):
+    instrument: str = Field(min_length=5, max_length=32)
+    timeframe: str = Field(default="15m", pattern="^(3m|5m|8m|10m|15m|30m|1H|2H|4H|1h|2h|4h)$")
 
 
 async def engine_monitor_loop() -> None:
@@ -556,6 +568,45 @@ def api_status(_: str = Depends(require_dashboard_auth)):
         snapshot(),
         headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
     )
+
+
+@app.get("/api/positions")
+def list_demo_positions(_: str = Depends(require_dashboard_auth)):
+    if _position_manager is None:
+        raise HTTPException(status_code=503, detail="Position Manager nie je inicializovaný.")
+    try:
+        positions = [position.as_dict() for position in _position_manager.list_open_positions()]
+        return JSONResponse({"mode": "DEMO", "positions": positions, "count": len(positions)},
+                            headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Načítanie pozícií z účtovných fillov zlyhalo ({type(exc).__name__}).") from exc
+
+
+@app.post("/api/positions/exit-preview")
+async def preview_position_exit(payload: ExitPreviewRequest, _: str = Depends(require_dashboard_auth)):
+    if _position_manager is None or _exit_manager is None or _client is None:
+        raise HTTPException(status_code=503, detail="Position/Exit Manager alebo OKX klient nie je inicializovaný.")
+    try:
+        instrument = _client.require_account_allowed_usdc_spot_pair(payload.instrument)
+        position = await asyncio.to_thread(_position_manager.get_open_position, instrument)
+        if position is None:
+            raise HTTPException(status_code=404, detail="Pre tento instrument nemá Botko otvorenú pozíciu.")
+        candles = await asyncio.to_thread(_client.get_candles, instrument, payload.timeframe.lower(), 100)
+        rows = candles.get("data") or []
+        confirmed = next((row for row in reversed(rows) if len(row) > 8 and str(row[8]) == "1"), None)
+        if confirmed is None:
+            raise HTTPException(status_code=409, detail="OKX nevrátilo potvrdenú sviečku; exit sa nevyhodnotil.")
+        candle = {"timestamp_ms": int(confirmed[0]), "high": confirmed[2], "low": confirmed[3],
+                  "close": confirmed[4], "confirm": confirmed[8]}
+        decision = await asyncio.to_thread(_exit_manager.evaluate, position, candle)
+        return JSONResponse({"position": position.as_dict(), "exit": decision.as_dict()},
+                            headers={"Cache-Control": "no-store"})
+    except HTTPException:
+        raise
+    except (ValueError, ConfigurationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Exit vyhodnotenie zlyhalo ({type(exc).__name__}).") from exc
 
 
 @app.post("/api/orders")
