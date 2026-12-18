@@ -577,10 +577,9 @@ class SQLiteStore:
 
     def create_buy_order_intent_with_reservation(
         self, *, client_order_id: str, instrument: str, quote_amount: str,
-        current_total: str, current_position: str, open_instruments: list[str],
-        created_at_ms: int,
+        market_prices: dict[str, str], created_at_ms: int,
     ) -> None:
-        """Atomically validate shared risk capacity and persist a BUY intent + reservation."""
+        """Atomically rebuild Botko exposure, validate reservations, and persist a BUY intent."""
         from decimal import Decimal, InvalidOperation
 
         def amount(value, field):
@@ -593,10 +592,9 @@ class SQLiteStore:
             return result
 
         proposed = amount(quote_amount, "quote_amount")
-        exposure = amount(current_total, "current_total")
-        position = amount(current_position, "current_position")
         pair = str(instrument).upper()
-        opened = {str(item).upper() for item in open_instruments}
+        prices = {str(key).upper(): amount(value, f"{key}.price")
+                  for key, value in (market_prices or {}).items()}
         if proposed <= 0 or not pair.endswith("-USDC"):
             raise ValueError("BUY rezervácia vyžaduje kladnú hodnotu a SPOT pár USDC.")
 
@@ -626,6 +624,39 @@ class SQLiteStore:
                 if proposed > max_order:
                     raise ValueError(f"BUY prekročí limit jednej objednávky {max_order} USDC.")
 
+                # Rebuild current Botko-owned balances inside the same write
+                # transaction. This closes the race between a fill being saved
+                # and its reservation being released after reconciliation.
+                fill_rows = conn.execute(
+                    """SELECT instrument, side, net_base_qty FROM fills
+                    WHERE exchange='OKX' AND account_mode='DEMO'
+                      AND (UPPER(client_order_id) LIKE 'BKO%' OR UPPER(client_order_id) LIKE 'BKS%')
+                    """
+                ).fetchall()
+                balances = {}
+                for row in fill_rows:
+                    name = str(row["instrument"]).upper()
+                    quantity = amount(row["net_base_qty"] or "0", "net_base_qty")
+                    side = str(row["side"]).lower()
+                    if side == "buy":
+                        balances[name] = balances.get(name, Decimal("0")) + quantity
+                    elif side == "sell":
+                        balances[name] = balances.get(name, Decimal("0")) - quantity
+                    else:
+                        raise ValueError(f"Neplatná strana Botko fillu pre {name}.")
+                open_balances = {name: qty for name, qty in balances.items() if qty > 0}
+                if any(qty < 0 for qty in balances.values()):
+                    raise ValueError("Botko fill ledger obsahuje zápornú pozíciu; BUY je zablokovaný.")
+
+                position_values = {}
+                for name, quantity in open_balances.items():
+                    price = prices.get(name)
+                    if price is None or price <= 0:
+                        raise ValueError(f"Chýba aktuálna cena Botko pozície {name}; BUY je zablokovaný.")
+                    position_values[name] = quantity * price
+                current_total = sum(position_values.values(), Decimal("0"))
+                current_position = position_values.get(pair, Decimal("0"))
+
                 reservations = conn.execute(
                     """SELECT instrument, quote_amount FROM order_reservations
                     WHERE account_mode='DEMO' AND exchange='OKX' AND status='ACTIVE'"""
@@ -640,16 +671,14 @@ class SQLiteStore:
                     reserved_by_pair[name] = reserved_by_pair.get(name, Decimal("0")) + value
                     reserved_pairs.add(name)
 
-                if position + reserved_by_pair.get(pair, Decimal("0")) + proposed > max_position:
+                if current_position + reserved_by_pair.get(pair, Decimal("0")) + proposed > max_position:
                     raise ValueError("BUY prekročí limit jednej pozície po započítaní čakajúcich rezervácií.")
-                active_pairs = opened | reserved_pairs
-                if pair not in active_pairs:
-                    active_pairs.add(pair)
+                active_pairs = set(open_balances) | reserved_pairs | {pair}
                 if len(active_pairs) > max_positions:
                     raise ValueError("BUY prekročí maximálny počet pozícií po započítaní rezervácií.")
-                if exposure + reserved_total + proposed > max_exposure:
+                if current_total + reserved_total + proposed > max_exposure:
                     raise ValueError("BUY prekročí celkovú expozíciu po započítaní čakajúcich rezervácií.")
-                if exposure + reserved_total + proposed > capital:
+                if current_total + reserved_total + proposed > capital:
                     raise ValueError("BUY prekročí pridelený kapitál po započítaní čakajúcich rezervácií.")
 
                 conn.execute(
