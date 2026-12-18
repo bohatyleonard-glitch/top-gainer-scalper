@@ -848,6 +848,32 @@ def _scanner_payload() -> dict[str, Any]:
             "available": _autotrader is not None, "error": _runtime_status.get("scanner_error")}
 
 
+_top_movers_cache: dict[str, tuple[float, dict]] = {}
+
+
+@app.get("/api/market/top-movers")
+def market_top_movers(quote: str = "USDC", _: str = Depends(require_dashboard_auth)):
+    """OKX LIVE SPOT top gainers/losers over 24 h. Read-only, cached 60 s."""
+    from botko_engine.market.top_movers import QUOTES, top_movers
+    quote = str(quote or "USDC").upper()
+    if quote not in QUOTES:
+        raise HTTPException(status_code=400, detail="Mena musí byť USDC alebo USDT.")
+    if _client is None:
+        raise HTTPException(status_code=503, detail="OKX klient nie je pripravený.")
+    cached = _top_movers_cache.get(quote)
+    now = time.time()
+    if cached and now - cached[0] < 60:
+        return JSONResponse(cached[1], headers={"Cache-Control": "no-store"})
+    try:
+        rows = _client.get_spot_tickers(demo=False).get("data") or []
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OKX trh nie je dostupný ({type(exc).__name__}).") from exc
+    payload = {"quote": quote, "updated_at_ms": int(now * 1000), "source": "OKX LIVE SPOT · 24 h",
+               **top_movers(rows, quote=quote, bot_pairs=_runtime_status.get("pairs") or [])}
+    _top_movers_cache[quote] = (now, payload)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/scanner")
 def get_scanner(_: str = Depends(require_dashboard_auth)):
     return JSONResponse(_scanner_payload(), headers={"Cache-Control": "no-store"})

@@ -266,6 +266,28 @@ class DashboardTests(unittest.TestCase):
         sells = [t for t in data["recent_trades"] if t["side"] == "SELL"]
         self.assertEqual(sorted(Decimal(t["realized_pnl_usdc"]) for t in sells), [Decimal("-0.6"), Decimal("-0.4")])
 
+    def test_top_movers_endpoint(self):
+        from unittest import mock
+        self.assertEqual(self.client.get("/api/market/top-movers").status_code, 401)
+
+        class Client:
+            calls = 0
+
+            def get_spot_tickers(self, demo=False):
+                assert demo is False
+                Client.calls += 1
+                return {"data": [{"instId": "AAA-USDC", "last": "110", "open24h": "100", "volCcy24h": "900000"}]}
+
+        main._top_movers_cache.clear()
+        with mock.patch.object(main, "_client", Client()):
+            bad = self.client.get("/api/market/top-movers?quote=BTC", auth=self.auth)
+            self.assertEqual(bad.status_code, 400)
+            data = self.client.get("/api/market/top-movers", auth=self.auth).json()
+            self.client.get("/api/market/top-movers", auth=self.auth)
+        self.assertEqual(data["gainers"][0]["instrument"], "AAA-USDC")
+        self.assertEqual(Client.calls, 1)   # cached for 60 s
+        main._top_movers_cache.clear()
+
     def test_strategy_profile_requires_auth(self):
         self.assertEqual(self.client.get("/api/strategy/profile").status_code, 401)
         self.assertEqual(self.client.put("/api/strategy/profile", json={}).status_code, 401)
