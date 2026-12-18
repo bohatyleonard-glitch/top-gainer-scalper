@@ -1,6 +1,6 @@
-# BOTKO ENGINE v1.1 – APEX 6.12 RSI signal integration (DEMO only)
+# BOTKO ENGINE v1.2 – APEX 6.12 RSI with automated DEMO trading (DEMO only)
 
-This build is a development integration package based on Botko Engine v1.0 and the supplied APEX 6.12 (3 RSI zones) source. It is **not approved for live trading or unattended automated trading**.
+This build is a development integration package based on Botko Engine v1.0 and the supplied APEX 6.12 (3 RSI zones) source. It is **not approved for live trading**. Automated trading exists for the OKX DEMO account only and is off by default (see *Automated DEMO trading* below).
 
 ## Included
 - Botko v1.0 OKX EEA DEMO client, account-specific EEA SPOT/USDC allowlist, SQLite store, fill-based accounting and guarded order service.
@@ -56,3 +56,37 @@ Copy `.env.example` to `.env` and set the DEMO credentials and dashboard credent
 ### Protective exit preview — OHLC safety
 
 The DEMO Exit Manager evaluates each confirmed candle against the protective stop derived from the peak known before that candle. A candle's own high is applied only to the next confirmed candle because OHLC data does not reveal whether the high occurred before or after the low. The endpoint is a decision preview only and never submits a SELL order.
+
+
+## Automated DEMO trading (v1.2)
+
+`botko_engine/trading/autotrader.py` connects APEX signals to the guarded `OrderService`. It is **off by default** and runs only when all three are true:
+
+1. `BOTKO_ORDER_EXECUTION_ENABLED=1` (Render environment),
+2. `BOTKO_AUTO_TRADING_ENABLED=1` (Render environment),
+3. the dashboard switch is on (`ZAPNÚŤ AUTO DEMO`, confirmation phrase `BOTKO_DEMO_AUTOTRADING_ON`).
+
+`VYPNÚŤ (KILL SWITCH)` always works and is persisted in SQLite. Removing either environment flag also stops it.
+
+Every 20 s one cycle runs:
+
+1. An order already sent is reconciled first (also after the kill switch). Strategy state changes (`mark_buy` / `mark_sell`) happen only after OKX fills are stored in the ledger.
+2. No new order while any order intent is PENDING/UNKNOWN, including manual ones.
+3. Exits first, for strategy-owned (`BKS`) positions only: protective exit (SL 2.55 %, BE, TTP) on the last confirmed candle, APEX RSI SELL, and a live hard stop on the best bid between candles (stop computed only from already-confirmed peaks). The full position is sold with a limit IOC at bid − slippage; partial fills are retried; after 10 failed attempts the engine halts.
+4. Entries from `BOTKO_AUTO_INSTRUMENTS`: limit IOC at ask + slippage for `BOTKO_AUTO_ORDER_USDC`, through the existing atomic risk reservation. At most one BUY attempt per instrument and signal candle (persisted before POST). Signals older than the candle after the signal candle are ignored.
+5. Five failing cycles in a row, an inconsistent strategy ledger, or an exit that cannot be sent (e.g. base balance lower than the Botko position) turn the switch off and record the reason on the dashboard.
+
+Manual (`BKO`) and external holdings are never sold by the auto-trader.
+
+**Entry modes** (`BOTKO_AUTO_ENTRY_MODE`): `A` (default) – one BUY per position cycle, lowest crossed zone (unchanged behaviour). `B` – up to three equal BUYs; entry *n* requires a crossover of zone *n* (BUY1 → BUY2 → BUY3) and is allowed only after entry *n−1* has a reconciled fill; the counter resets only after the position is fully closed.
+
+### Order safety changes in v1.2
+- Order POSTs carry the OKX `expTime` header (15 s), so a delayed request cannot execute late.
+- An explicit OKX application error on POST marks the intent `REJECTED` (it was not accepted) instead of `UNKNOWN`.
+- An intent without `ordId` that OKX reports as non-existent (51603) is closed as `REJECTED/NOT_FOUND` only after 120 s. Previously such an intent blocked all orders forever.
+- Positions worth less than `BOTKO_DUST_USDC` do not occupy an open-position slot (they still count in exposure).
+- An APEX signal that did not become a filled order no longer consumes the post-exit fresh-BUY gate; the gate is consumed in `mark_buy()`.
+- Hour timeframes are sent to OKX as `1H/2H/4H` (OKX bar names are case-sensitive).
+
+### Before relying on it
+Run it on the DEMO account under supervision first: start with one instrument and a small `BOTKO_AUTO_ORDER_USDC`, check fills, fees, `/api/positions`, the tax CSV, and restart recovery (redeploy while a position is open).

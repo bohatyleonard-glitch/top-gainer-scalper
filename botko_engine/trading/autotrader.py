@@ -1,0 +1,479 @@
+"""Automated OKX DEMO trading loop: APEX signals -> guarded orders -> reconciled fills.
+
+Safety model (every point fails closed):
+
+* Runs only when BOTH environment switches BOTKO_ORDER_EXECUTION_ENABLED=1 and
+  BOTKO_AUTO_TRADING_ENABLED=1 are set AND the persisted dashboard switch
+  ``auto_trading_enabled`` is "1". The dashboard switch is the kill switch.
+* DEMO only: every order goes through OrderService -> OKXClient, which refuse
+  anything but OKX EEA DEMO SPOT/USDC.
+* At most one order is in flight at any time. The next order is sent only
+  after the previous one is reconciled with OKX (RESOLVED or REJECTED).
+* Strategy state (mark_buy / mark_sell) changes only after OKX fills are
+  reconciled into the SQLite ledger, never on a signal alone.
+* At most one BUY attempt per instrument and signal candle, persisted before
+  the POST, so a restart or error can never repeat the same BUY.
+* Only strategy-owned (BKS) positions are managed. Manual (BKO) and external
+  holdings are never sold by the auto-trader.
+* Repeated cycle errors, an exhausted exit or an inconsistent ledger halt the
+  engine (the persisted switch is turned off) and record the reason.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+import os
+import threading
+import time
+from typing import Any, Callable
+
+from botko_engine.orders.service import OrderOutcomeUnknown
+
+STATE_NAMESPACE = "BOTKO_AUTOTRADER_V1"
+PENDING_KEY = "__PENDING__"
+ENGINE_KEY = "__ENGINE__"
+SETTING_ENABLED = "auto_trading_enabled"
+ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
+
+# OKX bar names. Lower-case hour bars are not valid OKX values.
+TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+                     "1H": 3600, "2H": 7200, "4H": 14400}
+HUNDRED = Decimal("100")
+ZERO = Decimal("0")
+
+
+def okx_bar(timeframe: str) -> str:
+    """Normalize a timeframe to the exact OKX bar string (1h -> 1H)."""
+    value = str(timeframe or "").strip()
+    if value[-1:].lower() == "h":
+        return value[:-1] + "H"
+    return value.lower()
+
+
+def _decimal(value: Any, name: str, *, positive: bool = True) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"Neplatná hodnota {name}.") from exc
+    if not result.is_finite() or (result <= 0 if positive else result < 0):
+        raise ValueError(f"Neplatná hodnota {name}.")
+    return result
+
+
+def _floor(value: Decimal, step: Decimal) -> Decimal:
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def env_flag(name: str) -> bool:
+    return os.getenv(name, "0").strip() == "1"
+
+
+@dataclass(frozen=True)
+class AutoTraderConfig:
+    instruments: tuple[str, ...] = ()
+    timeframe: str = "15m"
+    order_usdc: Decimal = Decimal("50")
+    max_slippage_pct: Decimal = Decimal("0.5")
+    max_exit_attempts: int = 10
+    max_consecutive_errors: int = 5
+    dust_value_usdc: Decimal = Decimal("1")
+
+    def validate(self) -> None:
+        if not self.instruments:
+            raise ValueError("BOTKO_AUTO_INSTRUMENTS je prázdne; auto-trading nemá čo obchodovať.")
+        if len(self.instruments) > 20:
+            raise ValueError("BOTKO_AUTO_INSTRUMENTS môže obsahovať najviac 20 párov.")
+        for instrument in self.instruments:
+            if not instrument.endswith("-USDC") or instrument.count("-") != 1:
+                raise ValueError(f"Auto-trading povoľuje iba SPOT/USDC páry, nie {instrument}.")
+        if self.timeframe not in TIMEFRAME_SECONDS:
+            raise ValueError(f"Nepodporovaný timeframe {self.timeframe}.")
+        _decimal(self.order_usdc, "BOTKO_AUTO_ORDER_USDC")
+        slippage = _decimal(self.max_slippage_pct, "BOTKO_AUTO_MAX_SLIPPAGE_PCT")
+        if slippage > Decimal("5"):
+            raise ValueError("BOTKO_AUTO_MAX_SLIPPAGE_PCT nesmie presiahnuť 5 %.")
+        if not 1 <= int(self.max_exit_attempts) <= 100:
+            raise ValueError("max_exit_attempts musí byť 1 až 100.")
+        if not 1 <= int(self.max_consecutive_errors) <= 100:
+            raise ValueError("max_consecutive_errors musí byť 1 až 100.")
+        _decimal(self.dust_value_usdc, "BOTKO_DUST_USDC", positive=False)
+
+    @classmethod
+    def from_env(cls) -> "AutoTraderConfig":
+        raw = os.getenv("BOTKO_AUTO_INSTRUMENTS", "")
+        instruments = tuple(dict.fromkeys(
+            item.strip().upper() for item in raw.split(",") if item.strip()
+        ))
+        return cls(
+            instruments=instruments,
+            timeframe=okx_bar(os.getenv("BOTKO_AUTO_TIMEFRAME", "15m")),
+            order_usdc=Decimal(os.getenv("BOTKO_AUTO_ORDER_USDC", "50").strip() or "50"),
+            max_slippage_pct=Decimal(os.getenv("BOTKO_AUTO_MAX_SLIPPAGE_PCT", "0.5").strip() or "0.5"),
+            dust_value_usdc=Decimal(os.getenv("BOTKO_DUST_USDC", "1").strip() or "1"),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "instruments": list(self.instruments), "timeframe": self.timeframe,
+            "order_usdc": format(Decimal(self.order_usdc), "f"),
+            "max_slippage_pct": format(Decimal(self.max_slippage_pct), "f"),
+            "max_exit_attempts": int(self.max_exit_attempts),
+            "max_consecutive_errors": int(self.max_consecutive_errors),
+            "dust_value_usdc": format(Decimal(self.dust_value_usdc), "f"),
+        }
+
+
+class AutoTrader:
+    """One instance per process. ``run_cycle`` is synchronous; call it from a thread."""
+
+    def __init__(self, *, okx, store, order_service, strategy, position_manager, exit_manager,
+                 config: AutoTraderConfig, clock: Callable[[], float] = time.time,
+                 env_reader: Callable[[str], bool] = env_flag):
+        if position_manager.prefixes != ("BKS",):
+            raise ValueError("Auto-trader smie spravovať iba strategické BKS pozície.")
+        self.okx = okx
+        self.store = store
+        self.orders = order_service
+        self.strategy = strategy
+        self.positions = position_manager
+        self.exits = exit_manager
+        self.config = config
+        self.clock = clock
+        self.env_reader = env_reader
+        self._cycle_lock = threading.Lock()
+        self._rules_cache: dict[str, tuple[float, dict]] = {}
+        self.last_status: dict[str, Any] = {"state": "starting"}
+        self.strategy.dust_checker = self.is_dust
+        try:
+            self.strategy.refresh_active_positions()
+        except Exception:
+            # The cycle reports ledger errors; construction must not crash startup.
+            pass
+
+    # ------------------------------------------------------------------ state
+    def _states(self) -> dict[str, dict]:
+        return self.store.load_strategy_states(STATE_NAMESPACE)
+
+    def _save(self, key: str, value: dict) -> None:
+        self.store.save_strategy_state(STATE_NAMESPACE, key, value, int(self.clock() * 1000))
+
+    def env_allows(self) -> bool:
+        return self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED") and self.env_reader("BOTKO_AUTO_TRADING_ENABLED")
+
+    def switch_on(self) -> bool:
+        return self.store.get_engine_settings().get(SETTING_ENABLED, "0") == "1"
+
+    def enable(self) -> None:
+        if not self.env_allows():
+            raise PermissionError(
+                "Auto-trading je zablokovaný prostredím: nastav BOTKO_ORDER_EXECUTION_ENABLED=1 "
+                "a BOTKO_AUTO_TRADING_ENABLED=1."
+            )
+        self.config.validate()
+        now_ms = int(self.clock() * 1000)
+        self._save(ENGINE_KEY, {"halted_reason": "", "consecutive_errors": 0, "enabled_at_ms": now_ms})
+        self.store.save_engine_settings({SETTING_ENABLED: "1"}, now_ms)
+
+    def disable(self, reason: str = "Vypnuté manuálne.") -> None:
+        now_ms = int(self.clock() * 1000)
+        self.store.save_engine_settings({SETTING_ENABLED: "0"}, now_ms)
+        engine = self._states().get(ENGINE_KEY, {})
+        engine.update({"disabled_reason": reason, "disabled_at_ms": now_ms})
+        self._save(ENGINE_KEY, engine)
+
+    def halt(self, reason: str) -> None:
+        now_ms = int(self.clock() * 1000)
+        self.store.save_engine_settings({SETTING_ENABLED: "0"}, now_ms)
+        engine = self._states().get(ENGINE_KEY, {})
+        engine.update({"halted_reason": reason, "halted_at_ms": now_ms})
+        self._save(ENGINE_KEY, engine)
+
+    # ---------------------------------------------------------------- market
+    def rules(self, instrument: str) -> dict:
+        cached = self._rules_cache.get(instrument)
+        now = time.monotonic()
+        if cached and now - cached[0] < 600:
+            return cached[1]
+        rules = self.okx.get_instrument_rules(instrument)
+        self._rules_cache[instrument] = (now, rules)
+        return rules
+
+    def is_dust(self, instrument: str, quantity) -> bool:
+        """Quantity that cannot be sold (below minSz after lot rounding)."""
+        try:
+            rules = self.rules(instrument)
+            lot = _decimal(rules.get("lotSz"), "lotSz")
+            minimum = _decimal(rules.get("minSz"), "minSz")
+            return _floor(Decimal(str(quantity)), lot) < minimum
+        except Exception:
+            return False  # Unknown -> not dust -> keeps the coin active (blocks new BUY).
+
+    def _book(self, instrument: str) -> dict[str, Decimal]:
+        payload = self.okx.get_ticker(instrument)
+        rows = payload.get("data") or []
+        if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
+            raise ValueError(f"Ticker {instrument} nie je jednoznačný.")
+        row = rows[0]
+        return {"last": _decimal(row.get("last"), "last"), "bid": _decimal(row.get("bidPx"), "bidPx"),
+                "ask": _decimal(row.get("askPx"), "askPx")}
+
+    def _latest_confirmed_candle(self, instrument: str) -> dict | None:
+        payload = self.okx.get_candles(instrument, self.config.timeframe, 5)
+        for row in payload.get("data") or []:  # OKX returns newest first.
+            if len(row) > 8 and str(row[8]) == "1":
+                return {"timestamp_ms": int(row[0]), "high": row[2], "low": row[3],
+                        "close": row[4], "confirm": "1"}
+        return None
+
+    def _signal_is_fresh(self, candle_ts: str) -> bool:
+        try:
+            start_ms = int(candle_ts)
+        except (TypeError, ValueError):
+            return False
+        duration_ms = TIMEFRAME_SECONDS[self.config.timeframe] * 1000
+        # The signal candle closed at start+duration; act only during the next candle.
+        return int(self.clock() * 1000) < start_ms + 2 * duration_ms
+
+    # ----------------------------------------------------------------- orders
+    def _submit(self, *, instrument: str, side: str, size: Decimal, price: Decimal,
+                purpose: str, candle_ts: str, reason: str) -> dict:
+        try:
+            result = self.orders.submit_limit_ioc(
+                instrument=instrument, side=side, size=format(size, "f"), price=format(price, "f"),
+                client_id_prefix="BKS",
+            )
+            client_id = result["clOrdId"]
+        except OrderOutcomeUnknown as exc:
+            client_id = exc.client_order_id
+            result = {"clOrdId": client_id, "outcome": "UNKNOWN"}
+        self._save(PENDING_KEY, {
+            "client_order_id": client_id, "instrument": instrument, "side": side,
+            "purpose": purpose, "candle_ts": candle_ts, "reason": reason,
+            "created_at_ms": int(self.clock() * 1000),
+        })
+        return {"action": f"{side.upper()}_SUBMITTED", "instrument": instrument, "purpose": purpose,
+                "reason": reason, "clOrdId": client_id}
+
+    def _filled_quantity(self, instrument: str, order_id: str) -> Decimal:
+        if not order_id:
+            return ZERO
+        return sum((Decimal(str(row.get("quantity") or "0"))
+                    for row in self.store.get_fills_for_order(instrument, order_id)), ZERO)
+
+    def _settle_pending(self) -> str:
+        """Return 'clear' when no order is in flight, otherwise 'waiting'."""
+        states = self._states()
+        pending = states.get(PENDING_KEY) or {}
+        client_id = str(pending.get("client_order_id") or "")
+        if not client_id:
+            return "clear"
+        instrument = str(pending["instrument"])
+        intent = self.store.get_order_intent(client_id)
+        if intent is None:
+            # The intent is written before POST; no intent means no POST happened.
+            self._save(PENDING_KEY, {})
+            return "clear"
+        if intent["status"] in {"PENDING", "UNKNOWN"}:
+            self.orders.reconcile_by_client_id(instrument=instrument, client_order_id=client_id)
+            intent = self.store.get_order_intent(client_id) or intent
+            if intent["status"] in {"PENDING", "UNKNOWN"}:
+                return "waiting"
+        filled = self._filled_quantity(instrument, str(intent.get("order_id") or "")) \
+            if intent["status"] == "RESOLVED" else ZERO
+        side = str(pending.get("side"))
+        candle_ts = str(pending.get("candle_ts") or "")
+        if filled > 0 and side == "buy":
+            self.strategy.mark_buy(instrument, candle_ts)
+        elif side == "sell":
+            position = self.positions.get_open_position(instrument)
+            flat = position is None or self.is_dust(instrument, position.quantity)
+            exit_state = states.get(instrument.split("-")[0].upper(), {})
+            if flat:
+                if filled > 0 or position is None:
+                    self.strategy.mark_sell(instrument, candle_ts)
+                exit_state.pop("exit", None)
+                self._save(instrument.split("-")[0].upper(), exit_state)
+        self._save(PENDING_KEY, {})
+        return "clear"
+
+    # ------------------------------------------------------------------ exits
+    def _exit_reason(self, position, evaluation: dict | None) -> tuple[str, str]:
+        """Return (reason, candle_ts) when the position must be closed, else ("", "")."""
+        instrument = position.instrument
+        stop = position.average_entry_price * (HUNDRED - self.exits.settings.stop_loss_pct) / HUNDRED
+        candle_ts = ""
+        candle = self._latest_confirmed_candle(instrument)
+        if candle is not None and candle["timestamp_ms"] >= int(position.opened_at_ms):
+            candle_ts = str(candle["timestamp_ms"])
+            try:
+                decision = self.exits.evaluate(position, candle)
+            except ValueError:
+                # E.g. the weighted entry changed on this candle (mode B). Keep the
+                # initial stop-loss and the live check below; retry next candle.
+                decision = None
+            if decision is not None and decision.action == "EXIT_SIGNAL":
+                return decision.reason, candle_ts
+            if decision is not None and decision.stop_price is not None:
+                stop = decision.stop_price
+        if evaluation and evaluation.get("sell"):
+            return "RSI_SELL", str(evaluation.get("signal_candle_ts") or candle_ts)
+        # Live hard stop between confirmed candles, using only the stop derived
+        # from already-confirmed peaks (never from a still-forming candle high).
+        if self._book(instrument)["bid"] <= stop:
+            return "LIVE_STOP", candle_ts
+        return "", ""
+
+    def _submit_exit(self, position, reason: str, candle_ts: str, attempts: int) -> dict:
+        instrument = position.instrument
+        coin = instrument.split("-")[0].upper()
+        state = self._states().get(coin, {})
+        state["exit"] = {"reason": reason, "attempts": attempts + 1, "candle_ts": candle_ts,
+                         "started_at_ms": (state.get("exit") or {}).get("started_at_ms") or int(self.clock() * 1000)}
+        self._save(coin, state)  # Count the attempt before the POST.
+        rules = self.rules(instrument)
+        size = _floor(position.quantity, _decimal(rules.get("lotSz"), "lotSz"))
+        price = self._book(instrument)["bid"] * (HUNDRED - Decimal(self.config.max_slippage_pct)) / HUNDRED
+        return self._submit(instrument=instrument, side="sell", size=size, price=price,
+                            purpose="EXIT", candle_ts=candle_ts, reason=reason)
+
+    # ------------------------------------------------------------------ cycle
+    def status(self) -> dict[str, Any]:
+        states = self._states()
+        engine = states.get(ENGINE_KEY, {})
+        return {
+            "mode": "DEMO",
+            "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
+            "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
+            "switch_on": self.switch_on(),
+            "active": self.env_allows() and self.switch_on(),
+            "entry_mode": str(self.strategy.settings.entry_mode).upper(),
+            "config": self.config.as_dict(),
+            "halted_reason": engine.get("halted_reason") or "",
+            "disabled_reason": engine.get("disabled_reason") or "",
+            "consecutive_errors": int(engine.get("consecutive_errors") or 0),
+            "pending_order": states.get(PENDING_KEY) or None,
+            "exits_in_progress": {key: value["exit"] for key, value in states.items()
+                                  if isinstance(value, dict) and value.get("exit")},
+            "last_cycle": self.last_status,
+        }
+
+    def run_cycle(self) -> dict[str, Any]:
+        if not self._cycle_lock.acquire(blocking=False):
+            return {"state": "busy"}
+        try:
+            result = self._run_cycle()
+            if result.get("state") not in {"disabled", "halted"}:
+                engine = self._states().get(ENGINE_KEY, {})
+                if engine.get("consecutive_errors"):
+                    engine["consecutive_errors"] = 0
+                    self._save(ENGINE_KEY, engine)
+        except Exception as exc:
+            engine = self._states().get(ENGINE_KEY, {})
+            errors = int(engine.get("consecutive_errors") or 0) + 1
+            engine.update({"consecutive_errors": errors, "last_error": f"{type(exc).__name__}: {exc}"[:500]})
+            self._save(ENGINE_KEY, engine)
+            result = {"state": "error", "error": f"{type(exc).__name__}: {exc}"[:500]}
+            if errors >= int(self.config.max_consecutive_errors):
+                self.halt(f"{errors} chýb za sebou; posledná: {result['error']}")
+                result["state"] = "halted"
+        finally:
+            self._cycle_lock.release()
+        result["at_ms"] = int(self.clock() * 1000)
+        self.last_status = result
+        return result
+
+    def _run_cycle(self) -> dict[str, Any]:
+        if (self._states().get(PENDING_KEY) or {}).get("client_order_id"):
+            # Always finish bookkeeping of an order already sent, even after the
+            # kill switch: its fill must reach strategy state. Never sends orders.
+            if self._settle_pending() == "waiting":
+                return {"state": "waiting_for_order"}
+        if not (self.env_allows() and self.switch_on()):
+            return {"state": "disabled"}
+        self.config.validate()
+        if self.store.get_unresolved_order_intent():
+            return {"state": "waiting_for_other_order"}
+        if self.orders.submission_pause_remaining() > 0:
+            return {"state": "pausing"}
+
+        allowed = self.okx.get_account_allowed_usdc_spot_pairs()
+        universe = [inst for inst in self.config.instruments if inst in allowed]
+        try:
+            positions = [p for p in self.positions.list_open_positions()
+                         if not self.is_dust(p.instrument, p.quantity)]
+        except ValueError as exc:
+            self.halt(f"Nekonzistentný ledger strategických pozícií: {exc}")
+            return {"state": "halted", "error": str(exc)}
+        self.strategy.refresh_active_positions()
+        states = self._states()
+        evaluations: dict[str, dict] = {}
+        errors: dict[str, str] = {}
+
+        # 1) Exits have priority over any new entry.
+        for position in positions:
+            instrument = position.instrument
+            coin = instrument.split("-")[0].upper()
+            if instrument not in allowed:
+                errors[instrument] = "Pár nie je povolený pre účet; exit sa nedá odoslať."
+                continue
+            exit_state = (states.get(coin) or {}).get("exit") or {}
+            attempts = int(exit_state.get("attempts") or 0)
+            try:
+                if exit_state:
+                    reason, candle_ts = str(exit_state.get("reason")), str(exit_state.get("candle_ts") or "")
+                else:
+                    evaluations[instrument] = self.strategy.evaluate(instrument, self.config.timeframe)
+                    reason, candle_ts = self._exit_reason(position, evaluations[instrument])
+            except Exception as exc:
+                errors[instrument] = f"{type(exc).__name__}: {exc}"[:300]
+                continue
+            if not reason:
+                continue
+            if attempts >= int(self.config.max_exit_attempts):
+                self.halt(f"Exit {instrument} ({reason}) sa nepodaril ani po {attempts} pokusoch.")
+                return {"state": "halted", "instrument": instrument}
+            try:
+                return {"state": "order", **self._submit_exit(position, reason, candle_ts, attempts)}
+            except ValueError as exc:
+                # e.g. insufficient base balance: the ledger and the account disagree.
+                self.halt(f"Exit {instrument} nebolo možné odoslať: {exc}")
+                return {"state": "halted", "instrument": instrument, "error": str(exc)}
+
+        # 2) Entries.
+        signals: dict[str, str] = {}
+        for instrument in universe:
+            coin = instrument.split("-")[0].upper()
+            try:
+                evaluation = evaluations.get(instrument) or self.strategy.evaluate(instrument, self.config.timeframe)
+            except Exception as exc:
+                errors[instrument] = f"{type(exc).__name__}: {exc}"[:300]
+                continue
+            signals[instrument] = str(evaluation.get("signal"))
+            if not evaluation.get("buy"):
+                continue
+            candle_ts = str(evaluation.get("signal_candle_ts") or "")
+            coin_state = states.get(coin) or {}
+            if not candle_ts or coin_state.get("last_buy_attempt_candle") == candle_ts:
+                continue
+            if not self._signal_is_fresh(candle_ts):
+                errors[instrument] = "BUY signál je zo starej sviečky; preskočený."
+                continue
+            coin_state["last_buy_attempt_candle"] = candle_ts
+            self._save(coin, coin_state)  # Persist before POST: never two BUYs per candle.
+            try:
+                rules = self.rules(instrument)
+                ask = self._book(instrument)["ask"]
+                price = ask * (HUNDRED + Decimal(self.config.max_slippage_pct)) / HUNDRED
+                price = _floor(price, _decimal(rules.get("tickSz"), "tickSz"))
+                size = _floor(Decimal(self.config.order_usdc) / price, _decimal(rules.get("lotSz"), "lotSz"))
+                return {"state": "order", "buy_zone": evaluation.get("buy_zone"), **self._submit(
+                    instrument=instrument, side="buy", size=size, price=price, purpose="ENTRY",
+                    candle_ts=candle_ts, reason=str(evaluation.get("buy_zone") or "BUY"),
+                )}
+            except ValueError as exc:
+                # Risk limit, balance or minimum size: skip this signal, keep running.
+                errors[instrument] = f"BUY zamietnutý pred odoslaním: {exc}"[:300]
+            except Exception as exc:
+                errors[instrument] = f"{type(exc).__name__}: {exc}"[:300]
+        return {"state": "idle", "open_positions": [p.instrument for p in positions],
+                "signals": signals, "errors": errors}

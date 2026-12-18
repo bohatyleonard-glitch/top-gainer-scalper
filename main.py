@@ -46,6 +46,9 @@ from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
+from botko_engine.trading.autotrader import (
+    AutoTrader, AutoTraderConfig, ENABLE_CONFIRMATION as AUTOTRADER_CONFIRMATION, okx_bar,
+)
 
 _runtime_status: dict[str, Any] = {
     "engine_running": False, "last_cycle_ms": None, "last_error": None,
@@ -72,35 +75,69 @@ _runtime_status: dict[str, Any] = {
     "fills_inserted": 0,
     "last_order_recovery_ms": None, "order_recovery_error": None,
     "unresolved_order": None, "archive_recovery_error": None,
+    "autotrader_error": None,
 }
 _order_service: OrderService | None = None
 _strategy: Apex612Strategy | None = None
 _position_manager: PositionManager | None = None
 _exit_manager: ExitManager | None = None
+_autotrader: AutoTrader | None = None
+
+
+def build_autotrader() -> AutoTrader | None:
+    """Create the DEMO auto-trader. It stays idle until env flags AND the dashboard switch allow it."""
+    if None in (_client, _store, _order_service, _strategy):
+        return None
+    try:
+        return AutoTrader(
+            okx=_client, store=_store, order_service=_order_service, strategy=_strategy,
+            position_manager=PositionManager(_store, prefixes=("BKS",)),
+            # Separate peak/stop state from the dashboard preview (which also sees BKO fills).
+            exit_manager=ExitManager(_store, namespace="BOTKO_AUTOTRADER_EXIT_V1"),
+            config=AutoTraderConfig.from_env(),
+        )
+    except Exception as exc:
+        _runtime_status["autotrader_error"] = f"{type(exc).__name__}: {exc}"
+        return None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _order_service, _strategy, _position_manager, _exit_manager
+    global _order_service, _strategy, _position_manager, _exit_manager, _autotrader
     if _store is not None:
         _position_manager = PositionManager(_store)
         _exit_manager = ExitManager(_store)
     if _client is not None and _store is not None and _accounting_service is not None:
         max_order = Decimal(os.getenv("BOTKO_MAX_ORDER_USDC", "1000"))
-        _order_service = OrderService(_client, _accounting_service, max_quote_per_order=max_order, state_store=_store)
+        _order_service = OrderService(
+            _client, _accounting_service, max_quote_per_order=max_order, state_store=_store,
+            dust_value_usdc=Decimal(os.getenv("BOTKO_DUST_USDC", "1").strip() or "1"),
+        )
     if _client is not None:
-        # APEX 6.12 signal logic is connected, but signal execution remains deliberately disabled.
-        _strategy = Apex612Strategy(lambda inst, bar, limit: _client.get_candles(inst, bar, limit), Apex612Settings(), state_store=_store)
+        try:
+            strategy_settings = Apex612Settings(entry_mode=os.getenv("BOTKO_AUTO_ENTRY_MODE", "A").strip().upper() or "A")
+            strategy_settings.validate()
+        except ValueError as exc:
+            _runtime_status["autotrader_error"] = str(exc)
+            strategy_settings = Apex612Settings()
+        # OKX bar names are case-sensitive (1H, not 1h); the strategy lower-cases timeframes.
+        _strategy = Apex612Strategy(
+            lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+            strategy_settings, state_store=_store,
+        )
+    _autotrader = build_autotrader()
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     order_recovery_task = asyncio.create_task(order_recovery_loop())
+    autotrader_task = asyncio.create_task(autotrader_loop())
     try:
         yield
     finally:
         task.cancel()
         accounting_task.cancel()
         order_recovery_task.cancel()
-        await asyncio.gather(task, accounting_task, order_recovery_task, return_exceptions=True)
+        autotrader_task.cancel()
+        await asyncio.gather(task, accounting_task, order_recovery_task, autotrader_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
 
@@ -189,6 +226,10 @@ class OrderRequest(BaseModel):
     size: str = Field(min_length=1, max_length=40)
     price: str = Field(min_length=1, max_length=40)
     confirmation: str = Field(min_length=8, max_length=80)
+
+
+class AutoTraderSwitchRequest(BaseModel):
+    confirmation: str = Field(default="", max_length=80)
 
 
 class ExitPreviewRequest(BaseModel):
@@ -293,6 +334,21 @@ async def order_recovery_loop() -> None:
             _runtime_status["unresolved_order"] = unresolved_order_status(_store)
             _runtime_status["last_order_recovery_ms"] = int(time.time() * 1000)
         await asyncio.sleep(30)
+
+
+async def autotrader_loop() -> None:
+    """Run the DEMO auto-trader. Idle (no OKX calls) while any switch is off."""
+    while True:
+        try:
+            if _autotrader is not None and _client is not None and all(
+                (_client.settings.api_key, _client.settings.secret, _client.settings.passphrase)
+            ):
+                await asyncio.to_thread(_autotrader.run_cycle)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["autotrader_error"] = f"{type(exc).__name__}: {exc}"
+        await asyncio.sleep(20)
 
 
 def accounting_sync_delay_seconds(*, sync_state: str, pending: int, failed: int) -> int:
@@ -449,10 +505,18 @@ def snapshot() -> dict[str, Any]:
         message = "OKX API je dostupné, ale DEMO účet sa nepodarilo načítať."
     else:
         message = _runtime_status.get("last_error") or "Čakám na prvú kontrolu OKX."
+    auto_active = False
+    if _autotrader is not None:
+        try:
+            auto_active = _autotrader.env_allows() and _autotrader.switch_on()
+        except Exception:
+            auto_active = False
     return {
         "engine": "BOTKO ENGINE", "mode": "DEMO", "region": "EEA",
-        "trading_enabled": False, "strategy": "APEX 6.12 RSI 3 ZONES – SIGNÁLY ONLY",
-        "strategy_connected": _strategy is not None, "strategy_execution": "DISABLED",
+        "trading_enabled": auto_active,
+        "strategy": "APEX 6.12 RSI 3 ZONES" + (" – AUTO DEMO" if auto_active else " – SIGNÁLY ONLY"),
+        "strategy_connected": _strategy is not None,
+        "strategy_execution": "ENABLED_DEMO" if auto_active else "DISABLED",
         "engine_running": bool(_runtime_status.get("engine_running")),
         "account_connected": bool(_runtime_status.get("account_connected")),
         "api_reachable": bool(_runtime_status.get("api_reachable")),
@@ -526,6 +590,46 @@ async def evaluate_apex_strategy(payload: StrategyEvalRequest, _: str = Depends(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Vyhodnotenie stratégie zlyhalo ({type(exc).__name__}).") from exc
+
+
+@app.get("/api/autotrader")
+def autotrader_status(_: str = Depends(require_dashboard_auth)):
+    if _autotrader is None:
+        return JSONResponse({"available": False, "active": False, "mode": "DEMO",
+                             "error": _runtime_status.get("autotrader_error")
+                             or "Auto-trader nie je inicializovaný (chýba OKX klient, úložisko alebo stratégia)."},
+                            headers={"Cache-Control": "no-store"})
+    try:
+        payload = {"available": True, **_autotrader.status(), "error": _runtime_status.get("autotrader_error")}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Stav auto-tradera nie je dostupný ({type(exc).__name__}).") from exc
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/autotrader/enable")
+def autotrader_enable(payload: AutoTraderSwitchRequest, _: str = Depends(require_dashboard_auth)):
+    if payload.confirmation != AUTOTRADER_CONFIRMATION:
+        raise HTTPException(status_code=400, detail=f"Na zapnutie napíš presne {AUTOTRADER_CONFIRMATION}.")
+    if _autotrader is None:
+        raise HTTPException(status_code=503, detail="Auto-trader nie je inicializovaný.")
+    try:
+        _autotrader.enable()
+    except PermissionError as exc:
+        raise HTTPException(status_code=423, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"status": "enabled", **_autotrader.status()}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/autotrader/disable")
+def autotrader_disable(payload: AutoTraderSwitchRequest, _: str = Depends(require_dashboard_auth)):
+    """Kill switch: always allowed. Orders already in flight are still reconciled."""
+    if _autotrader is None:
+        if _store is not None:
+            _store.save_engine_settings({"auto_trading_enabled": "0"}, int(time.time() * 1000))
+        return JSONResponse({"status": "disabled", "available": False}, headers={"Cache-Control": "no-store"})
+    _autotrader.disable("Vypnuté z dashboardu.")
+    return JSONResponse({"status": "disabled", **_autotrader.status()}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/settings/risk")
@@ -851,10 +955,22 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
 </section>
 <section class="section"><div class="section-head"><h3>OBCHODNÝ UNIVERZUM</h3><span class="tag">IBA SPOT · USDC</span></div><div class="pairs" id="pairs"><span class="hint">Páry sa načítajú po pripojení účtu.</span></div></section>
 <section class="grid">
-<div class="card"><div class="k">STRATÉGIA</div><div class="v">APEX 6.12</div><div class="hint">RSI 3 zóny · signály only · bez automatických objednávok</div></div>
-<div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Manuálny modul pripravený, zatiaľ uzamknutý</div></div>
+<div class="card"><div class="k">STRATÉGIA</div><div class="v">APEX 6.12</div><div class="hint">RSI 3 zóny · potvrdené sviečky</div></div>
+<div class="card"><div class="k">OBJEDNÁVKY</div><div class="v">DEMO IOC</div><div class="hint">Limit IOC · jedna objednávka naraz</div></div>
 <div class="card"><div class="k">ÚČTOVNÍCTVO</div><div class="v">SQLite</div><div class="hint">Fill-y, poplatky, pohyby, mesačné CSV</div></div>
-<div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" style="color:var(--amber)">OFF</div><div class="hint">Bez stratégie sa automatické BUY / SELL nespúšťa</div></div>
+<div class="card"><div class="k">AUTOMATICKÉ OBCHODOVANIE</div><div class="v" id="auto-state" style="color:var(--amber)">OFF</div><div class="hint" id="auto-state-hint">DEMO auto-trader je vypnutý</div></div>
+</section>
+<section class="section" id="autotrader">
+ <div class="section-head"><h3>AUTOMATICKÉ DEMO OBCHODOVANIE</h3><button onclick="loadAutoTrader()">OBNOVIŤ ↻</button></div>
+ <p class="notice" style="margin-bottom:14px">Iba OKX DEMO. Beží len ak sú na Renderi nastavené <strong>BOTKO_ORDER_EXECUTION_ENABLED=1</strong> a <strong>BOTKO_AUTO_TRADING_ENABLED=1</strong> a zároveň je tu zapnutý vypínač. Tlačidlo VYPNÚŤ funguje vždy (kill switch).</p>
+ <div class="diag-grid">
+  <div class="diag-card"><div class="k">PROSTREDIE</div><div class="v" id="auto-env">—</div><div class="hint" id="auto-config">—</div></div>
+  <div class="diag-card"><div class="k">VYPÍNAČ</div><div class="v" id="auto-switch">—</div><div class="hint" id="auto-mode">Režim vstupov: —</div></div>
+  <div class="diag-card"><div class="k">ČAKAJÚCA OBJEDNÁVKA</div><div class="v" id="auto-pending">—</div><div class="hint" id="auto-exits">Exity: —</div></div>
+  <div class="diag-card"><div class="k">POSLEDNÝ CYKLUS</div><div class="v" id="auto-cycle">—</div><div class="hint" id="auto-cycle-time">—</div></div>
+ </div>
+ <p class="notice" id="auto-halt" style="margin-top:12px"></p>
+ <div class="actions"><button onclick="enableAutoTrader()">ZAPNÚŤ AUTO DEMO</button><button onclick="disableAutoTrader()" style="border-color:#7a3b3b;background:#3a1717;color:#ffc9c9">VYPNÚŤ (KILL SWITCH)</button><span class="notice" id="auto-message" aria-live="polite"></span></div>
 </section>
 <section class="section">
  <div class="section-head"><h3>NASTAVENIE KAPITÁLU A LIMITOV</h3><span class="tag">ULOŽENÉ V SQLITE</span></div>
@@ -887,7 +1003,7 @@ button{border:1px solid #2e6575;background:#12313d;color:#b9f4fa;border-radius:9
  </div>
  <p class="notice" id="archive-message" aria-live="polite" style="margin-top:12px">Archívy sa načítajú po prihlásení.</p>
 </section>
-<section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> automatická stratégia je vypnutá a manuálne DEMO objednávky zostávajú uzamknuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
+<section class="section"><div class="section-head"><h3>STAV SYSTÉMU</h3><button onclick="refreshStatus()">OBNOVIŤ ÚDAJE ↻</button></div><p class="notice" id="message">Dashboard je spustený lokálne. Po nastavení DEMO API údajov načíta stav účtu.</p><p class="notice" style="margin-top:12px"><strong>Bezpečnostný režim:</strong> iba OKX DEMO; LIVE je v kóde zablokovaný. Automatické obchodovanie je predvolene vypnuté. API kľúče sa nezobrazujú. Dashboard a API sú chránené prihlasovaním. Na Renderi používaj iba HTTPS.</p></section>
 <div class="bottom"><span>BOTKO ENGINE · DEMO ENGINE v1.1</span><span id="updated">Zatiaľ nenačítané</span></div>
 </main>
 <script>
@@ -992,6 +1108,60 @@ async function refreshStatus(){
   document.getElementById('updated').textContent='Aktualizované: '+new Date().toLocaleTimeString('sk-SK');
  }catch(e){msg.textContent='Nepodarilo sa načítať stav dashboardu.';}
 }
+async function loadAutoTrader(){
+ const msg=document.getElementById('auto-message');
+ try{
+  const r=await fetch('/api/autotrader',{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json();
+  const st=document.getElementById('auto-state'), hint=document.getElementById('auto-state-hint');
+  st.textContent=d.active?'ON':'OFF'; st.style.color=d.active?'var(--green)':'var(--amber)';
+  hint.textContent=d.active?'DEMO auto-trader beží':(d.available?'DEMO auto-trader je vypnutý':'Auto-trader nie je dostupný');
+  if(!d.available){document.getElementById('auto-halt').textContent=d.error||'';return;}
+  document.getElementById('auto-env').textContent=(d.env_order_execution_enabled&&d.env_auto_trading_enabled)?'POVOLENÉ':'ZAMKNUTÉ';
+  const c=d.config||{};
+  document.getElementById('auto-config').textContent=(c.instruments||[]).join(', ')+' · '+c.timeframe+' · '+c.order_usdc+' USDC/vstup';
+  document.getElementById('auto-switch').textContent=d.switch_on?'ZAPNUTÝ':'VYPNUTÝ';
+  document.getElementById('auto-mode').textContent='Režim vstupov: '+d.entry_mode;
+  const p=d.pending_order;
+  document.getElementById('auto-pending').textContent=p&&p.client_order_id?(p.side.toUpperCase()+' '+p.instrument):'—';
+  const ex=Object.keys(d.exits_in_progress||{});
+  document.getElementById('auto-exits').textContent='Exity: '+(ex.length?ex.join(', '):'žiadne');
+  const lc=d.last_cycle||{};
+  document.getElementById('auto-cycle').textContent=String(lc.state||'—').toUpperCase();
+  document.getElementById('auto-cycle-time').textContent=lc.at_ms?new Date(lc.at_ms).toLocaleTimeString('sk-SK'):'—';
+  const notes=[];
+  if(d.halted_reason) notes.push('ZASTAVENÉ: '+d.halted_reason);
+  if(lc.error) notes.push('Chyba: '+lc.error);
+  if(lc.errors&&Object.keys(lc.errors).length) notes.push(Object.entries(lc.errors).map(([k,v])=>k+': '+v).join(' | '));
+  if(d.error) notes.push(d.error);
+  document.getElementById('auto-halt').textContent=notes.join(' · ');
+ }catch(e){msg.textContent='Stav auto-tradera sa nepodarilo načítať ('+e.message+').';}
+}
+async function enableAutoTrader(){
+ const msg=document.getElementById('auto-message');
+ const phrase=prompt('Zapnutie automatického DEMO obchodovania. Napíš presne: BOTKO_DEMO_AUTOTRADING_ON');
+ if(phrase===null) return;
+ try{
+  const r=await fetch('/api/autotrader/enable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmation:phrase})});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||('HTTP '+r.status));
+  msg.textContent='Auto DEMO obchodovanie zapnuté.';
+ }catch(e){msg.textContent=e.message||'Zapnutie zlyhalo.';}
+ loadAutoTrader();
+}
+async function disableAutoTrader(){
+ const msg=document.getElementById('auto-message');
+ try{
+  const r=await fetch('/api/autotrader/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.detail||('HTTP '+r.status));
+  msg.textContent='Auto-trader vypnutý. Čakajúca objednávka sa ešte zosúladí, nová sa neodošle.';
+ }catch(e){msg.textContent=e.message||'Vypnutie zlyhalo.';}
+ loadAutoTrader();
+}
+setInterval(loadAutoTrader,20000);
+loadAutoTrader();
 loadRiskSettings();
 loadRuntimeStorageDiagnostics();
 loadTaxArchives();

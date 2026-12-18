@@ -1,0 +1,342 @@
+import os
+import tempfile
+import time
+import unittest
+from decimal import Decimal
+from unittest.mock import Mock
+
+from botko_engine.core.models import ExecutionFill
+from botko_engine.exchanges.okx_client import OKXError
+from botko_engine.orders.service import OrderService
+from botko_engine.positions import PositionManager
+from botko_engine.positions.exit_manager import ExitManager
+from botko_engine.storage.sqlite_store import SQLiteStore
+from botko_engine.strategy.apex_612 import Apex612Settings, Apex612Strategy
+from botko_engine.trading.autotrader import (
+    AutoTrader, AutoTraderConfig, PENDING_KEY, STATE_NAMESPACE, okx_bar,
+)
+
+PAIR = "SOL-USDC"
+TF_MS = 900_000
+
+
+class FakeOKX:
+    """Minimal OKX DEMO double: instant IOC fills at the limit price."""
+
+    def __init__(self, harness):
+        self.h = harness
+        self.placed = []
+        self.orders = {}
+        self.fail_next_post = None
+        self.allowed = {PAIR}
+        self.bid = Decimal("100")
+        self.ask = Decimal("100.1")
+        self.base_available = Decimal("1000")
+
+    def get_account_allowed_usdc_spot_pairs(self, **_):
+        return frozenset(self.allowed)
+
+    def require_account_allowed_usdc_spot_pair(self, instrument):
+        value = str(instrument).upper()
+        if value not in self.allowed:
+            raise ValueError("not allowed")
+        return value
+
+    def get_instrument_rules(self, instrument):
+        return {"state": "live", "quoteCcy": "USDC", "lotSz": "0.001", "tickSz": "0.01",
+                "minSz": "0.01", "minNotional": "1"}
+
+    def get_ticker(self, instrument):
+        return {"data": [{"instId": instrument, "last": str(self.bid), "bidPx": str(self.bid),
+                          "askPx": str(self.ask)}]}
+
+    def get_balance(self, currency=None):
+        avail = "100000" if currency == "USDC" else str(self.base_available)
+        return {"data": [{"details": [{"ccy": currency, "availBal": avail}]}]}
+
+    def get_candles(self, instrument, bar, limit):
+        now_ms = int(self.h.now * 1000)
+        last_closed_start = (now_ms // TF_MS) * TF_MS - TF_MS
+        rows = []
+        for i in range(60):
+            start = last_closed_start - (59 - i) * TF_MS
+            rows.append([str(start), "100", str(self.h.candle_high), str(self.h.candle_low), "100",
+                         "1", "100", "0", "1"])
+        rows.append([str(last_closed_start + TF_MS), "100", "100", "100", "100", "1", "100", "0", "0"])
+        return {"code": "0", "data": list(reversed(rows))[:max(limit, 1)] if limit < 61 else list(reversed(rows))}
+
+    def place_limit_ioc_order(self, instrument, side, size, price, client_order_id):
+        self.placed.append({"instrument": instrument, "side": side, "size": size, "price": price,
+                            "clOrdId": client_order_id})
+        order_id = f"ord-{len(self.placed)}"
+        self.orders[client_order_id] = {"ordId": order_id, "instId": instrument, "clOrdId": client_order_id,
+                                        "side": side, "size": size, "price": price}
+        if self.fail_next_post is not None:
+            exc, self.fail_next_post = self.fail_next_post, None
+            raise exc
+        return {"code": "0", "data": [{"sCode": "0", "ordId": order_id}]}
+
+    def get_order_by_client_id(self, instrument, client_order_id):
+        order = self.orders.get(client_order_id)
+        if order is None:
+            raise OKXError("OKX API error 51603: Order does not exist", code="51603")
+        return {"code": "0", "data": [{"ordId": order["ordId"], "instId": instrument, "clOrdId": client_order_id}]}
+
+
+class FakeAccounting:
+    def __init__(self, okx, store):
+        self.okx, self.store = okx, store
+
+    def sync_order(self, instrument, order_id):
+        order = next(o for o in self.okx.orders.values() if o["ordId"] == order_id)
+        qty = Decimal(order["size"])
+        self.store.insert_fill(ExecutionFill(
+            "OKX", "DEMO", instrument, order_id, order["clOrdId"], f"t-{order_id}", order["side"],
+            qty, Decimal(order["price"]), Decimal("0"), "USDC", int(time.time() * 1000),
+            base_currency=instrument.split("-")[0], quote_currency="USDC", net_base_qty=qty,
+        ))
+        return {"complete": True, "fills_inserted": 1}
+
+
+class AutoTraderTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = time.time()
+        self.candle_high = "100"
+        self.candle_low = "100"
+        self.env = {"BOTKO_ORDER_EXECUTION_ENABLED": True, "BOTKO_AUTO_TRADING_ENABLED": True}
+        self.store = SQLiteStore(os.path.join(tmp.name, "botko.sqlite3"))
+        self.store.save_engine_settings({
+            "capital_usdc": "1000", "max_order_usdc": "100", "max_position_usdc": "300",
+            "max_exposure_usdc": "1000", "max_open_positions": "4",
+        }, 1000)
+        self.okx = FakeOKX(self)
+        self.accounting = FakeAccounting(self.okx, self.store)
+        self.orders = OrderService(self.okx, self.accounting, max_quote_per_order=Decimal("100"),
+                                   state_store=self.store)
+        self.rsi = (50.0, 50.0)
+
+    def make_trader(self, *, entry_mode="A", instruments=(PAIR,), **config):
+        settings = Apex612Settings(rsi_15m_filter_enabled=False, reentry_cooldown_sec=0, entry_mode=entry_mode)
+        strategy = Apex612Strategy(lambda inst, bar, limit: self.okx.get_candles(inst, bar, limit),
+                                   settings, state_store=self.store)
+
+        def fake_rsi(closes):
+            values = [50.0] * len(closes)
+            values[-2], values[-1] = self.rsi
+            return values
+
+        strategy._rsi = fake_rsi
+        trader = AutoTrader(
+            okx=self.okx, store=self.store, order_service=self.orders, strategy=strategy,
+            position_manager=PositionManager(self.store, prefixes=("BKS",)),
+            exit_manager=ExitManager(self.store, namespace="TEST_AUTO_EXIT"),
+            config=AutoTraderConfig(instruments=tuple(instruments), order_usdc=Decimal("50"), **config),
+            clock=lambda: self.now, env_reader=lambda name: self.env.get(name, False),
+        )
+        self.orders._last_submit_monotonic = 0.0
+        return trader, strategy
+
+    def next_candle(self):
+        self.now += TF_MS / 1000
+        self.orders._last_submit_monotonic = 0.0
+
+    def test_disabled_by_default_sends_nothing(self):
+        trader, _ = self.make_trader()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["state"], "disabled")
+        self.assertEqual(self.okx.placed, [])
+
+    def test_enable_requires_both_environment_flags(self):
+        trader, _ = self.make_trader()
+        self.env["BOTKO_AUTO_TRADING_ENABLED"] = False
+        with self.assertRaises(PermissionError):
+            trader.enable()
+        self.assertFalse(trader.switch_on())
+
+    def test_env_flag_off_stops_trading_even_with_switch_on(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.env["BOTKO_ORDER_EXECUTION_ENABLED"] = False
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["state"], "disabled")
+        self.assertEqual(self.okx.placed, [])
+
+    def test_full_buy_then_rsi_sell_lifecycle(self):
+        trader, strategy = self.make_trader()
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(result["action"], "BUY_SUBMITTED")
+        self.assertEqual(len(self.okx.placed), 1)
+        buy = self.okx.placed[0]
+        self.assertTrue(buy["clOrdId"].startswith("BKS"))
+        self.assertEqual(buy["side"], "buy")
+        # 50 USDC at ask 100.1 * 1.005 = 100.6005 -> tick 100.60 -> 0.497 SOL (lot 0.001)
+        self.assertEqual(buy["price"], "100.60")
+        self.assertEqual(buy["size"], "0.497")
+
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()  # settles the BUY
+        self.assertIn("SOL", strategy.active_positions)
+        self.assertEqual(strategy.entries_filled["SOL"], 1)
+
+        self.next_candle()
+        self.rsi = (71.0, 69.0)
+        result = trader.run_cycle()
+        self.assertEqual(result["action"], "SELL_SUBMITTED")
+        self.assertEqual(result["reason"], "RSI_SELL")
+        sell = self.okx.placed[1]
+        self.assertEqual((sell["side"], sell["size"]), ("sell", "0.497"))
+        self.assertTrue(sell["clOrdId"].startswith("BKS"))
+
+        self.next_candle()
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()  # settles the SELL
+        self.assertNotIn("SOL", strategy.active_positions)
+        self.assertTrue(strategy.awaiting_fresh_buy["SOL"])
+        self.assertEqual(trader.status()["exits_in_progress"], {})
+        self.assertIsNone(self.store.get_unresolved_order_intent())
+
+    def test_rejected_buy_is_not_retried_on_same_candle(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.store.save_engine_settings({"max_order_usdc": "10", "max_position_usdc": "10",
+                                         "max_exposure_usdc": "10"}, 2000)
+        self.rsi = (34.0, 36.0)
+        first = trader.run_cycle()
+        self.assertIn(PAIR, first["errors"])
+        self.orders._last_submit_monotonic = 0.0
+        second = trader.run_cycle()
+        self.assertEqual(second["state"], "idle")
+        self.assertEqual(self.okx.placed, [])
+        self.assertTrue(trader.switch_on())
+
+    def test_unknown_post_blocks_then_reconciles_and_marks_buy(self):
+        trader, strategy = self.make_trader()
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.okx.fail_next_post = TimeoutError("simulated timeout")
+        result = trader.run_cycle()
+        self.assertEqual(result["action"], "BUY_SUBMITTED")
+        pending = self.store.get_unresolved_order_intent()
+        self.assertEqual(pending["status"], "UNKNOWN")
+        self.assertNotIn("SOL", strategy.active_positions)
+
+        trader.run_cycle()
+        self.assertIn("SOL", strategy.active_positions)
+        self.assertIsNone(self.store.get_unresolved_order_intent())
+        self.assertEqual(len(self.okx.placed), 1)  # never re-sent
+
+    def test_live_stop_loss_sells_strategy_position(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.store.insert_fill(ExecutionFill(
+            "OKX", "DEMO", PAIR, "ord-x", "BKSOPEN", "t-x", "buy", Decimal("1"), Decimal("100"),
+            Decimal("0"), "USDC", int(self.now * 1000), base_currency="SOL", quote_currency="USDC",
+            net_base_qty=Decimal("1"),
+        ))
+        self.okx.bid = Decimal("97")  # below 2.55 % SL from 100
+        result = trader.run_cycle()
+        self.assertEqual(result["action"], "SELL_SUBMITTED")
+        self.assertEqual(result["reason"], "LIVE_STOP")
+        self.assertEqual(Decimal(self.okx.placed[0]["size"]), Decimal("1"))
+
+    def test_manual_bko_position_is_never_sold(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.store.insert_fill(ExecutionFill(
+            "OKX", "DEMO", PAIR, "ord-m", "BKOMANUAL", "t-m", "buy", Decimal("1"), Decimal("100"),
+            Decimal("0"), "USDC", int(self.now * 1000), base_currency="SOL", quote_currency="USDC",
+            net_base_qty=Decimal("1"),
+        ))
+        self.okx.bid = Decimal("50")
+        trader.run_cycle()
+        self.assertFalse(any(order["side"] == "sell" for order in self.okx.placed))
+
+    def test_insufficient_balance_on_exit_halts_engine(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.store.insert_fill(ExecutionFill(
+            "OKX", "DEMO", PAIR, "ord-x", "BKSOPEN", "t-x", "buy", Decimal("1"), Decimal("100"),
+            Decimal("0"), "USDC", int(self.now * 1000), base_currency="SOL", quote_currency="USDC",
+            net_base_qty=Decimal("1"),
+        ))
+        self.okx.base_available = Decimal("0.5")
+        self.okx.bid = Decimal("97")
+        result = trader.run_cycle()
+        self.assertEqual(result["state"], "halted")
+        self.assertFalse(trader.switch_on())
+        self.assertIn("Exit", trader.status()["halted_reason"])
+
+    def test_repeated_cycle_errors_halt_engine(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.okx.get_account_allowed_usdc_spot_pairs = Mock(side_effect=OKXError("down"))
+        for _ in range(4):
+            self.assertEqual(trader.run_cycle()["state"], "error")
+        self.assertTrue(trader.switch_on())
+        self.assertEqual(trader.run_cycle()["state"], "halted")
+        self.assertFalse(trader.switch_on())
+
+    def test_kill_switch_still_settles_order_in_flight(self):
+        trader, strategy = self.make_trader()
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.okx.fail_next_post = TimeoutError("simulated timeout")
+        trader.run_cycle()
+        trader.disable()
+        self.assertEqual(trader.run_cycle()["state"], "disabled")
+        self.assertIn("SOL", strategy.active_positions)
+        self.assertEqual(self.store.load_strategy_states(STATE_NAMESPACE).get(PENDING_KEY), {})
+        self.assertEqual(len(self.okx.placed), 1)
+
+    def test_stale_signal_is_skipped(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        trader._signal_is_fresh = lambda ts: False
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertIn(PAIR, result["errors"])
+        self.assertEqual(self.okx.placed, [])
+
+    def test_mode_b_adds_entries_in_zone_order(self):
+        trader, strategy = self.make_trader(entry_mode="B")
+        trader.enable()
+        self.rsi = (39.0, 41.0)  # BUY2 crosses while flat: mode B needs BUY1 first
+        self.assertEqual(trader.run_cycle()["state"], "idle")
+        self.assertEqual(self.okx.placed, [])
+
+        self.next_candle()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()
+        self.assertEqual(strategy.entries_filled["SOL"], 1)
+
+        self.next_candle()
+        self.rsi = (39.0, 41.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()
+        self.assertEqual(strategy.entries_filled["SOL"], 2)
+        self.assertEqual(len(self.okx.placed), 2)
+
+    def test_config_validation(self):
+        with self.assertRaises(ValueError):
+            AutoTraderConfig(instruments=()).validate()
+        with self.assertRaises(ValueError):
+            AutoTraderConfig(instruments=("BTC-USDT",)).validate()
+        with self.assertRaises(ValueError):
+            AutoTraderConfig(instruments=(PAIR,), max_slippage_pct=Decimal("10")).validate()
+        AutoTraderConfig(instruments=(PAIR,)).validate()
+
+    def test_okx_bar_normalization(self):
+        self.assertEqual(okx_bar("1h"), "1H")
+        self.assertEqual(okx_bar("15M"), "15m")
+        self.assertEqual(okx_bar("4H"), "4H")
+
+
+if __name__ == "__main__":
+    unittest.main()
