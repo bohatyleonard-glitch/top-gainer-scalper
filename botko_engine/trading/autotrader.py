@@ -557,7 +557,10 @@ class AutoTrader:
             gap = (demo_ask / live_ask - 1) * HUNDRED
             raise ValueError(f"DEMO cena {format(demo_ask, 'f')} je o {gap:.2f} % vyššia ako LIVE "
                              f"{format(live_ask, 'f')} (povolený sklz {format(slip, 'f')} %). Nákup preskočený.")
-        return _floor(demo_ask * (HUNDRED + slip) / HUNDRED, _decimal(rules.get("tickSz"), "tickSz"))
+        # The IOC limit never exceeds the LIVE ask + slippage: the order takes only
+        # the DEMO offers priced like the real market, the rest is cancelled.
+        base = min(demo_ask, live_ask) if live_ask > 0 else demo_ask
+        return _floor(base * (HUNDRED + slip) / HUNDRED, _decimal(rules.get("tickSz"), "tickSz"))
 
     # ----------------------------------------------------------------- orders
     def _submit(self, *, instrument: str, side: str, size: Decimal, price: Decimal,
