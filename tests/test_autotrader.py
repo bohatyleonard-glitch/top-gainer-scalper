@@ -148,6 +148,22 @@ class AutoTraderTests(unittest.TestCase):
         self.assertEqual(trader.run_cycle()["state"], "disabled")
         self.assertEqual(self.okx.placed, [])
 
+    def test_cycle_log_lines_only_on_change(self):
+        import contextlib, io
+        trader, _ = self.make_trader()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            trader.run_cycle()
+            trader.run_cycle()
+            trader.enable()
+            self.rsi = (34.0, 36.0)
+            trader.run_cycle()
+        lines = [line for line in buffer.getvalue().splitlines() if line.startswith("[AUTOTRADER]")]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("state=disabled", lines[0])
+        self.assertIn("BUY_SUBMITTED", lines[1])
+        self.assertIn("clOrdId=BKS", lines[1])
+
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()
         self.env["BOTKO_AUTO_TRADING_ENABLED"] = False

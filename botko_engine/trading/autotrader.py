@@ -380,7 +380,24 @@ class AutoTrader:
             self._cycle_lock.release()
         result["at_ms"] = int(self.clock() * 1000)
         self.last_status = result
+        self._log_cycle(result)
         return result
+
+    def _log_cycle(self, result: dict[str, Any]) -> None:
+        """One stdout line per change (state, new candle, signal, error, order); never secrets."""
+        parts = [f"state={result.get('state')}"]
+        for instrument, item in sorted((result.get("signals") or {}).items()):
+            parts.append(f"{instrument}:{item.get('signal') or '-'} rsi={item.get('rsi')} "
+                         f"candle={item.get('candle_ts')} {item.get('block_reason') or ''}".rstrip())
+        for instrument, error in sorted((result.get("errors") or {}).items()):
+            parts.append(f"{instrument}:ERROR {error}")
+        for key in ("action", "instrument", "purpose", "reason", "clOrdId", "error"):
+            if result.get(key):
+                parts.append(f"{key}={result[key]}")
+        line = " | ".join(parts)
+        if line != getattr(self, "_last_log_line", None):
+            self._last_log_line = line
+            print(f"[AUTOTRADER] {line}", flush=True)
 
     def _run_cycle(self) -> dict[str, Any]:
         if (self._states().get(PENDING_KEY) or {}).get("client_order_id"):
