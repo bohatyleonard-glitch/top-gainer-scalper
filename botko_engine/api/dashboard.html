@@ -402,6 +402,7 @@ details.adv[open] summary{margin-bottom:10px}
       <dt>Čakajúca objednávka</dt><dd id="auto-pending">—</dd>
       <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
+      <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
      <div class="alert err" id="auto-halt"></div>
      <div class="actions"><button class="btn go" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn kill" onclick="disableAutoTrader()">■ VYPNÚŤ (KILL SWITCH)</button></div>
@@ -677,6 +678,9 @@ async function loadBacktest(){try{const st=await getJSON('/api/backtest');render
 async function runBacktest(){$('bt-run').disabled=true;
  try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value)})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
  catch(e){$('bt-run').disabled=false;$('bt-msg').textContent='Spustenie zlyhalo: '+e.message;}}
+async function telegramTest(){$('auto-message').textContent='Posielam testovaciu správu…';
+ try{await getJSON('/api/telegram/test',{method:'POST'});$('auto-message').textContent='Testovacia správa odoslaná ✔ Pozri Telegram v mobile.';loadAutoTrader();}
+ catch(e){$('auto-message').textContent='Telegram: '+e.message;}}
 async function loadScanner(){try{scanData=await getJSON('/api/scanner');renderScanner();clearLoadError('signals-msg','Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.');}catch(e){$('signals-msg').textContent='Skener sa nepodarilo načítať ('+e.message+').';}}
 async function refreshScanner(){
  $('signals-msg').textContent='Kontrolujem všetky páry na živom trhu… (iba čítanie, nič sa nekupuje)';
@@ -711,6 +715,7 @@ async function loadAutoTrader(){
    Object.entries(lc.errors||{}).forEach(([k,v])=>{cycleSignals[k]=Object.assign({},cycleSignals[k]||{}, {block_reason:v});});
    cycleAt=lc.at_ms||0;if(scanData)renderScanner();}
   const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
+  const tg=d.telegram||{};$('auto-tg').textContent=tg.configured?('ZAPNUTÝ · odoslané '+(tg.sent||0)+(tg.failed?' · chyby '+tg.failed:'')+(tg.last_error?' ('+tg.last_error+')':'')):'nenastavený';$('auto-tg').className=tg.configured?(tg.last_error?'warn':'up'):'muted';
   const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
   clearLoadError('auto-message','Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.');
  }catch(e){$('auto-message').textContent='Stav auto-tradera sa nepodarilo načítať ('+e.message+').';}

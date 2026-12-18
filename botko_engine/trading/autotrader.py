@@ -43,6 +43,13 @@ HUNDRED = Decimal("100")
 STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA")
 STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci",
                    "PSAR": "Parabolic SAR", "HMA": "HMA trend"}
+REASON_LABELS = {
+    "STOP_LOSS": "stop-loss", "LIVE_STOP": "stop-loss (medzi sviečkami)", "RSI_SELL": "RSI predaj",
+    "TAKE_PROFIT": "take-profit", "TRAILING_STOP": "posuvný stop", "TRAILING_TP": "sledovanie zisku (TTP)",
+    "BE_STOP": "stop na nákupnej cene (BE)", "HA_EXIT": "červené HA sviečky", "FIB_STOP": "Fib stop",
+    "ATR_STOP": "ATR stop", "SAR_RED": "SAR sa otočil na červený", "HMA_RED": "HMA sa otočila na červenú",
+    "MANUAL_SELL": "ručný predaj", "MANUAL_BUY": "ručný nákup",
+}
 ZERO = Decimal("0")
 
 
@@ -152,6 +159,7 @@ class AutoTrader:
         self.strategies = {"APEX_RSI": strategy}
         if volume_fib is not None:
             self.strategies["VOLUME_FIB"] = volume_fib
+        self.notifier: Callable[[str], Any] | None = None   # e.g. TelegramNotifier.notify
         for key, item in (extra_strategies or {}).items():
             if key not in STRATEGIES or key == "APEX_RSI":
                 raise ValueError(f"Neznáma stratégia {key}.")
@@ -195,6 +203,23 @@ class AutoTrader:
     def switch_on(self) -> bool:
         return self.store.get_engine_settings().get(SETTING_ENABLED, "0") == "1"
 
+    def _notify(self, text: str) -> None:
+        """Best effort: a notification problem must never affect trading."""
+        if self.notifier is None:
+            return
+        try:
+            self.notifier(text)
+        except Exception:
+            pass
+
+    def _fill_summary(self, instrument: str, order_id: str) -> dict | None:
+        rows = self.store.get_fills_for_order(instrument, order_id) if order_id else []
+        qty = sum((Decimal(str(r.get("quantity") or "0")) for r in rows), ZERO)
+        if qty <= 0:
+            return None
+        value = sum((Decimal(str(r.get("quantity") or "0")) * Decimal(str(r.get("price") or "0")) for r in rows), ZERO)
+        return {"qty": qty, "avg": value / qty, "value": value, "fills": len(rows)}
+
     def enable(self) -> None:
         if not self.env_allows():
             raise PermissionError(
@@ -205,6 +230,8 @@ class AutoTrader:
         now_ms = int(self.clock() * 1000)
         self._save(ENGINE_KEY, {"halted_reason": "", "consecutive_errors": 0, "enabled_at_ms": now_ms})
         self.store.save_engine_settings({SETTING_ENABLED: "1"}, now_ms)
+        self._notify("▶️ Auto obchodovanie ZAPNUTÉ (DEMO)\n" + STRATEGY_LABELS.get(str(self.config.strategy), "")
+                     + f" · {self.config.timeframe} · {self.config.order_usdc} USDC na nákup")
 
     def disable(self, reason: str = "Vypnuté manuálne.") -> None:
         now_ms = int(self.clock() * 1000)
@@ -212,6 +239,7 @@ class AutoTrader:
         engine = self._states().get(ENGINE_KEY, {})
         engine.update({"disabled_reason": reason, "disabled_at_ms": now_ms})
         self._save(ENGINE_KEY, engine)
+        self._notify(f"⏸ Auto obchodovanie VYPNUTÉ (DEMO)\n{reason}")
 
     def halt(self, reason: str) -> None:
         now_ms = int(self.clock() * 1000)
@@ -219,6 +247,7 @@ class AutoTrader:
         engine = self._states().get(ENGINE_KEY, {})
         engine.update({"halted_reason": reason, "halted_at_ms": now_ms})
         self._save(ENGINE_KEY, engine)
+        self._notify(f"🛑 BOT ZASTAVENÝ bezpečnostnou poistkou (DEMO)\n{reason}\nSkontroluj dashboard a zapni ho znova.")
 
     def apply_profile(self, profile) -> None:
         """Swap in an owner-edited StrategyProfile between cycles, never during one."""
@@ -564,7 +593,7 @@ class AutoTrader:
 
     # ----------------------------------------------------------------- orders
     def _submit(self, *, instrument: str, side: str, size: Decimal, price: Decimal,
-                purpose: str, candle_ts: str, reason: str) -> dict:
+                purpose: str, candle_ts: str, reason: str, entry_price: Decimal | None = None) -> dict:
         try:
             result = self.orders.submit_limit_ioc(
                 instrument=instrument, side=side, size=format(size, "f"), price=format(price, "f"),
@@ -578,6 +607,7 @@ class AutoTrader:
             "client_order_id": client_id, "instrument": instrument, "side": side,
             "purpose": purpose, "candle_ts": candle_ts, "reason": reason,
             "created_at_ms": int(self.clock() * 1000),
+            "entry_price": format(entry_price, "f") if entry_price is not None else "",
         })
         return {"action": f"{side.upper()}_SUBMITTED", "instrument": instrument, "purpose": purpose,
                 "reason": reason, "clOrdId": client_id}
@@ -610,6 +640,8 @@ class AutoTrader:
             if intent["status"] == "RESOLVED" else ZERO
         side = str(pending.get("side"))
         candle_ts = str(pending.get("candle_ts") or "")
+        summary = self._fill_summary(instrument, str(intent.get("order_id") or "")) if filled > 0 else None
+        flat = True
         if filled > 0 and side == "buy":
             self.strategy.mark_buy(instrument, candle_ts)
         elif side == "sell":
@@ -622,7 +654,40 @@ class AutoTrader:
                 exit_state.pop("exit", None)
                 self._save(instrument.split("-")[0].upper(), exit_state)
         self._save(PENDING_KEY, {})
+        if intent["status"] == "RESOLVED":
+            self._notify(self._trade_message(pending, summary, still_open=(side == "sell" and not flat)))
         return "clear"
+
+    def _trade_message(self, pending: dict, summary: dict | None, *, still_open: bool = False) -> str:
+        from botko_engine.notify.telegram import fmt_num
+        instrument = str(pending.get("instrument"))
+        side = str(pending.get("side"))
+        reason = str(pending.get("reason") or "")
+        label = REASON_LABELS.get(reason, reason)
+        strategy = STRATEGY_LABELS.get(str(self.config.strategy), str(self.config.strategy))
+        if summary is None:
+            if side == "buy":
+                return (f"⚪ Nákup {instrument} sa nevykonal\nDEMO burza nemala ponuku za bežnú cenu "
+                        f"(signál {label}). Nič sa nekúpilo.")
+            return f"⚠️ Predaj {instrument} sa nevykonal ({label}). Bot to skúsi znova o 20 s."
+        qty, avg, value = summary["qty"], summary["avg"], summary["value"]
+        line = f"{fmt_num(qty)} za {fmt_num(avg)} = {value.quantize(Decimal('0.01'))} USDC"
+        if side == "buy":
+            return f"🟢 NÁKUP · {instrument} (DEMO)\n{line}\nDôvod: {label}\nStratégia: {strategy}"
+        text = f"🔴 PREDAJ · {instrument} (DEMO)\n{line}\nDôvod: {label}"
+        try:
+            entry = Decimal(str(pending.get("entry_price") or ""))
+            if entry > 0:
+                pct = (avg / entry - 1) * HUNDRED
+                pnl = (avg - entry) * qty
+                sign = "+" if pnl >= 0 else ""
+                text += (f"\n{'✅ Zisk' if pnl >= 0 else '❌ Strata'}: {sign}{pnl.quantize(Decimal('0.01'))} USDC "
+                         f"({sign}{pct.quantize(Decimal('0.01'))} %) pred poplatkom za predaj")
+        except (InvalidOperation, ValueError):
+            pass
+        if still_open:
+            text += "\nPredala sa iba časť – zvyšok bot dopredá v ďalších kolách."
+        return text
 
     # ------------------------------------------------------------------ exits
     def _exit_reason(self, position, evaluation: dict | None) -> tuple[str, str]:
@@ -677,7 +742,8 @@ class AutoTrader:
         size = _floor(position.quantity, _decimal(rules.get("lotSz"), "lotSz"))
         price = self._book(instrument, execution=True)["bid"] * (HUNDRED - Decimal(self.config.max_slippage_pct)) / HUNDRED
         return self._submit(instrument=instrument, side="sell", size=size, price=price,
-                            purpose="EXIT", candle_ts=candle_ts, reason=reason)
+                            purpose="EXIT", candle_ts=candle_ts, reason=reason,
+                            entry_price=position.average_entry_price)
 
     # ----------------------------------------------------------------- manual
     def _manual_guard(self) -> None:
