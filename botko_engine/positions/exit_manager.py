@@ -98,8 +98,11 @@ class ExitManager:
         if previous and int(previous.get("opened_at_ms") or 0) == int(position.opened_at_ms):
             peak = max(_number(previous.get("peak_price"), "peak_price", allow_zero=False), high)
             last_ts = int(previous.get("last_candle_timestamp_ms") or 0)
-            if timestamp <= last_ts:
-                raise ValueError("Exit Manager odmieta opakovanú alebo staršiu sviečku.")
+            if timestamp < last_ts:
+                raise ValueError("Exit Manager odmieta staršiu sviečku.")
+            # Reprocessing the same confirmed candle is idempotent: keep the
+            # persisted peak and return the same decision rather than losing a
+            # signal when an API response is retried.
         else:
             peak = high
         self.store.save_strategy_state(STATE_NAMESPACE, instrument, {
