@@ -153,15 +153,6 @@ class OrderService:
             market_prices[pair] = last_price
             position_values[pair] = quantity * last_price
 
-        # Include the requested pair even when it is currently flat. The store
-        # re-reads the fill ledger under its write lock before accepting the reservation.
-        if instrument not in market_prices:
-            ticker = self.okx.get_ticker(instrument)
-            rows = ticker.get("data") or []
-            if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
-                raise ValueError(f"Nie je možné overiť aktuálnu cenu {instrument}; BUY je zablokovaný.")
-            market_prices[instrument] = _d(rows[0].get("last"), f"{instrument}.last")
-
         current_total = sum(position_values.values(), Decimal("0"))
         current_position = position_values.get(instrument, Decimal("0"))
         if current_position + proposed_quote > max_position:
@@ -178,6 +169,15 @@ class OrderService:
             )
         if current_total + proposed_quote > capital:
             raise ValueError("BUY by prekročil pridelený kapitál Botka.")
+
+        # Include the requested pair even when currently flat, after the cheap
+        # portfolio guards have had a chance to reject the order.
+        if instrument not in market_prices:
+            ticker = self.okx.get_ticker(instrument)
+            rows = ticker.get("data") or []
+            if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
+                raise ValueError(f"Nie je možné overiť aktuálnu cenu {instrument}; BUY je zablokovaný.")
+            market_prices[instrument] = _d(rows[0].get("last"), f"{instrument}.last")
         return {
             "market_prices": {pair: _fmt(price) for pair, price in market_prices.items()},
         }
