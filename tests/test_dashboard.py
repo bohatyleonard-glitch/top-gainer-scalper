@@ -239,6 +239,33 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(data["pnl"]["closed_sells"], 1)
         self.assertEqual(data["pnl"]["winning_sells"], 1)
 
+    def test_split_sell_counts_once_and_shows_today_pnl(self):
+        import time
+        from decimal import Decimal
+        from unittest import mock
+        from botko_engine.core.models import ExecutionFill
+        now = int(time.time() * 1000)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "split.sqlite3"))
+            # One BUY order, then one SELL order that filled in two pieces at a loss.
+            rows = [("ord-b", "1", "buy", "10", "2", now - 60_000),
+                    ("ord-s", "2", "sell", "6", "1.9", now - 1_000),
+                    ("ord-s", "3", "sell", "4", "1.9", now - 1_000)]
+            for order_id, trade_id, side, qty, px, ts in rows:
+                store.insert_fill(ExecutionFill(
+                    "OKX", "DEMO", "NIGHT-USDC", order_id, "BKS" + order_id, trade_id, side, Decimal(qty),
+                    Decimal(px), Decimal("0"), "USDC", ts, base_currency="NIGHT", quote_currency="USDC",
+                    net_base_qty=Decimal(qty)))
+            with mock.patch.object(main, "_store", store), \
+                    mock.patch.object(main, "_ticker_last", lambda inst: None):
+                data = self.client.get("/api/dashboard/live", auth=self.auth).json()
+        self.assertEqual(Decimal(data["pnl"]["realized_total_usdc"]), Decimal("-1.00"))
+        self.assertEqual(Decimal(data["pnl"]["realized_today_usdc"]), Decimal("-1.00"))
+        self.assertEqual(data["pnl"]["closed_sells"], 1)
+        self.assertEqual(data["pnl"]["winning_sells"], 0)
+        sells = [t for t in data["recent_trades"] if t["side"] == "SELL"]
+        self.assertEqual(sorted(Decimal(t["realized_pnl_usdc"]) for t in sells), [Decimal("-0.6"), Decimal("-0.4")])
+
     def test_strategy_profile_requires_auth(self):
         self.assertEqual(self.client.get("/api/strategy/profile").status_code, 401)
         self.assertEqual(self.client.put("/api/strategy/profile", json={}).status_code, 401)
