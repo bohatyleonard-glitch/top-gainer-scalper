@@ -194,6 +194,7 @@ class DashboardTests(unittest.TestCase):
         response = self.client.get("/", auth=self.auth)
         self.assertIn("AUTOMATICKÉ DEMO OBCHODOVANIE", response.text)
         self.assertIn("KILL SWITCH", response.text)
+        self.assertIn("NASTAVENIA STRATÉGIE", response.text)
 
     def test_live_dashboard_requires_auth(self):
         self.assertEqual(self.client.get("/api/dashboard/live").status_code, 401)
@@ -237,6 +238,42 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(Decimal(data["pnl"]["unrealized_usdc"]), Decimal("-9.00"))
         self.assertEqual(data["pnl"]["closed_sells"], 1)
         self.assertEqual(data["pnl"]["winning_sells"], 1)
+
+    def test_strategy_profile_requires_auth(self):
+        self.assertEqual(self.client.get("/api/strategy/profile").status_code, 401)
+        self.assertEqual(self.client.put("/api/strategy/profile", json={}).status_code, 401)
+
+    def test_strategy_profile_roundtrip_validation_and_reset(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "profile.sqlite3"))
+            status = {**main._runtime_status, "pairs": ["BTC-USDC", "ETH-USDC", "SOL-USDC"]}
+            with mock.patch.object(main, "_store", store), mock.patch.object(main, "_autotrader", None), \
+                    mock.patch.object(main, "_runtime_status", status):
+                got = self.client.get("/api/strategy/profile", auth=self.auth)
+                self.assertEqual(got.status_code, 200)
+                self.assertFalse(got.json()["saved"])
+                self.assertEqual(got.json()["profile"]["rsi_buy1_level"], "35")
+                bad = self.client.put("/api/strategy/profile", auth=self.auth,
+                                      json={"profile": {"instruments": ["BTC-USDC"], "rsi_buy2_level": "20"}})
+                self.assertEqual(bad.status_code, 400)
+                not_allowed = self.client.put("/api/strategy/profile", auth=self.auth,
+                                              json={"profile": {"instruments": ["XYZ-USDC"]}})
+                self.assertEqual(not_allowed.status_code, 400)
+                empty = self.client.put("/api/strategy/profile", auth=self.auth, json={"profile": {"instruments": []}})
+                self.assertEqual(empty.status_code, 400)
+                ok = self.client.put("/api/strategy/profile", auth=self.auth, json={"profile": {
+                    "instruments": ["BTC-USDC", "ETH-USDC"], "stop_loss_pct": "3"}})
+                self.assertEqual(ok.status_code, 200, ok.text)
+                data = ok.json()
+                self.assertTrue(data["saved"])
+                self.assertIn("stop_loss_pct", data["changed"])
+                self.assertEqual(data["profile"]["instruments"], ["BTC-USDC", "ETH-USDC"])
+                self.assertEqual(len(data["history"]), 1)
+                reset = self.client.put("/api/strategy/profile", auth=self.auth, json={"reset_to_defaults": True})
+                self.assertEqual(reset.status_code, 400)  # defaults here have no pairs (no env) -> refused
+                again = self.client.get("/api/strategy/profile", auth=self.auth).json()
+                self.assertEqual(again["profile"]["stop_loss_pct"], "3")
 
     def test_tax_export_requires_auth(self):
         response = self.client.get("/api/export-tax-csv")

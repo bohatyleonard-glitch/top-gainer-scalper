@@ -1,0 +1,82 @@
+import json
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+from unittest import mock
+
+from botko_engine.storage.sqlite_store import SQLiteStore
+from botko_engine.trading.strategy_profile import (
+    HISTORY_KEY, PROFILE_KEY, StrategyProfile, clear_profile, load_history, load_profile, save_profile,
+)
+
+
+class StrategyProfileValidationTests(unittest.TestCase):
+    def test_defaults_match_apex_612_and_exit_manager(self):
+        with mock.patch.dict(os.environ, {"BOTKO_AUTO_INSTRUMENTS": "btc-usdc", "BOTKO_AUTO_ORDER_USDC": "20",
+                                          "BOTKO_AUTO_TIMEFRAME": "15m", "BOTKO_AUTO_ENTRY_MODE": "A"}):
+            profile = StrategyProfile.defaults()
+        self.assertEqual(profile.instruments, ("BTC-USDC",))
+        self.assertEqual(profile.order_usdc, "20")
+        self.assertEqual((profile.rsi_buy1_level, profile.rsi_buy2_level, profile.rsi_buy3_level,
+                          profile.rsi_sell_level), ("35", "40", "52", "70"))
+        self.assertEqual((profile.stop_loss_pct, profile.break_even_activation_pct, profile.break_even_reserve_pct,
+                          profile.trailing_activation_pct, profile.trailing_gap_pct),
+                         ("2.55", "0.5", "0.45", "0.75", "0.35"))
+        self.assertEqual(profile.reentry_cooldown_sec, 120)
+
+    def test_bad_values_are_rejected(self):
+        base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})
+        bad = [
+            {"rsi_buy2_level": "30"},                       # zones must increase
+            {"rsi_sell_level": "50"},                       # sell above highest buy
+            {"rsi_buy1_enabled": False, "rsi_buy2_enabled": False, "rsi_buy3_enabled": False},
+            {"trailing_gap_pct": "0.8"},                    # gap >= activation sells at a loss
+            {"break_even_reserve_pct": "0.6"},              # reserve > activation
+            {"stop_loss_pct": "0"}, {"stop_loss_pct": "30"},
+            {"order_usdc": "5000"}, {"order_usdc": "abc"},
+            {"instruments": ["BTC-USDT"]}, {"instruments": ["BTC-USDC-SWAP"]},
+            {"timeframe": "7m"}, {"entry_mode": "C"}, {"rsi_len": "1"},
+            {"unknown_field": 1}, {"reentry_cooldown_sec": "1.5"},
+        ]
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                StrategyProfile.from_dict(change, base=base)
+
+    def test_disabled_zone_may_break_order(self):
+        base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})
+        profile = StrategyProfile.from_dict({"rsi_buy2_enabled": False, "rsi_buy2_level": "10"}, base=base)
+        self.assertFalse(profile.apex_settings().rsi_buy2_enabled)
+
+    def test_mapping_to_engine_settings(self):
+        profile = StrategyProfile.from_dict({"instruments": "eth-usdc, sol-usdc", "timeframe": "1h",
+                                             "rsi_buy1_level": "30", "stop_loss_pct": "3",
+                                             "entry_mode": "b", "rsi_smooth_type": "ema"})
+        self.assertEqual(profile.instruments, ("ETH-USDC", "SOL-USDC"))
+        self.assertEqual(profile.timeframe, "1H")
+        apex = profile.apex_settings()
+        self.assertEqual((apex.rsi_buy1_level, apex.entry_mode, apex.rsi_smooth_type), (30.0, "B", "EMA"))
+        self.assertEqual(profile.exit_settings().stop_loss_pct, Decimal("3"))
+
+    def test_storage_roundtrip_history_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "p.sqlite3"))
+            defaults, saved = load_profile(store)
+            self.assertFalse(saved)
+            new = StrategyProfile.from_dict({"instruments": ["ETH-USDC"], "rsi_sell_level": "75"}, base=defaults)
+            changes = save_profile(store, new, defaults, 1000)
+            self.assertIn("rsi_sell_level", changes)
+            loaded, saved = load_profile(store)
+            self.assertTrue(saved)
+            self.assertEqual(loaded, new)
+            self.assertEqual(load_history(store)[0]["changes"]["rsi_sell_level"], [defaults.rsi_sell_level, "75"])
+            store.save_engine_settings({PROFILE_KEY: "{broken"}, 2000)
+            self.assertFalse(load_profile(store)[1])
+            clear_profile(store, 3000)
+            self.assertFalse(load_profile(store)[1])
+            self.assertTrue(json.loads(store.get_engine_settings()[HISTORY_KEY]))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

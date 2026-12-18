@@ -12,6 +12,7 @@ from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.storage.sqlite_store import SQLiteStore
 from botko_engine.strategy.apex_612 import Apex612Settings, Apex612Strategy
+from botko_engine.trading.strategy_profile import StrategyProfile
 from botko_engine.trading.autotrader import (
     AutoTrader, AutoTraderConfig, PENDING_KEY, STATE_NAMESPACE, okx_bar,
 )
@@ -163,6 +164,43 @@ class AutoTraderTests(unittest.TestCase):
         self.assertIn("state=disabled", lines[0])
         self.assertIn("BUY_SUBMITTED", lines[1])
         self.assertIn("clOrdId=BKS", lines[1])
+
+    def test_apply_profile_changes_running_bot(self):
+        trader, strategy = self.make_trader()
+        profile = StrategyProfile.from_dict({"instruments": [PAIR], "rsi_buy1_level": "30",
+                                             "stop_loss_pct": "4", "order_usdc": "25"})
+        trader.apply_profile(profile)
+        self.assertEqual(strategy.settings.rsi_buy1_level, 30.0)
+        self.assertEqual(trader.exits.settings.stop_loss_pct, Decimal("4"))
+        self.assertEqual(trader.config.order_usdc, Decimal("25"))
+        # Trading still works with the new size.
+        trader.enable()
+        self.rsi = (29.0, 31.0)  # crosses the new BUY1 zone 30
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.assertEqual(self.okx.placed[0]["size"], "0.248")
+
+    def test_timeframe_and_mode_locked_while_position_open(self):
+        trader, strategy = self.make_trader()
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        trader.run_cycle()
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()  # settle the BUY -> open BKS position
+        self.assertTrue(trader.has_open_strategy_exposure())
+        current = StrategyProfile.from_dict({"instruments": [PAIR], "timeframe": trader.config.timeframe})
+        with self.assertRaises(ValueError):
+            trader.apply_profile(StrategyProfile.from_dict({"timeframe": "1H"}, base=current))
+        with self.assertRaises(ValueError):
+            trader.apply_profile(StrategyProfile.from_dict({"entry_mode": "B"}, base=current))
+        self.assertEqual(trader.config.timeframe, "15m")
+        # Other changes (e.g. stop-loss) are still allowed with a position open.
+        trader.apply_profile(StrategyProfile.from_dict({"stop_loss_pct": "1.5"}, base=current))
+        self.assertEqual(trader.exits.settings.stop_loss_pct, Decimal("1.5"))
+
+    def test_empty_pair_list_is_rejected(self):
+        trader, _ = self.make_trader()
+        with self.assertRaises(ValueError):
+            trader.apply_profile(StrategyProfile.from_dict({"instruments": []}))
 
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()
