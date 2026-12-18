@@ -1,0 +1,114 @@
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+
+from botko_engine.core.models import ExecutionFill
+from botko_engine.positions.manager import PositionManager
+from botko_engine.positions.exit_manager import ExitManager
+from botko_engine.storage.sqlite_store import SQLiteStore
+
+
+class PositionManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SQLiteStore(os.path.join(self.tmp.name, "botko.sqlite3"))
+        self.manager = PositionManager(self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add_fill(self, side, qty, price, net, fee="0", fee_ccy="USDC", ts=1000, trade="t1"):
+        self.store.insert_fill(ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="o-" + trade, client_order_id="BKO_" + trade, trade_id=trade,
+            side=side, quantity=Decimal(qty), price=Decimal(price), fee=Decimal(fee),
+            fee_currency=fee_ccy, timestamp_ms=ts, base_currency="BTC",
+            quote_currency="USDC", net_base_qty=Decimal(net),
+        ))
+
+    def test_builds_position_from_net_base_and_quote_fee_adjusted_cost(self):
+        self.add_fill("buy", "1", "100", "0.999", "-0.1", ts=1000)
+        position = self.manager.list_open_positions()[0]
+        self.assertEqual(position.quantity, Decimal("0.999"))
+        self.assertEqual(position.remaining_cost_usdc, Decimal("100.1"))
+        self.assertEqual(position.average_entry_price, Decimal("100.1") / Decimal("0.999"))
+
+    def test_partial_sell_reduces_quantity_and_weighted_cost(self):
+        self.add_fill("buy", "1", "100", "1", ts=1000, trade="buy")
+        self.add_fill("sell", "0.4", "110", "0.4", ts=2000, trade="sell")
+        position = self.manager.get_open_position("BTC-USDC")
+        self.assertEqual(position.quantity, Decimal("0.6"))
+        self.assertEqual(position.remaining_cost_usdc, Decimal("60"))
+
+    def test_foreign_fills_are_excluded(self):
+        fill = ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="manual", client_order_id="MANUAL", trade_id="foreign",
+            side="buy", quantity=Decimal("1"), price=Decimal("100"), fee=Decimal("0"),
+            fee_currency="USDC", timestamp_ms=1000, base_currency="BTC",
+            quote_currency="USDC", net_base_qty=Decimal("1"),
+        )
+        self.store.insert_fill(fill)
+        self.assertEqual(self.manager.list_open_positions(), [])
+
+    def test_over_sell_is_a_hard_accounting_error(self):
+        self.add_fill("buy", "0.1", "100", "0.1", ts=1000, trade="buy")
+        self.add_fill("sell", "0.2", "110", "0.2", ts=2000, trade="sell")
+        with self.assertRaisesRegex(ValueError, "prevyšuje"):
+            self.manager.list_open_positions()
+
+
+class ExitManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SQLiteStore(os.path.join(self.tmp.name, "botko.sqlite3"))
+        self.store.insert_fill(ExecutionFill(
+            exchange="OKX", account_mode="DEMO", instrument="BTC-USDC",
+            order_id="buy", client_order_id="BKO_BUY", trade_id="buy-fill",
+            side="buy", quantity=Decimal("1"), price=Decimal("100"), fee=Decimal("0"),
+            fee_currency="USDC", timestamp_ms=1000, base_currency="BTC",
+            quote_currency="USDC", net_base_qty=Decimal("1"),
+        ))
+        self.position = PositionManager(self.store).get_open_position("BTC-USDC")
+        self.manager = ExitManager(self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def candle(self, ts, high, low, close=None, confirm="1"):
+        return {"timestamp_ms": ts, "high": str(high), "low": str(low),
+                "close": str(close if close is not None else high), "confirm": confirm}
+
+    def test_initial_stop_loss_is_2_55_percent(self):
+        result = self.manager.evaluate(self.position, self.candle(2000, "100", "97", "98"))
+        self.assertEqual(result.action, "EXIT_SIGNAL")
+        self.assertEqual(result.reason, "STOP_LOSS")
+        self.assertEqual(result.stop_price, Decimal("97.4500"))
+        self.assertFalse(result.order_submitted)
+
+    def test_break_even_reserve_activates_after_half_percent_gain(self):
+        result = self.manager.evaluate(self.position, self.candle(2000, "100.6", "100.1", "100.3"))
+        self.assertEqual(result.action, "HOLD")
+        self.assertEqual(result.reason, "NO_EXIT")
+        self.assertEqual(result.stop_price, Decimal("100.4500"))
+
+    def test_trailing_stop_tracks_peak_and_gap(self):
+        first = self.manager.evaluate(self.position, self.candle(2000, "101", "100.8", "100.9"))
+        self.assertEqual(first.stop_price, Decimal("100.6465"))
+        second = self.manager.evaluate(self.position, self.candle(3000, "101.5", "101.0", "101.2"))
+        self.assertEqual(second.stop_price, Decimal("101.14475"))
+        third = self.manager.evaluate(self.position, self.candle(4000, "101.5", "100.9", "101.0"))
+        self.assertEqual(third.action, "EXIT_SIGNAL")
+        self.assertEqual(third.reason, "TRAILING_TTP")
+
+    def test_unconfirmed_and_duplicate_candles_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "potvrdené"):
+            self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5", "0"))
+        self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+        with self.assertRaisesRegex(ValueError, "staršiu"):
+            self.manager.evaluate(self.position, self.candle(2000, "100", "99", "99.5"))
+
+
+if __name__ == "__main__":
+    unittest.main()
