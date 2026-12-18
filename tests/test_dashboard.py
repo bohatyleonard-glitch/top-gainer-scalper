@@ -296,6 +296,21 @@ class DashboardTests(unittest.TestCase):
         with mock.patch.object(main, "_autotrader", None):
             self.assertEqual(self.client.post("/api/backtest/run", auth=self.auth, json={"days": 7}).status_code, 503)
 
+    def test_telegram_test_endpoint(self):
+        from unittest import mock
+        from botko_engine.notify.telegram import TelegramNotifier
+        self.assertEqual(self.client.post("/api/telegram/test").status_code, 401)
+        with mock.patch.object(main, "_notifier", TelegramNotifier("", "", start_thread=False)):
+            self.assertEqual(self.client.post("/api/telegram/test", auth=self.auth).status_code, 400)
+        sent = []
+        ok = TelegramNotifier("tok", "1", start_thread=False,
+                              post=lambda url, json, timeout: sent.append(json) or type("R", (), {"status_code": 200})())
+        with mock.patch.object(main, "_notifier", ok):
+            response = self.client.post("/api/telegram/test", auth=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("tok", response.text)
+        self.assertEqual(len(sent), 1)
+
     def test_strategy_profile_requires_auth(self):
         self.assertEqual(self.client.get("/api/strategy/profile").status_code, 401)
         self.assertEqual(self.client.put("/api/strategy/profile", json={}).status_code, 401)

@@ -106,6 +106,11 @@ def apply_saved_strategy_profile() -> None:
         _runtime_status["autotrader_error"] = f"Uložené nastavenia stratégie: {type(exc).__name__}: {exc}"
 
 
+from botko_engine.notify.telegram import TelegramNotifier
+
+_notifier = TelegramNotifier.from_env()
+
+
 def build_autotrader() -> AutoTrader | None:
     """Create the DEMO auto-trader. It stays idle until env flags AND the dashboard switch allow it."""
     if None in (_client, _store, _order_service, _strategy):
@@ -158,6 +163,11 @@ async def lifespan(app: FastAPI):
             strategy_settings, state_store=_store,
         )
     _autotrader = build_autotrader()
+    if _autotrader is not None and _notifier.configured:
+        _autotrader.notifier = _notifier.notify
+        _notifier.notify("🤖 Botko server spustený (DEMO)\nAuto obchodovanie: "
+                         + ("ZAPNUTÉ" if _autotrader.switch_on() else "VYPNUTÉ")
+                         + ". Budem posielať nákupy, predaje a zastavenia.")
     apply_saved_strategy_profile()
     task = asyncio.create_task(engine_monitor_loop())
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
@@ -795,7 +805,8 @@ def autotrader_status(_: str = Depends(require_dashboard_auth)):
                              or "Auto-trader nie je inicializovaný (chýba OKX klient, úložisko alebo stratégia)."},
                             headers={"Cache-Control": "no-store"})
     try:
-        payload = {"available": True, **_autotrader.status(), "error": _runtime_status.get("autotrader_error")}
+        payload = {"available": True, **_autotrader.status(), "error": _runtime_status.get("autotrader_error"),
+                   "telegram": _notifier.status()}
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Stav auto-tradera nie je dostupný ({type(exc).__name__}).") from exc
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
@@ -864,6 +875,16 @@ def _backtest_factories() -> dict:
         settings = copy.deepcopy(strategy.settings)
         factories[key] = (lambda cls, st: (lambda: cls(lambda *a: {}, copy.deepcopy(st))))(type(strategy), settings)
     return factories
+
+
+@app.post("/api/telegram/test")
+def telegram_test(_: str = Depends(require_dashboard_auth)):
+    """Send one test message now (the token never leaves the server)."""
+    try:
+        _notifier.send_now("✅ Botko: testovacia správa. Upozornenia fungujú (DEMO).")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502 if _notifier.configured else 400, detail=str(exc)) from exc
+    return {"ok": True, **_notifier.status()}
 
 
 @app.get("/api/backtest")

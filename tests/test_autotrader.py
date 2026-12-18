@@ -150,6 +150,42 @@ class AutoTraderTests(unittest.TestCase):
         self.now += TF_MS / 1000
         self.orders._last_submit_monotonic = 0.0
 
+    def test_notifications_for_buy_sell_and_halt(self):
+        trader, _ = self.make_trader()
+        sent = []
+        trader.notifier = sent.append
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()                              # settle -> BUY message
+        buy = [m for m in sent if "NÁKUP" in m]
+        self.assertEqual(len(buy), 1)
+        self.assertIn(PAIR, buy[0])
+        self.orders._last_submit_monotonic = 0.0
+        trader.manual_sell(PAIR)
+        trader.run_cycle()                              # settle -> SELL message with P&L
+        sell = [m for m in sent if "PREDAJ" in m]
+        self.assertEqual(len(sell), 1)
+        self.assertIn("ručný predaj", sell[0])
+        self.assertTrue("Zisk" in sell[0] or "Strata" in sell[0])
+        trader.halt("test")
+        self.assertIn("ZASTAVENÝ", sent[-1])
+
+    def test_broken_notifier_never_breaks_trading(self):
+        trader, _ = self.make_trader()
+
+        def broken(text):
+            raise RuntimeError("down")
+
+        trader.notifier = broken
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.rsi = (50.0, 50.0)
+        self.assertIn(trader.run_cycle()["state"], {"idle", "pausing"})
+        self.assertIsNotNone(trader.positions.get_open_position(PAIR))   # BUY booked despite the error
+
     def test_disabled_by_default_sends_nothing(self):
         trader, _ = self.make_trader()
         self.rsi = (34.0, 36.0)
