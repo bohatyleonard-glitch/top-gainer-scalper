@@ -51,3 +51,8 @@ The Botko dashboard has been deployed to Render and connected to the OKX DEMO ac
 
 ## Environment
 Copy `.env.example` to `.env` and set the DEMO credentials and dashboard credentials. For Render, mount persistent disk and set `BOTKO_DB_PATH=/var/data/botko_engine.sqlite3`. Keep `BOTKO_MODE=DEMO` and `BOTKO_ORDER_EXECUTION_ENABLED=0`.
+
+
+### Protective exit preview — OHLC safety
+
+The DEMO Exit Manager evaluates each confirmed candle against the protective stop derived from the peak known before that candle. A candle's own high is applied only to the next confirmed candle because OHLC data does not reveal whether the high occurred before or after the low. The endpoint is a decision preview only and never submits a SELL order.
