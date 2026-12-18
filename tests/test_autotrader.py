@@ -32,6 +32,8 @@ class FakeOKX:
         self.allowed = {PAIR}
         self.bid = Decimal("100")
         self.ask = Decimal("100.1")
+        self.demo_book = None
+        self.ticker_calls = []
         self.base_available = Decimal("1000")
 
     def get_account_allowed_usdc_spot_pairs(self, **_):
@@ -47,7 +49,11 @@ class FakeOKX:
         return {"state": "live", "quoteCcy": "USDC", "lotSz": "0.001", "tickSz": "0.01",
                 "minSz": "0.01", "minNotional": "1"}
 
-    def get_ticker(self, instrument):
+    def get_ticker(self, instrument, demo=False):
+        self.ticker_calls.append(("DEMO" if demo else "LIVE", instrument))
+        if demo and self.demo_book is not None:
+            bid, ask = self.demo_book
+            return {"data": [{"instId": instrument, "last": str(bid), "bidPx": str(bid), "askPx": str(ask)}]}
         return {"data": [{"instId": instrument, "last": str(self.bid), "bidPx": str(self.bid),
                           "askPx": str(self.ask)}]}
 
@@ -201,6 +207,75 @@ class AutoTraderTests(unittest.TestCase):
         trader, _ = self.make_trader()
         with self.assertRaises(ValueError):
             trader.apply_profile(StrategyProfile.from_dict({"instruments": []}))
+
+    def test_order_price_uses_demo_book_signals_use_live(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.okx.demo_book = (Decimal("101"), Decimal("101.1"))
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        # 101.1 * 1.005 = 101.6055 -> tick 101.60 (DEMO ask, not LIVE 100.1)
+        self.assertEqual(self.okx.placed[0]["price"], "101.60")
+        self.assertIn(("DEMO", PAIR), self.okx.ticker_calls)
+
+    def test_order_price_falls_back_to_live_when_demo_book_fails(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        original = self.okx.get_ticker
+
+        def flaky(instrument, demo=False):
+            if demo:
+                raise OKXError("demo book down")
+            return original(instrument)
+
+        self.okx.get_ticker = flaky
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.assertEqual(self.okx.placed[0]["price"], "100.60")
+
+    def test_parallel_trade_limit_blocks_new_pairs_only(self):
+        self.okx.allowed = {PAIR, "ETH-USDC", "BTC-USDC"}
+        trader, _ = self.make_trader(instruments=(PAIR, "ETH-USDC", "BTC-USDC"), max_parallel_trades=1)
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["instrument"], PAIR)
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()  # settle the fill -> 1 open position
+        self.orders._last_submit_monotonic = 0.0
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(result["state"], "idle")
+        self.assertEqual(len(self.okx.placed), 1)
+        self.assertIn("Limit paralelných obchodov (1/1)", result["signals"]["ETH-USDC"]["block_reason"])
+        self.assertEqual(result["signals"]["ETH-USDC"]["signal"], "BLOCKED")
+
+    def test_parallel_trade_limit_validation(self):
+        for bad in (0, 6):
+            with self.assertRaises(ValueError):
+                AutoTraderConfig(instruments=(PAIR,), max_parallel_trades=bad).validate()
+
+    def test_scanner_reports_all_pairs_without_ordering(self):
+        self.okx.allowed = {PAIR, "ETH-USDC"}
+        trader, _ = self.make_trader(instruments=(PAIR,))
+        trader.enable()
+        self.rsi = (34.0, 36.0)
+        trader.run_cycle()
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()  # settle -> SOL position open
+        placed = len(self.okx.placed)
+        self.rsi = (34.0, 36.0)
+        scan = trader.scan_market(["ETH-USDC", PAIR])
+        self.assertEqual(len(self.okx.placed), placed)  # the scanner never orders
+        rows = {r["instrument"]: r for r in scan["rows"]}
+        self.assertEqual(set(rows), {PAIR, "ETH-USDC"})
+        self.assertTrue(rows[PAIR]["traded"])
+        self.assertFalse(rows["ETH-USDC"]["traded"])
+        self.assertEqual(rows["ETH-USDC"]["signal"], "BUY")
+        self.assertIn("position", rows[PAIR])
+        self.assertNotIn("position", rows["ETH-USDC"])
+        self.assertEqual(scan["open_auto_positions"], 1)
+        self.assertEqual([z["level"] for z in scan["zones"]], [35.0, 40.0, 52.0])
+        self.assertIs(trader.last_scan, scan)
 
     def test_enable_requires_both_environment_flags(self):
         trader, _ = self.make_trader()

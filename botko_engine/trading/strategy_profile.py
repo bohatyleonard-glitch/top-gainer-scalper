@@ -66,6 +66,7 @@ class StrategyProfile:
     order_usdc: str = "50"
     max_slippage_pct: str = "0.5"
     entry_mode: str = "A"
+    max_parallel_trades: int = 3
     # APEX RSI entries / exit
     rsi_len: int = 14
     rsi_buy1_enabled: bool = True
@@ -102,6 +103,7 @@ class StrategyProfile:
             "instruments": list(env.instruments), "timeframe": okx_bar(env.timeframe),
             "order_usdc": env.order_usdc, "max_slippage_pct": env.max_slippage_pct,
             "entry_mode": os.getenv("BOTKO_AUTO_ENTRY_MODE", "A").strip().upper() or "A",
+            "max_parallel_trades": env.max_parallel_trades,
             **{f.name: getattr(apex, f.name) for f in fields(cls) if hasattr(apex, f.name)
                and f.name not in {"entry_mode"}},
             **{f.name: getattr(exits, f.name) for f in fields(cls) if hasattr(exits, f.name)},
@@ -111,7 +113,8 @@ class StrategyProfile:
         except ValueError:
             # A broken env value must not block the dashboard; keep APEX defaults.
             return cls.from_dict({**raw, "instruments": [], "order_usdc": "50",
-                                  "max_slippage_pct": "0.5", "entry_mode": "A", "timeframe": "15m"})
+                                  "max_slippage_pct": "0.5", "entry_mode": "A", "timeframe": "15m",
+                                  "max_parallel_trades": 3})
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], base: "StrategyProfile | None" = None) -> "StrategyProfile":
@@ -151,6 +154,7 @@ class StrategyProfile:
             order_usdc=_dec(merged["order_usdc"], "Suma na nákup (USDC)", "1", "1000"),
             max_slippage_pct=_dec(merged["max_slippage_pct"], "Max. sklz (%)", "0.05", "2"),
             entry_mode=entry_mode,
+            max_parallel_trades=_int(merged["max_parallel_trades"], "Paralelné obchody", 1, 5),
             rsi_len=_int(merged["rsi_len"], "Dĺžka RSI", 2, 50),
             rsi_buy1_enabled=_bool(merged["rsi_buy1_enabled"]),
             rsi_buy1_level=_dec(merged["rsi_buy1_level"], "BUY zóna 1", "5", "95"),
@@ -227,7 +231,8 @@ class StrategyProfile:
 
     def autotrader_config(self, base):
         return replace(base, instruments=tuple(self.instruments), timeframe=self.timeframe,
-                       order_usdc=Decimal(self.order_usdc), max_slippage_pct=Decimal(self.max_slippage_pct))
+                       order_usdc=Decimal(self.order_usdc), max_slippage_pct=Decimal(self.max_slippage_pct),
+                       max_parallel_trades=int(self.max_parallel_trades))
 
     def changes_from(self, other: "StrategyProfile") -> dict[str, list]:
         mine, theirs = self.as_dict(), other.as_dict()

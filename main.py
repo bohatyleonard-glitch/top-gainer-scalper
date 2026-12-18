@@ -151,6 +151,7 @@ async def lifespan(app: FastAPI):
     accounting_task = asyncio.create_task(accounting_reconciliation_loop())
     order_recovery_task = asyncio.create_task(order_recovery_loop())
     autotrader_task = asyncio.create_task(autotrader_loop())
+    scanner_task = asyncio.create_task(scanner_loop())
     try:
         yield
     finally:
@@ -158,6 +159,7 @@ async def lifespan(app: FastAPI):
         accounting_task.cancel()
         order_recovery_task.cancel()
         autotrader_task.cancel()
+        scanner_task.cancel()
         await asyncio.gather(task, accounting_task, order_recovery_task, autotrader_task, return_exceptions=True)
         _runtime_status["engine_running"] = False
 
@@ -375,6 +377,29 @@ async def autotrader_loop() -> None:
         except Exception as exc:
             _runtime_status["autotrader_error"] = f"{type(exc).__name__}: {exc}"
         await asyncio.sleep(20)
+
+
+def _scanner_pairs() -> list[str]:
+    pairs = list(_runtime_status.get("pairs") or [])
+    if _autotrader is not None:
+        pairs += list(_autotrader.config.instruments)
+    return sorted(dict.fromkeys(pairs))
+
+
+async def scanner_loop() -> None:
+    """Refresh the read-only market scanner (all allowed pairs, LIVE data) every 60 s."""
+    await asyncio.sleep(15)
+    while True:
+        try:
+            pairs = _scanner_pairs()
+            if _autotrader is not None and pairs:
+                await asyncio.to_thread(_autotrader.scan_market, pairs)
+                _runtime_status["scanner_error"] = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _runtime_status["scanner_error"] = f"{type(exc).__name__}: {exc}"
+        await asyncio.sleep(60)
 
 
 def accounting_sync_delay_seconds(*, sync_state: str, pending: int, failed: int) -> int:
@@ -775,6 +800,35 @@ def _strategy_profile_payload() -> dict[str, Any]:
         "history": load_history(_store)[:10],
         "applied": _autotrader is not None,
     }
+
+
+def _scanner_payload() -> dict[str, Any]:
+    scan = dict(_autotrader.last_scan) if _autotrader is not None else {"rows": [], "updated_at_ms": None}
+    return {**scan, "mode": "DEMO", "market_data": "LIVE", "execution": "DEMO",
+            "available": _autotrader is not None, "error": _runtime_status.get("scanner_error")}
+
+
+@app.get("/api/scanner")
+def get_scanner(_: str = Depends(require_dashboard_auth)):
+    return JSONResponse(_scanner_payload(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/scanner/refresh")
+async def refresh_scanner(_: str = Depends(require_dashboard_auth)):
+    """Scan now (read-only, never orders). Throttled to one scan per 15 s."""
+    if _autotrader is None:
+        raise HTTPException(status_code=503, detail="Skener nie je pripravený (chýba OKX klient alebo úložisko).")
+    last = _autotrader.last_scan.get("updated_at_ms") or 0
+    pairs = _scanner_pairs()
+    if not pairs:
+        raise HTTPException(status_code=503, detail="Zoznam párov sa ešte nenačítal z OKX.")
+    if time.time() * 1000 - last >= 15_000:
+        try:
+            await asyncio.to_thread(_autotrader.scan_market, pairs)
+            _runtime_status["scanner_error"] = None
+        except Exception as exc:
+            _runtime_status["scanner_error"] = f"{type(exc).__name__}: {exc}"
+    return JSONResponse(_scanner_payload(), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/strategy/profile")

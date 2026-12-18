@@ -275,6 +275,15 @@ class DashboardTests(unittest.TestCase):
                 again = self.client.get("/api/strategy/profile", auth=self.auth).json()
                 self.assertEqual(again["profile"]["stop_loss_pct"], "3")
 
+    def test_scanner_endpoints(self):
+        from unittest import mock
+        self.assertEqual(self.client.get("/api/scanner").status_code, 401)
+        self.assertEqual(self.client.post("/api/scanner/refresh").status_code, 401)
+        with mock.patch.object(main, "_autotrader", None):
+            data = self.client.get("/api/scanner", auth=self.auth).json()
+            self.assertEqual((data["market_data"], data["execution"]), ("LIVE", "DEMO"))
+            self.assertEqual(self.client.post("/api/scanner/refresh", auth=self.auth).status_code, 503)
+
     def test_tax_export_requires_auth(self):
         response = self.client.get("/api/export-tax-csv")
         self.assertEqual(response.status_code, 401)

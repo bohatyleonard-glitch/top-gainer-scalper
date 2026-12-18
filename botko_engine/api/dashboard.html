@@ -87,6 +87,14 @@ td.r,th.r{text-align:right}
 .pairs span{font:11.5px var(--mono);padding:5px 8px;border-radius:7px;border:1px solid var(--line2);background:#0a0f18;color:#c5d5e9}
 .pairs span.on{border-color:#1f8f6d;color:var(--green);background:#08201a}
 footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--dim);font-size:11px}
+.scanbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.zbar{position:relative;flex:1;height:8px;border-radius:5px;background:#141c2a;min-width:120px}
+.zbar .z{position:absolute;top:-3px;width:2px;height:14px;background:var(--green);opacity:.85}
+.zbar .zs{position:absolute;top:-3px;width:2px;height:14px;background:var(--red);opacity:.85}
+.zbar .fill{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:linear-gradient(90deg,#1f6f8a,#38d4ff)}
+.zbar i{position:absolute;top:-4px;width:4px;height:16px;border-radius:2px;background:#fff;box-shadow:0 0 8px #fff;transform:translateX(-2px)}
+tr.dim td{opacity:.62}
+.trend-up{color:var(--green)}.trend-down{color:var(--red)}
 /* strategy editor */
 .sgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .grp{background:#0a0f18;border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
@@ -137,11 +145,18 @@ details.adv[open] summary{margin-bottom:10px}
     <tbody id="positions-body"><tr><td colspan="8" class="empty">Načítavam…</td></tr></tbody></table></div>
    </section>
 
-   <section class="panel">
-    <div class="ph"><h3>SIGNÁLY STRATÉGIE</h3><button class="btn sm" onclick="scanSignals()">SKONTROLOVAŤ TERAZ ↻</button></div>
-    <div class="tbl"><table><thead><tr><th>PÁR</th><th>SIGNÁL</th><th>RSI</th><th class="r">CENA</th><th>ZÓNA / DÔVOD</th></tr></thead>
-    <tbody id="signals-body"><tr><td colspan="5" class="empty">Signály sa zobrazia po prvom cykle auto-tradera alebo po kliknutí na SKONTROLOVAŤ.</td></tr></tbody></table></div>
-    <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Kontrola signálov iba číta trh, nikdy nič nekupuje.</div></div>
+   <section class="panel" id="scanner">
+    <div class="ph"><h3>SKENER TRHU · <span id="scan-count">—</span> PÁROV</h3>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="scan-meta">—</span><button class="btn sm" onclick="refreshScanner()">SKONTROLOVAŤ TERAZ ↻</button></div></div>
+    <div class="pb" style="padding-bottom:6px"><div class="scanbar">
+     <span class="chip"><span class="dot on"></span>DÁTA: LIVE OKX</span>
+     <span class="chip demo"><span class="dot on"></span>OBCHODY: DEMO</span>
+     <span class="chip" id="scan-parallel">PARALELNÉ: —</span>
+     <label class="chk" style="margin-left:auto"><input type="checkbox" id="scan-only-traded" onchange="renderScanner()">Iba páry bota</label>
+    </div></div>
+    <div class="tbl"><table><thead><tr><th>PÁR</th><th>BOT</th><th>SIGNÁL</th><th>RSI A ZÓNY</th><th>ĎALŠÍ KROK</th><th class="r">CENA (LIVE)</th><th class="r">POZÍCIA</th><th>DÔVOD</th></tr></thead>
+    <tbody id="signals-body"><tr><td colspan="8" class="empty">Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.</td></tr></tbody></table></div>
+    <div class="pb" style="padding-top:0"><div class="msg" id="signals-msg">Skener iba číta živý trh OKX, nikdy nič nekupuje. Nakupuje iba bot, a to iba v pároch označených ON.</div></div>
    </section>
 
 
@@ -159,6 +174,7 @@ details.adv[open] summary{margin-bottom:10px}
         <div class="field"><label for="sp-entry_mode">REŽIM NÁKUPU</label><select id="sp-entry_mode"><option value="A">A · 1 nákup</option><option value="B">B · až 3 nákupy</option></select><div class="hint" id="h-entry_mode"></div></div>
         <div class="field"><label for="sp-order_usdc">SUMA NA NÁKUP (USDC)</label><input id="sp-order_usdc" type="number" min="1" max="1000" step="1"><div class="hint" id="h-order_usdc"></div></div>
         <div class="field"><label for="sp-max_slippage_pct">MAX. SKLZ (%)</label><input id="sp-max_slippage_pct" type="number" min="0.05" max="2" step="0.05"><div class="hint" id="h-max_slippage_pct"></div></div>
+        <div class="field full"><label for="sp-max_parallel_trades">PARALELNÉ OBCHODY (naraz otvorené pozície)</label><select id="sp-max_parallel_trades"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select><div class="hint" id="h-max_parallel_trades"></div></div>
        </div>
        <div class="lock" id="sp-lock">Timeframe a režim sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
        <div class="help">Režim A: na jeden pár kúpi raz a čaká na predaj. Režim B: dokupuje postupne v zónach 1 → 2 → 3.</div>
@@ -288,7 +304,7 @@ details.adv[open] summary{margin-bottom:10px}
 
 <script>
 const $=id=>document.getElementById(id);
-let autoInstruments=[], lastSignals={};
+let autoInstruments=[];
 function num(v,d=2){const n=Number(v);return Number.isFinite(n)?n.toLocaleString('sk-SK',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';}
 function smart(v){const n=Number(v);if(!Number.isFinite(n))return '—';const a=Math.abs(n);return num(n,a>=1000?2:a>=1?4:a>=0.01?6:8);}
 function signed(v,suffix=''){const n=Number(v);if(v===null||v===undefined||!Number.isFinite(n))return '—';return (n>0?'+':'')+num(n,2)+suffix;}
@@ -359,33 +375,58 @@ async function loadLive(){
 }
 
 function signalKind(s){return s==='BUY'?'b-buy':s==='SELL'?'b-sell':s==='HOLD'?'b-hold':s==='BLOCKED'?'b-blk':'b-wait';}
-function renderSignals(){
- const body=$('signals-body'), keys=Object.keys(lastSignals).sort();
- if(!keys.length){emptyRow(body,5,'Signály sa zobrazia po prvom cykle auto-tradera alebo po kliknutí na SKONTROLOVAŤ.');return;}
+let scanData=null, cycleSignals={}, cycleAt=0;
+function zoneAdvice(row,zones,sell,sellOn){
+ const r=Number(row.rsi);if(!Number.isFinite(r))return '—';
+ if(row.position){return sellOn?('predaj pri RSI '+sell+' ('+(sell-r>0?'+':'')+(sell-r).toFixed(1)+')'):'drží · predaj cez SL/TTP';}
+ const above=zones.filter(z=>z.level>r);
+ if(!zones.length)return 'zóny vypnuté';
+ if(!above.length)return 'nad zónami · čaká na pokles';
+ const z=above[0];return 'nákup nad '+z.level+' ('+z.name+') · +'+(z.level-r).toFixed(1);
+}
+function rowRank(r){if(r.position)return 0;if(r.signal==='BUY')return 1;if(r.signal==='SELL')return 1;if(r.signal==='BLOCKED')return 3;return 2;}
+function renderScanner(){
+ const body=$('signals-body');
+ if(!scanData||!(scanData.rows||[]).length){emptyRow(body,8,scanData&&scanData.error?('Skener: '+scanData.error):'Skener sa spustí do 1 minúty po štarte. Môžeš kliknúť na SKONTROLOVAŤ TERAZ.');return;}
+ const zones=scanData.zones||[], sell=Number(scanData.sell_level||70), sellOn=scanData.sell_enabled!==false;
+ let rows=(scanData.rows||[]).map(r=>{const c=cycleSignals[r.instrument];
+  return (c&&cycleAt>(scanData.updated_at_ms||0))?Object.assign({},r,{signal:c.signal,rsi:c.rsi,rsi_previous:c.rsi_previous,price:c.price||r.price,buy_zone:c.buy_zone,block_reason:c.block_reason||''}):r;});
+ if($('scan-only-traded').checked)rows=rows.filter(r=>r.traded||r.position);
+ rows.sort((a,b)=>{const d=rowRank(a)-rowRank(b);if(d)return d;if(a.traded!==b.traded)return a.traded?-1:1;
+  const da=zones.filter(z=>z.level>Number(a.rsi)).map(z=>z.level-Number(a.rsi))[0]??999, db=zones.filter(z=>z.level>Number(b.rsi)).map(z=>z.level-Number(b.rsi))[0]??999;return da-db;});
  body.innerHTML='';
- keys.forEach(k=>{const s=lastSignals[k]||{};const tr=document.createElement('tr');tr.appendChild(pairCell(k));
-  tr.appendChild(tdNode(badge(s.signal||'—',signalKind(s.signal))));
-  const rsiCell=document.createElement('td');const wrap=document.createElement('div');wrap.className='rsi';
-  const val=document.createElement('span');val.className='num';val.style.minWidth='46px';
-  const r=Number(s.rsi);val.textContent=Number.isFinite(r)?r.toFixed(1):'—';
-  const bar=document.createElement('div');bar.className='rsibar';const mark=document.createElement('i');
-  mark.style.left=(Number.isFinite(r)?Math.max(0,Math.min(100,r)):50)+'%';bar.appendChild(mark);
-  wrap.appendChild(val);wrap.appendChild(bar);rsiCell.appendChild(wrap);tr.appendChild(rsiCell);
-  tr.appendChild(td(smart(s.price),'r num'));
-  tr.appendChild(td(s.error||s.buy_zone||s.block_reason||'—',s.error?'down':'muted'));body.appendChild(tr);});
+ rows.forEach(r=>{const tr=document.createElement('tr');if(!r.traded&&!r.position)tr.className='dim';
+  tr.appendChild(pairCell(r.instrument));
+  tr.appendChild(tdNode(badge(r.traded?'ON':'—',r.traded?'b-buy':'b-wait')));
+  tr.appendChild(tdNode(badge(r.signal||'—',signalKind(r.signal))));
+  const rc=document.createElement('td');const wrap=document.createElement('div');wrap.className='rsi';wrap.style.minWidth='190px';
+  const val=document.createElement('span');val.className='num';val.style.minWidth='58px';
+  const v=Number(r.rsi), pv=Number(r.rsi_previous);
+  val.textContent=Number.isFinite(v)?v.toFixed(1):'—';
+  if(Number.isFinite(v)&&Number.isFinite(pv)){const t=document.createElement('span');t.className=v>=pv?'trend-up':'trend-down';t.textContent=v>=pv?' ▲':' ▼';val.appendChild(t);}
+  const bar=document.createElement('div');bar.className='zbar';
+  zones.forEach(z=>{const m=document.createElement('span');m.className='z';m.style.left=z.level+'%';m.title=z.name+' '+z.level;bar.appendChild(m);});
+  if(sellOn){const m=document.createElement('span');m.className='zs';m.style.left=sell+'%';m.title='SELL '+sell;bar.appendChild(m);}
+  if(Number.isFinite(v)){const f=document.createElement('div');f.className='fill';f.style.width=Math.max(0,Math.min(100,v))+'%';f.style.opacity='.35';bar.appendChild(f);
+   const mk=document.createElement('i');mk.style.left=Math.max(0,Math.min(100,v))+'%';bar.appendChild(mk);}
+  wrap.appendChild(val);wrap.appendChild(bar);rc.appendChild(wrap);tr.appendChild(rc);
+  tr.appendChild(td(zoneAdvice(r,zones,sell,sellOn),'muted'));
+  tr.appendChild(td(smart(r.price),'r num'));
+  if(r.position){const p=r.position;const c=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));c.title='Vstup '+smart(p.entry_price)+' · množstvo '+p.quantity;tr.appendChild(c);}
+  else tr.appendChild(td('—','r muted'));
+  tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down':'muted'));
+  body.appendChild(tr);});
+ const n=(scanData.rows||[]).length;$('scan-count').textContent=n;
+ $('scan-meta').textContent=(scanData.timeframe||'—')+' · '+(scanData.updated_at_ms?('pred '+ago(scanData.updated_at_ms)):'—');
+ $('scan-parallel').textContent='PARALELNÉ: '+(scanData.open_auto_positions??0)+' / '+(scanData.max_parallel_trades??'—');
 }
-async function scanSignals(){
- const list=autoInstruments.length?autoInstruments:['BTC-USDC'];
- $('signals-msg').textContent='Kontrolujem '+list.join(', ')+'… (iba čítanie, nič sa nekupuje)';
- let tf='15m';try{tf=(await getJSON('/api/autotrader')).config?.timeframe||'15m';}catch(e){}
- for(const inst of list){
-  try{const d=await getJSON('/api/strategy/evaluate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instrument:inst,timeframe:tf})});
-   lastSignals[inst]={signal:d.signal,rsi:d.rsi,price:d.price,buy_zone:d.buy_zone,block_reason:d.block_reason};}
-  catch(e){lastSignals[inst]={signal:'CHYBA',error:e.message};}
- }
- renderSignals();$('signals-msg').textContent='Skontrolované '+new Date().toLocaleTimeString('sk-SK')+' · timeframe '+tf+' · iba potvrdené sviečky.';
+async function loadScanner(){try{scanData=await getJSON('/api/scanner');renderScanner();}catch(e){$('signals-msg').textContent='Skener sa nepodarilo načítať ('+e.message+').';}}
+async function refreshScanner(){
+ $('signals-msg').textContent='Kontrolujem všetky páry na živom trhu… (iba čítanie, nič sa nekupuje)';
+ try{scanData=await getJSON('/api/scanner/refresh',{method:'POST'});renderScanner();
+  $('signals-msg').textContent='Skontrolované '+new Date().toLocaleTimeString('sk-SK')+' · iba potvrdené sviečky · nákupy robí iba bot v pároch ON.';}
+ catch(e){$('signals-msg').textContent='Kontrola zlyhala: '+e.message;}
 }
-
 async function loadAutoTrader(){
  try{
   const d=await getJSON('/api/autotrader');
@@ -408,10 +449,10 @@ async function loadAutoTrader(){
   const p=d.pending_order;$('auto-pending').textContent=p&&p.client_order_id?(String(p.side).toUpperCase()+' '+p.instrument):'žiadna';
   const ex=Object.keys(d.exits_in_progress||{});$('auto-exits').textContent=ex.length?ex.join(', '):'žiadne';
   const lc=d.last_cycle||{};$('auto-cycle').textContent=String(lc.state||'—').toUpperCase()+(lc.at_ms?' · pred '+ago(lc.at_ms):'');
-  if(lc.signals&&Object.keys(lc.signals).length){
-   Object.entries(lc.signals).forEach(([k,v])=>{lastSignals[k]=typeof v==='object'?v:{signal:v};});
-   Object.entries(lc.errors||{}).forEach(([k,v])=>{lastSignals[k]=Object.assign({},lastSignals[k]||{}, {block_reason:v});});
-   renderSignals();$('signals-msg').textContent='Z posledného cyklu auto-tradera ('+ago(lc.at_ms)+' dozadu).';}
+  if(lc.signals&&Object.keys(lc.signals).length){cycleSignals={};
+   Object.entries(lc.signals).forEach(([k,v])=>{cycleSignals[k]=typeof v==='object'?Object.assign({},v):{signal:v};});
+   Object.entries(lc.errors||{}).forEach(([k,v])=>{cycleSignals[k]=Object.assign({},cycleSignals[k]||{}, {block_reason:v});});
+   cycleAt=lc.at_ms||0;if(scanData)renderScanner();}
   const notes=[];if(d.halted_reason)notes.push('ZASTAVENÉ: '+d.halted_reason);if(lc.error)notes.push('Chyba cyklu: '+lc.error);if(d.error)notes.push(d.error);
   const a=$('auto-halt');a.textContent=notes.join(' · ');a.className='alert err'+(notes.length?' show':'');
  }catch(e){$('auto-message').textContent='Stav auto-tradera sa nepodarilo načítať ('+e.message+').';}
@@ -473,7 +514,7 @@ function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.locatio
 function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
 
 
-const SP_LABELS={instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',
+const SP_LABELS={instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',
  rsi_len:'Dĺžka RSI',rsi_buy1_enabled:'Zóna 1 zapnutá',rsi_buy1_level:'Zóna 1',rsi_buy2_enabled:'Zóna 2 zapnutá',rsi_buy2_level:'Zóna 2',
  rsi_buy3_enabled:'Zóna 3 zapnutá',rsi_buy3_level:'Zóna 3',rsi_sell_exit_enabled:'Predaj pri RSI zapnutý',rsi_sell_level:'Predaj pri RSI',
  rsi_smooth_enabled:'Vyhladzovanie',rsi_smooth_type:'Typ vyhladzovania',rsi_smooth_len:'Dĺžka vyhladzovania',candle_type:'Sviečky',
@@ -500,6 +541,9 @@ function spHints(){
  const dz=[1,2,3].map(n=>'zóna '+n+' '+spShow(def['rsi_buy'+n+'_level'])).join(' · ');
  $('h-zones').textContent=warn||('štandard: '+dz+' · predaj '+spShow(def.rsi_sell_level));
  $('h-zones').style.color=warn?'var(--red)':'var(--muted)';
+ const riskMax=Number($('max_open_positions').value);
+ if(Number.isFinite(riskMax)&&riskMax>0&&Number(cur.max_parallel_trades)>riskMax)
+  $('h-max_parallel_trades').textContent='Pozor: rizikový limit MAX POČET POZÍCIÍ je '+riskMax+' a má prednosť.';
 }
 function spRenderPairs(){
  const box=$('sp-pairs');box.innerHTML='';
@@ -555,6 +599,6 @@ async function resetStrategy(){
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 async function refreshAll(){await loadAutoTrader();await Promise.all([refreshStatus(),loadLive(),loadRuntimeStorageDiagnostics()]);}
-refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);
-setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);
+refreshAll();loadRiskSettings();loadTaxArchives();loadStrategy(true);loadScanner();
+setInterval(loadAutoTrader,10000);setInterval(loadLive,15000);setInterval(refreshStatus,15000);setInterval(loadRuntimeStorageDiagnostics,30000);setInterval(()=>loadStrategy(false),30000);setInterval(loadScanner,20000);
 </script></body></html>

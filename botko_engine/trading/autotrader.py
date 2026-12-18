@@ -77,6 +77,7 @@ class AutoTraderConfig:
     max_exit_attempts: int = 10
     max_consecutive_errors: int = 5
     dust_value_usdc: Decimal = Decimal("1")
+    max_parallel_trades: int = 3
 
     def validate(self) -> None:
         if not self.instruments:
@@ -97,6 +98,8 @@ class AutoTraderConfig:
         if not 1 <= int(self.max_consecutive_errors) <= 100:
             raise ValueError("max_consecutive_errors musí byť 1 až 100.")
         _decimal(self.dust_value_usdc, "BOTKO_DUST_USDC", positive=False)
+        if not 1 <= int(self.max_parallel_trades) <= 5:
+            raise ValueError("Počet paralelných obchodov musí byť 1 až 5.")
 
     @classmethod
     def from_env(cls) -> "AutoTraderConfig":
@@ -110,6 +113,7 @@ class AutoTraderConfig:
             order_usdc=Decimal(os.getenv("BOTKO_AUTO_ORDER_USDC", "50").strip() or "50"),
             max_slippage_pct=Decimal(os.getenv("BOTKO_AUTO_MAX_SLIPPAGE_PCT", "0.5").strip() or "0.5"),
             dust_value_usdc=Decimal(os.getenv("BOTKO_DUST_USDC", "1").strip() or "1"),
+            max_parallel_trades=int(os.getenv("BOTKO_AUTO_MAX_PARALLEL", "3").strip() or "3"),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -120,6 +124,7 @@ class AutoTraderConfig:
             "max_exit_attempts": int(self.max_exit_attempts),
             "max_consecutive_errors": int(self.max_consecutive_errors),
             "dust_value_usdc": format(Decimal(self.dust_value_usdc), "f"),
+            "max_parallel_trades": int(self.max_parallel_trades),
         }
 
 
@@ -143,6 +148,7 @@ class AutoTrader:
         self._cycle_lock = threading.Lock()
         self._rules_cache: dict[str, tuple[float, dict]] = {}
         self.last_status: dict[str, Any] = {"state": "starting"}
+        self.last_scan: dict[str, Any] = {"updated_at_ms": None, "rows": []}
         self.strategy.dust_checker = self.is_dust
         try:
             self.strategy.refresh_active_positions()
@@ -213,6 +219,64 @@ class AutoTrader:
         finally:
             self._cycle_lock.release()
 
+    def scan_market(self, instruments) -> dict[str, Any]:
+        """Read-only scanner: APEX state of every pair on LIVE market data. Never orders."""
+        if not self._cycle_lock.acquire(timeout=15):
+            return self.last_scan
+        try:
+            started = int(self.clock() * 1000)
+            settings = self.strategy.settings
+            zones = [{"name": f"BUY{n}", "level": float(getattr(settings, f"rsi_buy{n}_level"))}
+                     for n in (1, 2, 3) if getattr(settings, f"rsi_buy{n}_enabled")]
+            try:
+                positions = {p.instrument: p for p in self.positions.list_open_positions()}
+            except ValueError:
+                positions = {}
+            rows = []
+            for instrument in sorted(dict.fromkeys(str(i).upper() for i in instruments)):
+                row: dict[str, Any] = {"instrument": instrument,
+                                       "traded": instrument in self.config.instruments}
+                try:
+                    ev = self.strategy.evaluate(instrument, self.config.timeframe)
+                    row.update({
+                        "signal": str(ev.get("signal") or ""), "rsi": ev.get("rsi"),
+                        "rsi_previous": ev.get("rsi_previous"), "price": ev.get("price"),
+                        "buy_zone": ev.get("buy_zone") or "", "block_reason": ev.get("block_reason") or "",
+                        "candle_ts": ev.get("signal_candle_ts") or "",
+                        "entries_filled": ev.get("entries_filled") or 0,
+                    })
+                except Exception as exc:
+                    row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
+                position = positions.get(instrument)
+                if position is not None and position.quantity > 0:
+                    info = {"quantity": format(position.quantity, "f"),
+                            "entry_price": format(position.average_entry_price, "f"),
+                            "cost_usdc": format(position.remaining_cost_usdc, "f"),
+                            "opened_at_ms": position.opened_at_ms}
+                    try:
+                        price = Decimal(str(row.get("price")))
+                        value = position.quantity * price
+                        info["value_usdc"] = format(value.quantize(Decimal("0.01")), "f")
+                        if position.remaining_cost_usdc > 0:
+                            pnl = value - position.remaining_cost_usdc
+                            info["pnl_usdc"] = format(pnl.quantize(Decimal("0.01")), "f")
+                            info["pnl_pct"] = format((pnl / position.remaining_cost_usdc * HUNDRED)
+                                                     .quantize(Decimal("0.01")), "f")
+                    except (InvalidOperation, TypeError, ValueError):
+                        pass
+                    row["position"] = info
+                rows.append(row)
+            self.last_scan = {
+                "updated_at_ms": started, "timeframe": self.config.timeframe,
+                "zones": zones, "sell_level": float(settings.rsi_sell_level),
+                "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
+                "max_parallel_trades": int(self.config.max_parallel_trades),
+                "open_auto_positions": sum(1 for r in rows if r.get("position")),
+            }
+            return self.last_scan
+        finally:
+            self._cycle_lock.release()
+
     def has_open_strategy_exposure(self, *, offline: bool = False) -> bool:
         """True while a BKS order is in flight or a sellable BKS position is open.
 
@@ -260,8 +324,17 @@ class AutoTrader:
         except Exception:
             return False  # Unknown -> not dust -> keeps the coin active (blocks new BUY).
 
-    def _book(self, instrument: str) -> dict[str, Decimal]:
-        payload = self.okx.get_ticker(instrument)
+    def _book(self, instrument: str, *, execution: bool = False) -> dict[str, Decimal]:
+        """LIVE ticker for decisions; ``execution`` prices orders off the DEMO book they fill in."""
+        if execution:
+            try:
+                return self._parse_ticker(instrument, self.okx.get_ticker(instrument, demo=True))
+            except Exception:
+                pass  # DEMO book unavailable: fall back to the LIVE ticker.
+        return self._parse_ticker(instrument, self.okx.get_ticker(instrument))
+
+    @staticmethod
+    def _parse_ticker(instrument: str, payload: dict) -> dict[str, Decimal]:
         rows = payload.get("data") or []
         if len(rows) != 1 or str(rows[0].get("instId") or "").upper() != instrument:
             raise ValueError(f"Ticker {instrument} nie je jednoznačný.")
@@ -384,7 +457,7 @@ class AutoTrader:
         self._save(coin, state)  # Count the attempt before the POST.
         rules = self.rules(instrument)
         size = _floor(position.quantity, _decimal(rules.get("lotSz"), "lotSz"))
-        price = self._book(instrument)["bid"] * (HUNDRED - Decimal(self.config.max_slippage_pct)) / HUNDRED
+        price = self._book(instrument, execution=True)["bid"] * (HUNDRED - Decimal(self.config.max_slippage_pct)) / HUNDRED
         return self._submit(instrument=instrument, side="sell", size=size, price=price,
                             purpose="EXIT", candle_ts=candle_ts, reason=reason)
 
@@ -526,6 +599,13 @@ class AutoTrader:
             }
             if not evaluation.get("buy"):
                 continue
+            open_coins = {p.instrument for p in positions}
+            if instrument not in open_coins and len(open_coins) >= int(self.config.max_parallel_trades):
+                signals[instrument].update({
+                    "signal": "BLOCKED",
+                    "block_reason": f"Limit paralelných obchodov ({len(open_coins)}/{self.config.max_parallel_trades})",
+                })
+                continue
             candle_ts = str(evaluation.get("signal_candle_ts") or "")
             coin_state = states.get(coin) or {}
             if not candle_ts or coin_state.get("last_buy_attempt_candle") == candle_ts:
@@ -537,7 +617,7 @@ class AutoTrader:
             self._save(coin, coin_state)  # Persist before POST: never two BUYs per candle.
             try:
                 rules = self.rules(instrument)
-                ask = self._book(instrument)["ask"]
+                ask = self._book(instrument, execution=True)["ask"]
                 price = ask * (HUNDRED + Decimal(self.config.max_slippage_pct)) / HUNDRED
                 price = _floor(price, _decimal(rules.get("tickSz"), "tickSz"))
                 size = _floor(Decimal(self.config.order_usdc) / price, _decimal(rules.get("lotSz"), "lotSz"))
