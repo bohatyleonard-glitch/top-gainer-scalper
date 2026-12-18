@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 from botko_engine.config import ConfigurationError, Settings
 from botko_engine.core.models import ExecutionFill
-from botko_engine.exchanges.okx_client import OKXClient
+from botko_engine.exchanges.okx_client import OKXClient, OKXError
 from botko_engine.storage.sqlite_store import SQLiteStore
 
 class FoundationTests(unittest.TestCase):
@@ -271,6 +271,18 @@ class FoundationTests(unittest.TestCase):
         timestamp = kwargs["headers"]["OK-ACCESS-TIMESTAMP"]
         expected = client._signature(timestamp, "POST", "/api/v5/trade/order", kwargs["data"])
         self.assertEqual(kwargs["headers"]["OK-ACCESS-SIGN"], expected)
+
+    def test_rejected_order_error_shows_okx_row_reason(self):
+        settings = Settings("DEMO", "https://eea.okx.com", "key", "secret", "pass", ":memory:")
+        session = Mock()
+        response = Mock(status_code=200)
+        response.json.return_value = {"code": "1", "msg": "All operations failed",
+                                      "data": [{"sCode": "51008", "sMsg": "Insufficient BTC balance"}]}
+        session.request.return_value = response
+        client = OKXClient(settings, session=session)
+        with self.assertRaisesRegex(OKXError, "51008 Insufficient BTC balance") as ctx:
+            client._request("POST", "/api/v5/trade/order", private=True, body={"instId": "BTC-USDC"})
+        self.assertEqual(ctx.exception.code, "1")
 
     def test_non_eea_okx_host_is_rejected(self):
         old_mode = os.environ.get("BOTKO_MODE")
