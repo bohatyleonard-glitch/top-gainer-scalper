@@ -102,7 +102,7 @@ footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-con
 tr.dim td{opacity:.62}
 .trend-up{color:var(--green)}.trend-down{color:var(--red)}
 .stratpick{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;margin-bottom:12px;padding:12px;border:1px solid #1f6f8a;border-radius:12px;background:#08141c}
-body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sar) .only-sar,body:not(.strat-hma) .only-hma,body:not(.strat-tp) .only-tp,body:not(.strat-t3) .only-t3{display:none!important}
+body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sar) .only-sar,body:not(.strat-hma) .only-hma,body:not(.strat-tp) .only-tp,body:not(.strat-t3) .only-t3,body:not(.strat-sf) .only-sf{display:none!important}
 .manual{border-top:1px solid var(--line,#1c2638)}.manual .mt{font-size:11px;letter-spacing:.12em;color:var(--muted);font-weight:700;margin-bottom:8px}
 .mrow{display:flex;gap:8px;flex-wrap:wrap}.mrow select{flex:2;min-width:140px}.mrow input{flex:1;min-width:90px}
 .mrow select,.mrow input{background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
@@ -408,7 +408,7 @@ html.light #autotrader .btn.pause-toggle{color:#9a5a00!important}html.light #aut
    <section class="panel" id="backtest">
     <div class="ph"><h3>Vyhodnotenie stratégií · poradca</h3>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="bt-meta">—</span>
-      <select id="bt-tf" aria-label="Timeframe testu"><option value="">TF ako bot</option><option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
+      <select id="bt-tf" aria-label="Timeframe testu"><option value="">TF ako bot</option><option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="45m">45m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
       <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7" selected>7 dní</option><option value="10">10 dní</option><option value="14">14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
       <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button><button class="btn sm" id="bt-pause" style="display:none" onclick="jobControl('backtest',btPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="bt-cancel" style="display:none" onclick="jobControl('backtest','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
@@ -438,7 +438,7 @@ html.light #autotrader .btn.pause-toggle{color:#9a5a00!important}html.light #aut
    <section class="panel" id="optimizer">
     <div class="ph"><h3>🔎 Nájdi najlepšie nastavenie</h3>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="op-meta">—</span>
-      <select id="op-tf" aria-label="Timeframe hľadania"><option value="5m">5m</option><option value="15m">15m</option><option value="30m" selected>30m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
+      <select id="op-tf" aria-label="Timeframe hľadania"><option value="5m">5m</option><option value="15m">15m</option><option value="30m" selected>30m</option><option value="45m">45m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
       <select id="op-days" aria-label="Obdobie hľadania"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7">7 dní</option><option value="10">10 dní</option><option value="14" selected>14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
       <button class="btn go sm" id="op-run" onclick="runOptimizer()">🔎 NÁJDI NAJLEPŠIE NASTAVENIE</button><button class="btn sm" id="op-pause" style="display:none" onclick="jobControl('optimizer',opPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="op-cancel" style="display:none" onclick="jobControl('optimizer','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
@@ -475,7 +475,7 @@ html.light #autotrader .btn.pause-toggle{color:#9a5a00!important}html.light #aut
     <div class="pb">
      <div class="stratpick">
       <div class="field" style="flex:1;min-width:220px"><label for="sp-strategy">STRATÉGIA, PODĽA KTOREJ BOT OBCHODUJE</label>
-       <select id="sp-strategy"><option value="APEX_RSI">RSI 3 zóny (APEX)</option><option value="VOLUME_FIB">Objem + Fibonacci</option><option value="PSAR">Parabolic SAR</option><option value="HMA">HMA trend</option><option value="TREND_PULLBACK">Trend + spätný pokles</option><option value="T3">T3 Bjorgum</option></select>
+       <select id="sp-strategy"><option value="APEX_RSI">RSI 3 zóny (APEX)</option><option value="VOLUME_FIB">Objem + Fibonacci</option><option value="PSAR">Parabolic SAR</option><option value="HMA">HMA trend</option><option value="TREND_PULLBACK">Trend + spätný pokles</option><option value="T3">T3 Bjorgum</option><option value="SWING_FIB">Swing Fib 45 (nákup na dne)</option></select>
        <div class="hint" id="h-strategy"></div></div>
       <div class="help" style="flex:2;min-width:240px">Každá stratégia má vlastné pravidlá nákupu aj predaja. Platia iba nastavenia vybranej stratégie. Páry, timeframe, suma a počet paralelných obchodov sú spoločné. Stratégiu môžeš prepnúť aj s otvorenou pozíciou – stráži ju potom nová stratégia.</div>
      </div>
@@ -620,6 +620,38 @@ html.light #autotrader .btn.pause-toggle{color:#9a5a00!important}html.light #aut
        <div class="zone"><input type="checkbox" id="sp-t3_take_profit_enabled"><label for="sp-t3_take_profit_enabled">Predaj pri zisku (%)</label><input id="sp-t3_take_profit_pct" type="number" min="0.2" max="50" step="0.1"></div>
        <div class="hint" id="h-t3-exits"></div>
        <div class="help">Stop-loss sa počíta zo skutočnej nákupnej ceny a kontroluje sa aj medzi sviečkami (každých 20 s).</div>
+      </div>
+      <div class="grp only-sf"><h4>NÁKUP · SWING FIB 45</h4>
+       <div class="row2">
+        <div class="field"><label for="sp-sf_candle_type">SVIEČKY PRE VRCHOL A DNO</label><select id="sp-sf_candle_type"><option value="normal">normálne</option><option value="heikin_ashi">Heikin-Ashi</option></select><div class="hint" id="h-sf_candle_type"></div></div>
+        <div class="field"><label for="sp-sf_rev_pct">ODRAZ (%)</label><input id="sp-sf_rev_pct" type="number" min="0.5" max="20" step="0.1"><div class="hint" id="h-sf_rev_pct"></div></div>
+        <div class="field"><label for="sp-sf_min_leg_pct">NAJMENŠÍ PÁD (%)</label><input id="sp-sf_min_leg_pct" type="number" min="1" max="50" step="0.5"><div class="hint" id="h-sf_min_leg_pct"></div></div>
+        <div class="field"><label for="sp-sf_max_leg_pct">NAJVÄČŠÍ PÁD (%) · 0 = BEZ LIMITU</label><input id="sp-sf_max_leg_pct" type="number" min="0" max="90" step="0.5"><div class="hint" id="h-sf_max_leg_pct"></div></div>
+        <div class="field"><label for="sp-sf_wait_bars">LIMIT ČAKÁ (SVIEČOK)</label><input id="sp-sf_wait_bars" type="number" min="1" max="200" step="1"><div class="hint" id="h-sf_wait_bars"></div></div>
+        <div class="field"><label for="sp-sf_buf_mode">NÁKUP NAD DNOM</label><select id="sp-sf_buf_mode"><option value="AUTO">automaticky podľa timeframe</option><option value="MANUAL">rovnako pre všetky timeframy</option></select><div class="hint" id="h-sf_buf_mode"></div></div>
+        <div class="field"><label for="sp-sf_buf_pct">NÁKUP NAD DNOM · RUČNE (%)</label><input id="sp-sf_buf_pct" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_pct"></div></div>
+       </div>
+       <label class="chk"><input type="checkbox" id="sp-sf_body_top">Vrchol (100 %) po vrch TELA sviečky (nie po knot)</label>
+       <details class="adv"><summary>NÁKUP NAD DNOM PODĽA TIMEFRAME (%)</summary>
+       <div class="row2">
+        <div class="field"><label for="sp-sf_buf_5m">5m</label><input id="sp-sf_buf_5m" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_5m"></div></div>
+        <div class="field"><label for="sp-sf_buf_15m">15m</label><input id="sp-sf_buf_15m" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_15m"></div></div>
+        <div class="field"><label for="sp-sf_buf_30m">30m</label><input id="sp-sf_buf_30m" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_30m"></div></div>
+        <div class="field"><label for="sp-sf_buf_45m">45m</label><input id="sp-sf_buf_45m" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_45m"></div></div>
+        <div class="field"><label for="sp-sf_buf_1h">1H</label><input id="sp-sf_buf_1h" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_1h"></div></div>
+        <div class="field"><label for="sp-sf_buf_2h">2H</label><input id="sp-sf_buf_2h" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_2h"></div></div>
+        <div class="field"><label for="sp-sf_buf_4h">4H</label><input id="sp-sf_buf_4h" type="number" min="0" max="5" step="0.05"><div class="hint" id="h-sf_buf_4h"></div></div>
+       </div></details>
+       <div class="help">Bot hľadá vrchol a pád aspoň o „najmenší pád“. Dno je potvrdené, keď sa sviečka uzavrie o „odraz“ % nad ním. Potom čaká nákupný limit tesne nad dnom (napr. 45m: dno + 0.5 %). Kúpi, keď sa cena vráti na limit. Limit zruší, keď cena prv dôjde na cieľ alebo vyprší čas. Timeframe 45m bot skladá z troch 15m sviečok.</div>
+      </div>
+      <div class="grp only-sf"><h4>PREDAJ A OCHRANA · SWING FIB</h4>
+       <div class="row2">
+        <div class="field"><label for="sp-sf_fib_tp_pct">CIEĽ = FIB HLADINA (%)</label><input id="sp-sf_fib_tp_pct" type="number" min="10" max="100" step="1"><div class="hint" id="h-sf_fib_tp_pct"></div></div>
+        <div class="field"><label for="sp-sf_sl_pct">STOP POD DNOM (%)</label><input id="sp-sf_sl_pct" type="number" min="0.1" max="10" step="0.05"><div class="hint" id="h-sf_sl_pct"></div></div>
+        <div class="field"><label for="sp-sf_trail_pct">POSUVNÝ STOP PO ZÁMKU (%)</label><input id="sp-sf_trail_pct" type="number" min="0.1" max="20" step="0.1"><div class="hint" id="h-sf_trail_pct"></div></div>
+       </div>
+       <label class="chk"><input type="checkbox" id="sp-sf_lock_enabled">Uzamknúť zisk na cieli a nechať ho rásť (posuvný stop)</label>
+       <div class="help">Cieľ = dno + 45 % pádu (Fib 0.45). Stop je 1 % pod dnom. So zámkom: keď cena príde na cieľ, stop sa posunie na cieľ a ďalej ide o „posuvný stop“ % pod najvyššou cenou – predá najmenej na cieli, ale môže chytiť aj väčšiu vlnu. Bez zámku predá presne na cieli. Kontroluje sa každých 20 s.</div>
       </div>
       <div class="grp only-tp"><h4>NÁKUP · TREND + SPÄTNÝ POKLES</h4>
        <div class="row2">
@@ -864,7 +896,7 @@ function zoneAdvice(row,zones,sell,sellOn){
  const z=above[0];return 'nákup nad '+z.level+' ('+z.name+') · +'+(z.level-r).toFixed(1);
 }
 function rowRank(r){if(r.position)return 0;if(r.signal==='BUY')return 1;if(r.signal==='SELL')return 1;if(r.signal==='BLOCKED')return 3;return 2;}
-const STRAT_SHORT={APEX_RSI:'RSI',VOLUME_FIB:'OBJ+FIB',PSAR:'SAR',HMA:'HMA',TREND_PULLBACK:'TREND',T3:'T3'};
+const STRAT_SHORT={APEX_RSI:'RSI',VOLUME_FIB:'OBJ+FIB',PSAR:'SAR',HMA:'HMA',TREND_PULLBACK:'TREND',T3:'T3',SWING_FIB:'SWING'};
 function allStratCell(r){
  const c=document.createElement('td');const w=document.createElement('div');w.className='allst';
  const all=r.strategies||{};
@@ -911,6 +943,18 @@ function renderScanner(){
    c.appendChild(w);tr.appendChild(c);
    const ok=r.tp_pair_up&&r.tp_btc_up!==false;
    tr.appendChild(td(r.position?'drží · predaj pri stope / konci trendu':(r.signal==='BUY'?'nákupný signál':(r.tp_pair_up==null?'čaká':(ok?(r.tp_touched?'pokles k EMA · čaká na otočenie hore':'trend rastie · čaká na pokles k EMA'):'trh padá · nekupuje'))),'muted wrap-txt'));
+   tr.appendChild(priceCell(r));
+   if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
+   else tr.appendChild(td('—','r muted'));
+   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down wrap-txt':'muted wrap-txt'));
+   body.appendChild(tr);return;}
+  if(scanData.strategy==='SWING_FIB'){
+   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:150px';
+   if(r.sf_pending){w.appendChild(badge('LIMIT '+smart(r.sf_limit),'b-hold'));if(r.sf_tp!=null)w.appendChild(badge('CIEĽ '+smart(r.sf_tp),'b-buy'));}
+   else if(r.sf_falling)w.appendChild(badge('PADÁ','b-sell'));
+   else w.appendChild(badge(r.sf_falling==null?'—':'ČAKÁ','b-wait'));
+   c.appendChild(w);tr.appendChild(c);
+   tr.appendChild(td(r.position?'drží · predaj pri stope / na cieli (zámok zisku)':(r.signal==='BUY'?'cena na limite · nákup':(r.sf_pending?'dno potvrdené · čaká na návrat ceny k limitu':(r.sf_falling?'padá · čaká na potvrdenie dna':'čaká na nový pád'))),'muted wrap-txt'));
    tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
@@ -975,7 +1019,7 @@ function renderScanner(){
   tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down wrap-txt':'muted wrap-txt'));
   body.appendChild(tr);});
  const n=(scanData.rows||[]).length;$('scan-count').textContent=n;
- $('scan-ind-head').textContent={VOLUME_FIB:'OBJEM · EMA',PSAR:'SAR · T3',HMA:'HMA',TREND_PULLBACK:'TREND 4H · BTC',T3:'T3'}[scanData.strategy]||((scanData.hma_filter&&scanData.hma_filter.enabled)?'RSI A ZÓNY · HMA FILTER':'RSI A ZÓNY');
+ $('scan-ind-head').textContent={VOLUME_FIB:'OBJEM · EMA',PSAR:'SAR · T3',HMA:'HMA',TREND_PULLBACK:'TREND 4H · BTC',T3:'T3',SWING_FIB:'SWING FIB · LIMIT'}[scanData.strategy]||((scanData.hma_filter&&scanData.hma_filter.enabled)?'RSI A ZÓNY · HMA FILTER':'RSI A ZÓNY');
  $('scan-meta').textContent=(scanData.strategy_label?scanData.strategy_label+' · ':'')+(scanData.timeframe||'—')+' · '+(scanData.candle_type==='heikin_ashi'?'HA sviečky':'normálne sviečky')+' · '+(scanData.updated_at_ms?('pred '+ago(scanData.updated_at_ms)):'—');
  $('scan-parallel').textContent='PARALELNÉ: '+(scanData.open_auto_positions??0)+' / '+(scanData.max_parallel_trades??'—');
 }
@@ -997,7 +1041,7 @@ async function loadMovers(manual){const q=$('mv-quote').value||'USDC';
   $('mv-meta').textContent=(d.pairs_checked||0)+' párov '+q+' · '+new Date(d.updated_at_ms).toLocaleTimeString('sk-SK');$('mv-msg').textContent='';}
  catch(e){$('mv-msg').textContent='Top pohyby sa nepodarilo načítať ('+e.message+').';}}
 let btTimer=null;
-const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA','TREND_PULLBACK','T3'];
+const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA','TREND_PULLBACK','T3','SWING_FIB'];
 function pctCell(v){return td(v==null?'—':signed(v,' %'),'r num '+cls(v));}
 let btPaused=false,opPaused=false;
 function jobButtons(prefix,st){const busy=st.status==='running'||st.status==='paused';const pz=st.status==='paused';
@@ -1246,14 +1290,19 @@ const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe'
  hma_stop_loss_enabled:'HMA stop-loss zapnutý',hma_stop_loss_pct:'HMA stop-loss',
  tp_htf:'Trend timeframe',tp_trend_len:'EMA trendu',tp_use_btc:'Filter BTC',tp_fast_len:'EMA spätného poklesu',tp_touch_pct:'Tolerancia dotyku EMA',
  tp_lookback:'Dotyk v posledných sviečkach',tp_swing_len:'Stop pod dnom sviečok',tp_min_sl_pct:'Najmenší stop-loss',tp_max_sl_pct:'Najväčší stop-loss',
- tp_trail_r:'Posuvný stop štart (× riziko)',tp_atr_len:'ATR dĺžka (trend)',tp_atr_mult:'Posuvný stop ATR ×',tp_exit_on_trend_end:'Predaj keď trend skončí'};
-const SP_STRAT={APEX_RSI:'RSI 3 zóny (APEX)',VOLUME_FIB:'Objem + Fibonacci',PSAR:'Parabolic SAR',HMA:'HMA trend',TREND_PULLBACK:'Trend + spätný pokles',T3:'T3 Bjorgum'};
-const SP_BODY={APEX_RSI:'strat-apex',VOLUME_FIB:'strat-vf',PSAR:'strat-sar',HMA:'strat-hma',TREND_PULLBACK:'strat-tp',T3:'strat-t3'};
-const SP_TF=['1m','3m','5m','15m','30m','1H','2H','4H'];
+ tp_trail_r:'Posuvný stop štart (× riziko)',tp_atr_len:'ATR dĺžka (trend)',tp_atr_mult:'Posuvný stop ATR ×',tp_exit_on_trend_end:'Predaj keď trend skončí',
+ sf_candle_type:'Swing Fib sviečky',sf_rev_pct:'Swing Fib odraz',sf_min_leg_pct:'Swing Fib najmenší pád',sf_max_leg_pct:'Swing Fib najväčší pád',
+ sf_body_top:'Vrchol po telo sviečky',sf_fib_tp_pct:'Swing Fib cieľ (Fib %)',sf_sl_pct:'Stop pod dnom',sf_buf_mode:'Nákup nad dnom (režim)',
+ sf_buf_pct:'Nákup nad dnom ručne',sf_buf_5m:'Nákup nad dnom 5m',sf_buf_15m:'Nákup nad dnom 15m',sf_buf_30m:'Nákup nad dnom 30m',
+ sf_buf_45m:'Nákup nad dnom 45m',sf_buf_1h:'Nákup nad dnom 1H',sf_buf_2h:'Nákup nad dnom 2H',sf_buf_4h:'Nákup nad dnom 4H',
+ sf_wait_bars:'Limit čaká (sviečok)',sf_lock_enabled:'Zámok zisku na cieli',sf_trail_pct:'Posuvný stop po zámku'};
+const SP_STRAT={APEX_RSI:'RSI 3 zóny (APEX)',VOLUME_FIB:'Objem + Fibonacci',PSAR:'Parabolic SAR',HMA:'HMA trend',TREND_PULLBACK:'Trend + spätný pokles',T3:'T3 Bjorgum',SWING_FIB:'Swing Fib 45'};
+const SP_BODY={APEX_RSI:'strat-apex',VOLUME_FIB:'strat-vf',PSAR:'strat-sar',HMA:'strat-hma',TREND_PULLBACK:'strat-tp',T3:'strat-t3',SWING_FIB:'strat-sf'};
+const SP_TF=['1m','3m','5m','15m','30m','45m','1H','2H','4H'];
 let spData=null, spPairs=[], spDirty=false;
 function spFieldIds(){return Object.keys(SP_LABELS).filter(k=>k!=='instruments');}
 function spShow(v){if(SP_STRAT[v])return SP_STRAT[v];if(v==='heikin_ashi')return 'ZAP (Heikin-Ashi)';if(v==='normal')return 'VYP (normálne)';if(v===true)return 'áno';if(v===false)return 'nie';if(Array.isArray(v))return v.join(', ')||'—';return String(v);}
-function spShowK(k,v){if(k==='sar_candle_type'||k==='hma_candle_type')return v==='heikin_ashi'?'Heikin-Ashi':'normálne';return spShow(v);}
+function spShowK(k,v){if(k==='sar_candle_type'||k==='hma_candle_type'||k==='t3_candle_type'||k==='sf_candle_type')return v==='heikin_ashi'?'Heikin-Ashi':'normálne';return spShow(v);}
 function spRead(){
  const out={instruments:spPairs.slice()};
  spFieldIds().forEach(k=>{const el=$('sp-'+k);if(!el)return;out[k]=el.type==='checkbox'?el.checked:String(el.value).trim();});
@@ -1364,7 +1413,7 @@ async function resetStrategy(){
 }
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){if(e.target.id==='sp-strategy')spApplyRecommended(false);spDirty=true;spHints();}});
-const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK',TREND_PULLBACK:'SUI, SOL, ETH, LINK, HYPE, ENA (likvidné páry)',T3:'likvidné páry – over si v Hľadaní'};
+const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK',TREND_PULLBACK:'SUI, SOL, ETH, LINK, HYPE, ENA (likvidné páry)',T3:'likvidné páry – over si v Hľadaní',SWING_FIB:'likvidné páry (SOL, SUI, DOGE, AAVE, LINK, HYPE…), bez ENA, XMSTR a EURC (prázdna DEMO burza)'};
 function spFill(values){
  const skipped=[];
  Object.entries(values).forEach(([k,v])=>{
@@ -1604,6 +1653,25 @@ const TIPS={
  'sp-t3_exit_live':'Predá hneď, ako T3 zčervenie aj na živej sviečke – rýchlejší predaj.',
  'sp-t3_stop_loss_enabled':'Predá, ak cena klesne o toľko % pod nákup.',
  'sp-t3_take_profit_enabled':'Predá hneď, keď je cena o toľko % nad nákupom. Pozor: v teste to výsledky zhoršilo – zisky sa odrežú skoro.',
+ 'sp-sf_candle_type':'Z akých sviečok sa hľadá vrchol a dno. Heikin-Ashi sú vyhladené (čistejšie vlny). Nákup, stop a cieľ sa vždy kontrolujú na skutočnej cene.',
+ 'sp-sf_rev_pct':'Vrchol platí, keď cena spadne o toľko % pod neho. Dno je potvrdené, keď sa sviečka uzavrie o toľko % nad ním. Menšie odrazy vlnu nemenia. Odporúčané 3 %.',
+ 'sp-sf_min_leg_pct':'Najmenší pád od vrcholu po dno, ktorý bot obchoduje. 4 % = viac obchodov, 8 % = menej, ale väčšie.',
+ 'sp-sf_max_leg_pct':'Väčšie pády bot neobchoduje (napr. krach). 0 = bez limitu.',
+ 'sp-sf_wait_bars':'Koľko sviečok čaká nákupný limit nad dnom. Potom sa zruší. Odporúčané 20.',
+ 'sp-sf_buf_mode':'Automaticky = podľa tabuľky timeframov nižšie (5m 0.2 %, 15m 0.3 %, 30m 0.4 %, 45m 0.5 %, 1H 0.6 %, 2H 0.8 %, 4H 1 %). Ručne = jedno číslo pre všetko.',
+ 'sp-sf_buf_pct':'O koľko % nad dnom bot kúpi, keď je zvolené „rovnako pre všetky timeframy“.',
+ 'sp-sf_body_top':'Vrchol (100 %) sa meria po vrch tela sviečky, nie po knot. Tak ako si chcel v indikátore.',
+ 'sp-sf_buf_5m':'Nákup o toľko % nad dnom na timeframe 5m (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_15m':'Nákup o toľko % nad dnom na timeframe 15m (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_30m':'Nákup o toľko % nad dnom na timeframe 30m (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_45m':'Nákup o toľko % nad dnom na timeframe 45m (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_1h':'Nákup o toľko % nad dnom na timeframe 1H (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_2h':'Nákup o toľko % nad dnom na timeframe 2H (keď je zvolené „automaticky“).',
+ 'sp-sf_buf_4h':'Nákup o toľko % nad dnom na timeframe 4H (keď je zvolené „automaticky“).',
+ 'sp-sf_fib_tp_pct':'Cieľ predaja: dno + toľko % pádu. 45 = Fib 0.45. 100 = až na vrchol.',
+ 'sp-sf_sl_pct':'Stop-loss je o toľko % pod dnom.',
+ 'sp-sf_lock_enabled':'Keď cena príde na cieľ, zisk sa uzamkne (stop na cieli) a ďalej ide posuvný stop. Vypnuté = predá presne na cieli.',
+ 'sp-sf_trail_pct':'Po uzamknutí ide stop o toľko % pod najvyššou cenou. Predá najmenej na cieli.',
  'sp-tp_htf':'Na akých veľkých sviečkach sa kontroluje trend (bežne 4H).',
  'sp-tp_trend_len':'Pár musí byť nad EMA s touto dĺžkou na veľkých sviečkach (bežne 200 = dlhodobý trend).',
  'sp-tp_use_btc':'Kúpi iba vtedy, keď aj BTC je v rastúcom trende.',

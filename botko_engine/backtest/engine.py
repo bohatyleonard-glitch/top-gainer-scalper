@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.positions.manager import Position
 
-TF_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
+TF_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "45m": 2_700_000,
          "1h": 3_600_000, "2h": 7_200_000, "4h": 14_400_000, "1d": 86_400_000}
 DEFAULT_FEE_PCT = 0.1      # OKX SPOT taker fee, regular tier
 WINDOW = 300               # candles a strategy reads per evaluation (as live)
@@ -130,7 +130,7 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
                     continue
                 stop, tp = d.get("live_stop"), d.get("live_take_profit")
                 # Levels hit while the next candle trades: the highest one is reached first on the way down.
-                levels = [(float(v), r) for v, r in ((stop, "LIVE_STOP"),
+                levels = [(float(v), r) for v, r in ((stop, d.get("live_stop_reason") or "LIVE_STOP"),
                                                      (d.get("live_exit_below"), d.get("live_exit_reason") or "LIVE_EXIT"))
                           if v is not None and nxt["low"] <= float(v)]
                 if levels:
@@ -169,6 +169,27 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
             if not chop.check(chop_filter, reader, instrument, tf)["ok"]:
                 filtered += 1
                 continue
+        limit = ev.get("limit_price")
+        if not ev.get("buy") and limit is not None and nxt["low"] <= float(limit):
+            # A strategy buy limit (Swing Fib) fills while the next candle trades.
+            if market_filter is not None and market_filter.settings.enabled \
+                    and not market_filter.check(reader)["ok"]:
+                filtered += 1
+                continue
+            if chop_filter is not None and chop_filter.enabled:
+                from botko_engine.strategy import chop_filter as chop
+                if not chop.check(chop_filter, reader, instrument, tf)["ok"]:
+                    filtered += 1
+                    continue
+            entry = min(nxt["open"], float(limit))
+            pos = _Open(entry=entry, cost_price=entry * (1 + fee), opened_ms=nxt["ts"],
+                        signal_ts=str(ev.get("signal_candle_ts") or candles[cur][0]),
+                        reason=str(ev.get("buy_zone") or "Limit na dne"))
+            strategy.mark_buy(instrument, pos.signal_ts)
+            stop = ev.get("limit_stop")
+            if stop is not None and nxt["low"] <= float(stop):
+                close(float(stop), "STOP_LOSS", nxt["ts"])   # the same candle fell through the stop
+            continue
         if ev.get("buy"):
             entry = nxt["open"]
             pos = _Open(entry=entry, cost_price=entry * (1 + fee), opened_ms=nxt["ts"],

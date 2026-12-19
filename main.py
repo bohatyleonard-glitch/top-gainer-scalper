@@ -47,6 +47,8 @@ from botko_engine.orders.service import OrderService, OrderOutcomeUnknown
 from botko_engine.strategy import Apex612Strategy, Apex612Settings
 from botko_engine.strategy.volume_fib import VolumeFibStrategy
 from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, T3Strategy, TrendPullbackStrategy
+from botko_engine.strategy.swing_fib import SwingFibStrategy
+from botko_engine.strategy.candles45 import read_candles
 from botko_engine.positions import PositionManager
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.trading.autotrader import (
@@ -111,6 +113,11 @@ from botko_engine.notify.telegram import TelegramNotifier
 _notifier = TelegramNotifier.from_env()
 
 
+def _okx_candles(inst: str, bar: str, limit: int) -> dict:
+    """OKX candles for every bot timeframe; 45m is built from 15m candles."""
+    return read_candles(lambda i, b, n: _client.get_candles(i, okx_bar(b), n), inst, bar, limit)
+
+
 def build_autotrader() -> AutoTrader | None:
     """Create the DEMO auto-trader. It stays idle until env flags AND the dashboard switch allow it."""
     if None in (_client, _store, _order_service, _strategy):
@@ -123,17 +130,17 @@ def build_autotrader() -> AutoTrader | None:
             exit_manager=ExitManager(_store, namespace="BOTKO_AUTOTRADER_EXIT_V1"),
             config=AutoTraderConfig.from_env(),
             volume_fib=VolumeFibStrategy(
-                lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit), state_store=_store,
+                _okx_candles, state_store=_store,
             ),
             extra_strategies={
-                "PSAR": PsarStrategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+                "PSAR": PsarStrategy(_okx_candles,
                                      state_store=_store),
-                "HMA": HmaStrategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+                "HMA": HmaStrategy(_okx_candles,
                                    state_store=_store),
                 "TREND_PULLBACK": TrendPullbackStrategy(
-                    lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit), state_store=_store),
-                "T3": T3Strategy(lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
-                                 state_store=_store),
+                    _okx_candles, state_store=_store),
+                "T3": T3Strategy(_okx_candles, state_store=_store),
+                "SWING_FIB": SwingFibStrategy(_okx_candles, state_store=_store),
             },
         )
     except Exception as exc:
@@ -163,7 +170,7 @@ async def lifespan(app: FastAPI):
             strategy_settings = Apex612Settings(hma_filter_enabled=True)
         # OKX bar names are case-sensitive (1H, not 1h); the strategy lower-cases timeframes.
         _strategy = Apex612Strategy(
-            lambda inst, bar, limit: _client.get_candles(inst, okx_bar(bar), limit),
+            _okx_candles,
             strategy_settings, state_store=_store,
         )
     _autotrader = build_autotrader()
@@ -996,7 +1003,7 @@ _backtest_service = None
 BACKTEST_FEE_PCT = 0.1   # OKX SPOT taker fee (regular tier), charged on BUY and SELL
 
 
-BACKTEST_TIMEFRAMES = ("5m", "15m", "30m", "1H", "2H", "4H")
+BACKTEST_TIMEFRAMES = ("5m", "15m", "30m", "45m", "1H", "2H", "4H")
 
 
 class BacktestRequest(BaseModel):

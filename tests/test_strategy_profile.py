@@ -113,7 +113,7 @@ if __name__ == "__main__":
 
 def test_recommended_presets_are_valid_for_every_strategy():
     from botko_engine.trading.strategy_profile import RECOMMENDED, StrategyProfile
-    assert set(RECOMMENDED) == {"APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3"}
+    assert set(RECOMMENDED) == {"APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3", "SWING_FIB"}
     base = StrategyProfile.defaults()
     for name, preset in RECOMMENDED.items():
         profile = StrategyProfile.from_dict({**base.as_dict(), **preset, "strategy": name}, base=base)
