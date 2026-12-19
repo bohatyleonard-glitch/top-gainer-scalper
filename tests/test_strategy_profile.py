@@ -44,6 +44,17 @@ class StrategyProfileValidationTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 StrategyProfile.from_dict(change, base=base)
 
+    def test_market_filter_fields(self):
+        base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})
+        self.assertFalse(base.mf_enabled)
+        p = StrategyProfile.from_dict({"mf_enabled": True, "mf_timeframe": "30m", "mf_ema_len": "21"}, base=base)
+        mf = p.market_filter_settings()
+        self.assertTrue(mf.enabled)
+        self.assertEqual((mf.timeframe, mf.ema_len), ("30m", 21))
+        for change in ({"mf_timeframe": "4H"}, {"mf_ema_len": "2"}, {"mf_ema_len": "500"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                StrategyProfile.from_dict(change, base=base)
+
     def test_disabled_zone_may_break_order(self):
         base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})
         profile = StrategyProfile.from_dict({"rsi_buy2_enabled": False, "rsi_buy2_level": "10"}, base=base)

@@ -365,10 +365,10 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
     <div class="ph"><h3>Vyhodnotenie stratégií · poradca</h3>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="bt-meta">—</span>
       <select id="bt-tf" aria-label="Timeframe testu"><option value="">TF ako bot</option><option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
-      <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="7" selected>7 dní</option><option value="14">14 dní</option></select>
-      <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button></div></div>
+      <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7" selected>7 dní</option><option value="10">10 dní</option><option value="14">14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
+      <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button><button class="btn sm" id="bt-pause" style="display:none" onclick="jobControl('backtest',btPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="bt-cancel" style="display:none" onclick="jobControl('backtest','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
-     <div class="msg" id="bt-msg">Bot prehrá všetkých 5 stratégií s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a timeframe (15m, 30m, 1H…) a pre každý pár odporučí najlepšiu. Test nemení nastavenia bota. Nič sa nekupuje. Trvá to niekoľko minút.</div>
+     <div class="msg" id="bt-msg">Bot prehrá všetkých 5 stratégií s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a timeframe (15m, 30m, 1H…) a pre každý pár odporučí najlepšiu. Test nemení nastavenia bota. Nič sa nekupuje. Ak máš zapnutý filter trhu, použije sa aj v teste. Trvá to niekoľko minút, dá sa pozastaviť aj zrušiť.</div>
      <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
     </div>
     <div id="bt-out" style="display:none">
@@ -381,11 +381,11 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
    <section class="panel" id="optimizer">
     <div class="ph"><h3>🔎 Nájdi najlepšie nastavenie</h3>
      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" id="op-meta">—</span>
-      <select id="op-tf" aria-label="Timeframe hľadania"><option value="15m">15m</option><option value="30m" selected>30m</option><option value="1H">1H</option></select>
-      <select id="op-days" aria-label="Obdobie hľadania"><option value="7">7 dní</option><option value="14" selected>14 dní</option></select>
-      <button class="btn go sm" id="op-run" onclick="runOptimizer()">🔎 NÁJDI NAJLEPŠIE NASTAVENIE</button></div></div>
+      <select id="op-tf" aria-label="Timeframe hľadania"><option value="5m">5m</option><option value="15m">15m</option><option value="30m" selected>30m</option><option value="1H">1H</option><option value="2H">2H</option><option value="4H">4H</option></select>
+      <select id="op-days" aria-label="Obdobie hľadania"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7">7 dní</option><option value="10">10 dní</option><option value="14" selected>14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
+      <button class="btn go sm" id="op-run" onclick="runOptimizer()">🔎 NÁJDI NAJLEPŠIE NASTAVENIE</button><button class="btn sm" id="op-pause" style="display:none" onclick="jobControl('optimizer',opPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="op-cancel" style="display:none" onclick="jobControl('optimizer','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
-     <div class="msg" id="op-msg">Bot vyskúša 24 nastavení všetkých 5 stratégií na skutočných sviečkach OKX a ukáže, ktoré zarába najviac po poplatkoch. Obdobie rozdelí na dve časti: v prvej (2/3 dní) hľadá, v druhej (posledná 1/3) overuje. ✓ OVERENÉ = zisk v oboch častiach, nie náhoda. Nič sa nekupuje a nastavenia bota sa nemenia, kým neklikneš POUŽIŤ a potom ULOŽIŤ. Trvá to asi 10–15 minút, výsledok príde aj na Telegram.</div>
+     <div class="msg" id="op-msg">Bot vyskúša 24 nastavení všetkých 5 stratégií na skutočných sviečkach OKX – každé bez filtra trhu aj s filtrom trhu (BTC nad EMA 50 na 15m, 30m a 1H) – a ukáže, ktoré zarába najviac po poplatkoch. Obdobie rozdelí na dve časti: v prvej (2/3 dní) hľadá, v druhej (posledná 1/3) overuje. ✓ OVERENÉ = zisk v oboch častiach, nie náhoda. Nič sa nekupuje a nastavenia bota sa nemenia, kým neklikneš POUŽIŤ a potom ULOŽIŤ. Trvá to asi 10–15 minút (dlhšie obdobie dlhšie), dá sa pozastaviť aj zrušiť. Výsledok príde aj na Telegram.</div>
      <div class="bar" id="op-bar" style="display:none"><i id="op-fill"></i></div>
     </div>
     <div id="op-out" style="display:none">
@@ -419,6 +419,9 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
         <div class="field"><label for="sp-order_usdc">SUMA NA NÁKUP (USDC)</label><input id="sp-order_usdc" type="number" min="1" max="1000" step="1"><div class="hint" id="h-order_usdc"></div></div>
         <div class="field"><label for="sp-max_slippage_pct">MAX. SKLZ (%)</label><input id="sp-max_slippage_pct" type="number" min="0.05" max="2" step="0.05"><div class="hint" id="h-max_slippage_pct"></div></div>
         <div class="field full"><label for="sp-max_parallel_trades">PARALELNÉ OBCHODY (naraz otvorené pozície)</label><select id="sp-max_parallel_trades"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select><div class="hint" id="h-max_parallel_trades"></div></div>
+        <div class="field full"><label class="chk"><input type="checkbox" id="sp-mf_enabled">FILTER TRHU: kupovať iba keď BTC rastie (cena BTC nad priemerom EMA)</label><div class="hint" id="h-mf_enabled">Platí pre všetky stratégie. Keď BTC padá, bot nové nákupy nerobí; otvorené pozície stráži ďalej.</div></div>
+        <div class="field"><label for="sp-mf_timeframe">FILTER TRHU · TIMEFRAME</label><select id="sp-mf_timeframe"><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option></select><div class="hint" id="h-mf_timeframe"></div></div>
+        <div class="field"><label for="sp-mf_ema_len">FILTER TRHU · DĹŽKA EMA</label><input id="sp-mf_ema_len" type="number" min="5" max="200" step="1"><div class="hint" id="h-mf_ema_len"></div></div>
        </div>
        <div class="lock" id="sp-lock">Timeframe a režim nákupu sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
        <div class="help" id="sp-switch-note" style="display:none">Stratégiu môžeš prepnúť aj teraz: otvorené pozície potom stráži a predá nová stratégia (jej stop-loss a pravidlá predaja).</div>
@@ -603,6 +606,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
       <dt>Pauza nákupov</dt><dd id="auto-paused">—</dd>
+      <dt>Filter trhu</dt><dd id="auto-mf">—</dd>
       <dt>Dnes (denný limit)</dt><dd id="auto-daily">—</dd>
       <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
@@ -861,21 +865,35 @@ async function loadMovers(manual){const q=$('mv-quote').value||'USDC';
 let btTimer=null;
 const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA','TREND_PULLBACK'];
 function pctCell(v){return td(v==null?'—':signed(v,' %'),'r num '+cls(v));}
+let btPaused=false,opPaused=false;
+function jobButtons(prefix,st){const busy=st.status==='running'||st.status==='paused';const pz=st.status==='paused';
+ if(prefix==='bt')btPaused=pz;else opPaused=pz;
+ $(prefix+'-run').disabled=busy;$(prefix+'-bar').style.display=busy?'':'none';
+ $(prefix+'-pause').style.display=busy?'':'none';$(prefix+'-cancel').style.display=busy?'':'none';
+ $(prefix+'-pause').textContent=pz?'▶ POKRAČOVAŤ':'⏸ PAUZA';$(prefix+'-pause').className='btn sm'+(pz?' go':'');
+ if(busy){const p=st.total?Math.round(100*st.done/st.total):0;$(prefix+'-fill').style.width=p+'%';}
+ return busy;}
+async function jobControl(job,action){
+ if(action==='cancel'&&!confirm('Naozaj zrušiť? Doterajšia práca sa zahodí.'))return;
+ try{const st=await getJSON('/api/'+job+'/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
+  if(job==='backtest'){renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,1500);}else{renderOptimizer(st);clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,1500);}}
+ catch(e){$(job==='backtest'?'bt-msg':'op-msg').textContent='Nepodarilo sa: '+e.message;}}
 function renderBacktest(st){
- const run=st.status==='running';$('bt-run').disabled=run;
- $('bt-bar').style.display=run?'':'none';
- if(run){const p=st.total?Math.round(100*st.done/st.total):0;$('bt-fill').style.width=p+'%';
-  $('bt-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · môžeš pokojne robiť niečo iné.';}
+ const run=jobButtons('bt',st);
+ if(st.status==='paused')$('bt-msg').textContent='⏸ Pozastavené · '+(st.done||0)+' / '+(st.total||0)+'. Klikni ▶ POKRAČOVAŤ alebo ✖ ZRUŠIŤ.';
+ else if(run)$('bt-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · môžeš pokojne robiť niečo iné.';
+ else if(st.status==='cancelled')$('bt-msg').textContent='Vyhodnotenie bolo zrušené. Môžeš spustiť nové.';
  else if(st.status==='error'){$('bt-msg').textContent='Vyhodnotenie zlyhalo: '+(st.error||'neznáma chyba');}
  if(st.status!=='done'||!st.result){if(!run&&st.status!=='error')$('bt-out').style.display='none';return;}
  const r=st.result;$('bt-out').style.display='';
- $('bt-meta').textContent=st.days+' dní · '+st.timeframe+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
+ $('bt-meta').textContent=st.days+' dní · '+st.timeframe+(st.market_filter?' · filter: '+st.market_filter:'')+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
  $('bt-msg').textContent='Hotovo. Výsledky sú v percentách z jedného obchodu (napr. 100 USDC → +1 % = +1 USDC), po poplatkoch '+st.fee_pct+' % pri nákupe aj predaji.';
  const sb=$('bt-strats');sb.innerHTML='';
  (r.strategies||[]).forEach((x,i)=>{const tr=document.createElement('tr');
   const c=document.createElement('td');c.appendChild(badge((STRAT_SHORT[x.strategy]||x.strategy)+(i===0&&x.total_pct>0?' ★':''),x.total_pct>0?'b-buy':'b-wait'));tr.appendChild(c);
   tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
-  tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));sb.appendChild(tr);});
+  tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));
+  if(x.filtered_buys)tr.title='Filter trhu zablokoval '+x.filtered_buys+' nákupov';sb.appendChild(tr);});
  const ab=$('bt-advice');ab.innerHTML='';const rowsBy={};((scanData&&scanData.rows)||[]).forEach(x=>rowsBy[x.instrument]=x);
  (r.advice||[]).forEach(a=>{const tr=document.createElement('tr');tr.appendChild(pairCell(a.instrument));
   const c=document.createElement('td');
@@ -891,7 +909,7 @@ function renderBacktest(st){
  $('bt-note').textContent='Ako čítať: SPOLU = súčet % všetkých obchodov za obdobie. Odporúčaná stratégia = najvyšší súčet pri aspoň 2 obchodoch. SIGNÁL TERAZ = čo tá stratégia hovorí práve teraz (zo skenera). Zjednodušenia: nákup a predaj za otváraciu cenu nasledujúcej sviečky, stop-loss za cenu stopu, jedna pozícia na pár, bez sklzu. Minulé výsledky nezaručujú budúce – ber to ako porovnanie stratégií, nie sľub zisku.'
   +((st.missing||[]).length?' Bez dát: '+st.missing.join(', ')+'.':'');}
 async function loadBacktest(){try{const st=await getJSON('/api/backtest');renderBacktest(st);
- clearTimeout(btTimer);if(st.status==='running')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,15000);}}
+ clearTimeout(btTimer);if(st.status==='running'||st.status==='paused')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,15000);}}
 async function runBacktest(){$('bt-run').disabled=true;
  try{const st=await getJSON('/api/backtest/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('bt-days').value),timeframe:$('bt-tf').value})});renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,2000);}
  catch(e){$('bt-run').disabled=false;$('bt-msg').textContent='Spustenie zlyhalo: '+e.message;}}
@@ -914,6 +932,10 @@ async function loadAutoTrader(){
   $('auto-chip-text').textContent=on?(pz?'AUTO PAUZA':'AUTO ON'):'AUTO OFF';
   $('pause-btn').textContent=pz?'▶ POKRAČOVAŤ':'⏸ PAUZA';$('pause-btn').classList.toggle('go',pz);
   $('auto-paused').textContent=pz?'ÁNO – nekupuje, pozície stráži':'nie';$('auto-paused').className=pz?'warn':'up';
+  {const mf=d.market_filter||{};const el=$('auto-mf');if(!mf.enabled){el.textContent='vypnutý';el.className='muted';}
+   else if(mf.ok===true||mf.up===true){el.textContent=(mf.label||'zapnutý')+' · ✓ BTC rastie, nakupuje';el.className='up';}
+   else if(mf.up===false){el.textContent=(mf.label||'zapnutý')+' · ✗ BTC padá, nové nákupy stoja';el.className='warn';}
+   else{el.textContent=(mf.label||'zapnutý')+' · čakám na dáta';el.className='muted';}}
   $('auto-state').textContent=on?'ON':'OFF';$('auto-state').className='v '+(on?'up':'warn');
   $('auto-big').textContent=on?'ON':'OFF';$('auto-big').className='big '+(on?'up':'warn');
   if(!d.available){$('auto-sub').textContent='Nedostupný';$('auto-state-hint').textContent='Auto-trader nie je dostupný';
@@ -1006,7 +1028,7 @@ function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.locatio
 function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
 
 
-const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',
+const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',mf_enabled:'Filter trhu',mf_timeframe:'Filter trhu timeframe',mf_ema_len:'Filter trhu EMA',
  rsi_len:'Dĺžka RSI',rsi_buy1_enabled:'Zóna 1 zapnutá',rsi_buy1_level:'Zóna 1',rsi_buy2_enabled:'Zóna 2 zapnutá',rsi_buy2_level:'Zóna 2',
  rsi_buy3_enabled:'Zóna 3 zapnutá',rsi_buy3_level:'Zóna 3',rsi_sell_exit_enabled:'Predaj pri RSI zapnutý',rsi_sell_level:'Predaj pri RSI',
  rsi_smooth_enabled:'Vyhladzovanie',rsi_smooth_type:'Typ vyhladzovania',rsi_smooth_len:'Dĺžka vyhladzovania',candle_type:'Heikin-Ashi sviečky',
@@ -1148,10 +1170,10 @@ function optApply(i){
  const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
 }
 function renderOptimizer(st){
- opData=st;const run=st.status==='running';$('op-run').disabled=run;
- $('op-bar').style.display=run?'':'none';
- if(run){const p=st.total?Math.round(100*st.done/st.total):0;$('op-fill').style.width=p+'%';
-  $('op-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · trvá to asi 10–15 minút, môžeš pokojne robiť niečo iné.';}
+ opData=st;const run=jobButtons('op',st);
+ if(st.status==='paused')$('op-msg').textContent='⏸ Pozastavené · '+(st.done||0)+' / '+(st.total||0)+'. Klikni ▶ POKRAČOVAŤ alebo ✖ ZRUŠIŤ.';
+ else if(run)$('op-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · trvá to asi 10–15 minút, môžeš pokojne robiť niečo iné.';
+ else if(st.status==='cancelled')$('op-msg').textContent='Hľadanie bolo zrušené. Môžeš spustiť nové.';
  else if(st.status==='error'){$('op-msg').textContent='Hľadanie zlyhalo: '+(st.error||'neznáma chyba');}
  if(st.status!=='done'||!st.result){if(!run&&st.status!=='error')$('op-out').style.display='none';return;}
  const r=st.result;$('op-out').style.display='';
@@ -1174,7 +1196,7 @@ function renderOptimizer(st){
   body.appendChild(tr);});
 }
 async function loadOptimizer(){try{const st=await getJSON('/api/optimizer');renderOptimizer(st);
- clearTimeout(opTimer);if(st.status==='running')opTimer=setTimeout(loadOptimizer,4000);}catch(e){$('op-msg').textContent='Stav hľadania sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,15000);}}
+ clearTimeout(opTimer);if(st.status==='running'||st.status==='paused')opTimer=setTimeout(loadOptimizer,4000);}catch(e){$('op-msg').textContent='Stav hľadania sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,15000);}}
 async function runOptimizer(){$('op-run').disabled=true;
  try{const st=await getJSON('/api/optimizer/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:Number($('op-days').value),timeframe:$('op-tf').value})});renderOptimizer(st);clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,2000);}
  catch(e){$('op-run').disabled=false;$('op-msg').textContent='Spustenie zlyhalo: '+e.message;}}

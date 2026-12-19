@@ -82,6 +82,38 @@ class FetchAndServiceTests(unittest.TestCase):
         self.assertEqual([int(r[0]) for r in got], sorted(int(r[0]) for r in got))
         self.assertEqual(got[-1][0], rows[-2][0])        # the open candle is excluded
 
+    def test_service_pause_resume_cancel(self):
+        import time as _t
+        from botko_engine.backtest.service import BacktestService
+        rows = wave(n=400)
+
+        class SlowClient:
+            def get_candles(self, inst, bar, limit):
+                _t.sleep(0.05)
+                return {"data": list(reversed(rows))[:300]}
+
+            def get_history_candles(self, inst, bar, after=None, limit=100):
+                return {"data": [r for r in reversed(rows) if int(r[0]) < int(after)][:limit]}
+
+        svc = BacktestService(SlowClient())
+        with self.assertRaises(RuntimeError):
+            svc.control("pause")                      # nothing running
+        svc.start(pairs=[f"P{i}-USDC" for i in range(30)], timeframe="15m", bar="15m", days=3,
+                  factories={"HMA": lambda: HmaStrategy(lambda *a: {})}, exit_settings=None, fee_pct=0.1)
+        self.assertEqual(svc.control("pause")["status"], "paused")
+        done = svc.snapshot()["done"]
+        _t.sleep(0.4)
+        self.assertEqual(svc.snapshot()["done"], done)   # really paused
+        self.assertEqual(svc.control("resume")["status"], "running")
+        svc.control("cancel")
+        for _ in range(100):
+            if svc.snapshot()["status"] == "cancelled":
+                break
+            _t.sleep(0.05)
+        self.assertEqual(svc.snapshot()["status"], "cancelled")
+        with self.assertRaises(RuntimeError):
+            svc.control("cancel")
+
     def test_service_runs_in_background(self):
         import time as _t
         from botko_engine.backtest.service import BacktestService
@@ -96,9 +128,10 @@ class FetchAndServiceTests(unittest.TestCase):
 
         svc = BacktestService(Client())
         with self.assertRaises(ValueError):
-            svc.start(pairs=["AAA-USDC"], timeframe="15m", bar="15m", days=5, factories={}, exit_settings=None,
+            svc.start(pairs=["AAA-USDC"], timeframe="15m", bar="15m", days=4, factories={}, exit_settings=None,
                       fee_pct=0.1)
         import botko_engine.backtest.service as service
+        saved_days = service.DAYS
         service.DAYS = (1, 3, 7, 14)
         try:
             svc.start(pairs=["AAA-USDC"], timeframe="15m", bar="15m", days=1,
@@ -111,7 +144,7 @@ class FetchAndServiceTests(unittest.TestCase):
                     break
                 _t.sleep(0.05)
         finally:
-            service.DAYS = (3, 7, 14)
+            service.DAYS = saved_days
         state = svc.snapshot()
         self.assertEqual(state["status"], "done", state.get("error"))
         self.assertIn("HMA", state["result"]["pairs"]["AAA-USDC"])

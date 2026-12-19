@@ -225,6 +225,24 @@ class AutoTraderTests(unittest.TestCase):
         trader.set_paused(False)
         self.assertFalse(trader.status()["paused"])
 
+    def test_market_filter_blocks_buys_when_btc_is_not_above_ema(self):
+        from botko_engine.strategy.market_filter import MarketFilterSettings
+        trader, _ = self.make_trader()
+        trader.enable()
+        # Fake BTC candles are flat (close == EMA), so "BTC above EMA" is false.
+        trader.market_filter.settings = MarketFilterSettings(enabled=True, timeframe="1H", ema_len=20)
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("Filter trhu", result["signals"][PAIR]["block_reason"])
+        status = trader.status()["market_filter"]
+        self.assertTrue(status["enabled"])
+        self.assertFalse(status["ok"])
+        trader.market_filter.settings = MarketFilterSettings(enabled=False)
+        self.next_candle()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+
     def test_broken_notifier_never_breaks_trading(self):
         trader, _ = self.make_trader()
 

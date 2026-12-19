@@ -16,7 +16,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable
 
-from botko_engine.backtest.engine import WINDOW, _MemoryStore, replay
+from botko_engine.backtest.engine import WINDOW, JobCancelled, _MemoryStore, replay
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.strategy import Apex612Strategy
 from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, TrendPullbackStrategy
@@ -137,7 +137,11 @@ def score(candidate: dict[str, Any], per_pair: dict[str, list[dict]], split_ms: 
 
 def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None = None, fee_pct: float = 0.1,
              strategies: tuple[str, ...] | None = None, progress: Callable[[int, int], None] | None = None,
-             yield_every: int = 25) -> dict[str, Any]:
+             yield_every: int = 25, filters: dict | None = None,
+             tick: Callable[[], None] | None = None) -> dict[str, Any]:
+    """``filters``: {timeframe: TrendSeries} of BTC. Every candidate is also scored
+    "with market filter": the same trades minus those opened while BTC was below
+    its EMA (a fast what-if; the live filter blocks exactly those buys)."""
     cands = candidates(timeframe, strategies)
     starts = [int(c[min(WINDOW, len(c) - 1)][0]) for c in data.values() if c]
     ends = [int(c[-1][0]) for c in data.values() if c]
@@ -154,16 +158,29 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
                 exits = ExitManager(_MemoryStore(), copy.deepcopy(exit_settings), namespace="OPTIMIZER") \
                     if exit_settings is not None else None
                 r = replay(instrument, candles, strategy, timeframe, exits=exits, fee_pct=fee_pct,
-                           yield_every=yield_every, feeds=feeds, keep_trades=True)
+                           yield_every=yield_every, feeds=feeds, keep_trades=True, tick=tick)
                 per_pair[instrument] = r["all_trades"]
+            except JobCancelled:
+                raise
             except Exception:   # one broken pair must not stop the search
                 errors += 1
             done += 1
             if progress:
                 progress(done, total)
-        row = score(cand, per_pair, split_ms)
+        base = {**cand, "settings": {**cand["settings"], "mf_enabled": False}}
+        row = score(base, per_pair, split_ms)
         row["errors"] = errors
+        row["market_filter"] = ""
         results.append(row)
+        for tf, series in (filters or {}).items():
+            kept = {p: [t for t in ts if series.up_at(t["opened_ms"])] for p, ts in per_pair.items()}
+            fcand = {**cand, "id": f"{cand['id']}|filter:{tf}", "label": f"{cand['label']} + filter trhu {tf}",
+                     "settings": {**cand["settings"], "mf_enabled": True, "mf_timeframe": tf, "mf_ema_len": 50}}
+            frow = score(fcand, kept, split_ms)
+            frow["errors"] = errors
+            frow["market_filter"] = tf
+            frow["blocked_trades"] = row["trades"] - frow["trades"]
+            results.append(frow)
     # Verified first, then by total; a candidate that never traded says nothing and goes last.
     results.sort(key=lambda r: (r["verified"], r["trades"] > 0, r["total_pct"]), reverse=True)
     best_per_strategy = {}

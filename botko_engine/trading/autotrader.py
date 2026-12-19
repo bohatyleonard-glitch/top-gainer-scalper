@@ -172,6 +172,8 @@ class AutoTrader:
         self.clock = clock
         self.env_reader = env_reader
         self._cycle_lock = threading.Lock()
+        from botko_engine.strategy.market_filter import MarketFilter
+        self.market_filter = MarketFilter(clock=lambda: self.clock())
         self._rules_cache: dict[str, tuple[float, dict]] = {}
         self.last_status: dict[str, Any] = {"state": "starting"}
         self.last_scan: dict[str, Any] = {"updated_at_ms": None, "rows": []}
@@ -273,6 +275,7 @@ class AutoTrader:
                 raise ValueError("Táto stratégia nie je v bote dostupná.")
             apex = profile.apex_settings(self.apex.settings)
             exits = profile.exit_settings()
+            market_filter = profile.market_filter_settings()
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
                       (("PSAR", "psar_settings"), ("HMA", "hma_settings"),
@@ -299,6 +302,7 @@ class AutoTrader:
             for key, settings in others.items():
                 self.strategies[key].settings = settings
             self.exits.settings = exits
+            self.market_filter.settings = market_filter
         finally:
             self._cycle_lock.release()
 
@@ -905,12 +909,30 @@ class AutoTrader:
         self._daily_cache = (now, result)
         return result
 
+    def _candle_reader(self, instrument: str, bar: str, limit: int) -> dict:
+        return self.okx.get_candles(instrument, okx_bar(bar), limit)
+
+    def market_filter_status(self) -> dict[str, Any]:
+        """Filter settings plus the last known BTC state (refreshed at most once a minute)."""
+        s = self.market_filter.settings
+        out: dict[str, Any] = {"enabled": bool(s.enabled), "timeframe": s.timeframe, "ema_len": int(s.ema_len),
+                               "label": s.label()}
+        if s.enabled:
+            try:
+                state = self.market_filter.check(self._candle_reader)
+                out.update({"ok": state["ok"], "up": state.get("up"), "close": state.get("close"),
+                            "ema": state.get("ema"), "reason": state.get("reason") or ""})
+            except Exception as exc:
+                out.update({"ok": False, "up": None, "reason": f"{type(exc).__name__}"[:80]})
+        return out
+
     def status(self) -> dict[str, Any]:
         states = self._states()
         engine = states.get(ENGINE_KEY, {})
         return {
             "daily_loss": self.daily_loss_status(),
             "paused": self.paused(),
+            "market_filter": self.market_filter_status(),
             "mode": "DEMO",
             "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
             "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
@@ -1053,6 +1075,11 @@ class AutoTrader:
                     "block_reason": "Pauza – nové nákupy sú pozastavené (pozície bot stráži)",
                 })
                 continue
+            if self.market_filter.settings.enabled:
+                market = self.market_filter.check(self._candle_reader)
+                if not market["ok"]:
+                    signals[instrument].update({"signal": "BLOCKED", "block_reason": market["reason"]})
+                    continue
             daily = self.daily_loss_status()
             if daily.get("blocked"):
                 signals[instrument].update({
