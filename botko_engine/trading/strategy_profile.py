@@ -51,15 +51,18 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
         "sar_candle_type": "normal", "sar_exit_on_red": True,
         "sar_t3_filter": True, "sar_t3_fast_len": 5, "sar_t3_slow_len": 8, "sar_t3_alpha": "0.7",
         "sar_use_atr_risk": False, "sar_stop_loss_enabled": True, "sar_stop_loss_pct": "2.5",
+        "sar_take_profit_enabled": False,
     },
     "HMA": {
         "timeframe": "1H", "hma_len": 50, "hma_source": "close", "hma_candle_type": "normal",
         "hma_exit_on_red": True, "hma_exit_live": True, "hma_stop_loss_enabled": True, "hma_stop_loss_pct": "3",
+        "hma_take_profit_enabled": False,
     },
     "T3": {
         "timeframe": "30m", "t3_fast_len": 5, "t3_slow_len": 8, "t3_alpha": "0.7", "t3_signal": "FILL",
         "t3_candle_type": "normal", "t3_exit_on_red": True, "t3_exit_live": True,
         "t3_stop_loss_enabled": True, "t3_stop_loss_pct": "2.5",
+        "t3_take_profit_enabled": False,
     },
     "VOLUME_FIB": {
         "timeframe": "30m", "vf_mode": "BREAKOUT", "vf_fast_len": 5, "vf_slow_len": 20,
