@@ -658,7 +658,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
      </div>
      <div class="actions">
       <button class="btn go" onclick="saveStrategy()">✔ ULOŽIŤ STRATÉGIU</button>
-      <button class="btn" onclick="loadStrategy(true)">ZRUŠIŤ ZMENY</button>
+      <button class="btn" onclick="opPending=null;loadStrategy(true);loadRiskSettings()">ZRUŠIŤ ZMENY</button>
       <button class="btn" onclick="spApplyRecommended(true)">★ ODPORÚČANÉ HODNOTY</button>
       <button class="btn" onclick="resetStrategy()">ŠTANDARDNÉ NASTAVENIA</button>
      </div>
@@ -1288,13 +1288,34 @@ async function saveStrategy(){
  if(!spData)return;
  const cur=spRead(),old=spData.profile;
  const changes=Object.keys(SP_LABELS).filter(k=>k==='instruments'?String([...cur.instruments].sort())!==String([...old.instruments].sort()):!spSame(cur[k],old[k]));
- if(!changes.length){spAlert('Nič si nezmenil.','info');return;}
+ const plan=opPending,cpOn=!!(window.cpData||{}).enabled;
+ if(!changes.length&&!plan){spAlert('Nič si nezmenil.','info');return;}
  if(!cur.instruments.length){spAlert('Vyber aspoň jeden pár.');return;}
- const list=changes.map(k=>'• '+SP_LABELS[k]+': '+spShowK(k,old[k])+' → '+spShowK(k,cur[k])).join('\n');
- if(!confirm('Uložiť tieto zmeny stratégie?\n\n'+list+'\n\nPlatia od ďalšieho kola bota (DEMO).'))return;
+ let list=changes.map(k=>'• '+SP_LABELS[k]+': '+spShowK(k,old[k])+' → '+spShowK(k,cur[k])).join('\n');
+ if(plan){const L=plan.limits;
+  list+=(list?'\n':'')+'• Rizikové limity: kapitál '+L.capital_usdc+', max objednávka '+L.max_order_usdc+', max pozícia '+L.max_position_usdc
+   +', max expozícia '+L.max_exposure_usdc+', max počet pozícií '+L.max_open_positions+', denný limit straty '+L.max_daily_loss_pct+' %';
+  if(plan.compound)list+='\n• Zložené úročenie: ZAPNÚŤ · '+plan.compound.start_usdc+' USDC · '+plan.compound.parallel+' paralelne'+(cpOn?' (už beží – nechávam ho)':'');
+  else if(cpOn)list+='\n• Zložené úročenie: VYPNÚŤ (simulácia bola bez neho)';}
+ if(!confirm('Uložiť tieto zmeny?\n\n'+list+'\n\nPlatia od ďalšieho kola bota (DEMO).'))return;
  try{
-  const d=await getJSON('/api/strategy/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:cur})});
-  spDirty=false;await loadStrategy(true);spAlert('Uložené ✔ Zmenené: '+(d.changed||[]).map(k=>SP_LABELS[k]||k).join(', ')+'.','info');
+  let d={changed:[]};
+  if(plan){const L=plan.limits;   // limits first: the bot never runs the new amount against the old limits
+   await getJSON('/api/settings/risk',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    capital_usdc:String(L.capital_usdc),max_order_usdc:String(L.max_order_usdc),max_position_usdc:String(L.max_position_usdc),
+    max_exposure_usdc:String(L.max_exposure_usdc),max_open_positions:Number(L.max_open_positions),max_daily_loss_pct:String(L.max_daily_loss_pct)})});
+   loadRiskSettings();}
+  if(changes.length)d=await getJSON('/api/strategy/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:cur})});
+  let cpMsg='';
+  if(plan&&plan.compound&&!cpOn){const c=await getJSON('/api/compound',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({enabled:true,start_usdc:plan.compound.start_usdc,parallel:plan.compound.parallel,reset:false})});
+   window.cpData=c;cpLoaded=false;renderCompound(c);cpMsg=' Zložené úročenie zapnuté.';}
+  else if(plan&&!plan.compound&&cpOn){const c=await getJSON('/api/compound',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({enabled:false,start_usdc:String($('cp-start-in').value),parallel:Number($('cp-par-in').value),reset:false})});
+   window.cpData=c;cpLoaded=false;renderCompound(c);cpMsg=' Zložené úročenie vypnuté.';}
+  opPending=null;spDirty=false;await loadStrategy(true);
+  spAlert('Uložené ✔ '+((d.changed||[]).length?'Zmenené: '+(d.changed||[]).map(k=>SP_LABELS[k]||k).join(', ')+'.':'')
+   +(plan?' Rizikové limity uložené.':'')+cpMsg,'info');
   loadAutoTrader();
  }catch(e){spAlert('Neuložené: '+e.message);}
 }
@@ -1318,17 +1339,46 @@ function spFill(values){
  return skipped;
 }
 let opData=null,opTimer=null;
+// Amount, parallel trades, risk limits and compound interest exactly as in the
+// optimizer's account simulation, so "POUŽIŤ" + "ULOŽIŤ" sets up everything.
+let opPending=null;
+function opPlan(){
+ const n=id=>Number(String(($(id)||{}).value||'').replace(',','.'));
+ const bal=n('op-sim-balance'),order=n('op-sim-order'),par=Math.round(n('op-sim-par')),daily=n('op-sim-daily');
+ if(!(bal>0)||!(order>0)||!(par>=1))return null;
+ const comp=!!($('op-sim-comp')||{}).checked;const up=(x,s)=>Math.ceil(x/s)*s;const notes=[];
+ const parBot=Math.min(5,Math.max(1,par));if(parBot!==par&&!comp)notes.push('Bot dovolí najviac 5 paralelných obchodov.');
+ let orderBot=Math.min(1000,order);if(orderBot!==order)notes.push('Suma na nákup je najviac 1000 USDC.');
+ let limits,compound=null;
+ if(comp){const cpPar=Math.min(10,par),per=bal/cpPar;
+  compound={start_usdc:String(bal),parallel:cpPar};
+  const cap=up(bal*1.5,100),ord=up(per*1.5,10);
+  limits={capital_usdc:cap,max_order_usdc:ord,max_position_usdc:ord,max_exposure_usdc:cap,max_open_positions:cpPar};}
+ else{const exp=Math.max(orderBot,Math.min(bal,orderBot*parBot));
+  limits={capital_usdc:Math.max(bal,exp),max_order_usdc:orderBot,max_position_usdc:orderBot,max_exposure_usdc:exp,max_open_positions:parBot};
+  if(orderBot*parBot>bal)notes.push('Na '+parBot+' obchodov po '+orderBot+' USDC nie je dosť peňazí – naraz ich bude menej.');}
+ limits.max_daily_loss_pct=Math.min(50,Math.max(0,daily||0));
+ return {balance:bal,order:orderBot,parallel:parBot,limits,compound,note:notes.join(' ')};}
 function optApply(i){
  const row=opData&&opData.result&&opData.result.candidates[i];if(!row||!spData)return;
  if($('sp-strategy').disabled){alert('Stratégiu teraz nejde zmeniť – vybavuje sa objednávka. Skús o 20 sekúnd.');return;}
  $('sp-strategy').value=row.strategy;
  const rec=(spData.recommended||{})[row.strategy]||{};
  const skipped=spFill({...rec,...row.settings,timeframe:opData.timeframe});
+ const plan=opPlan();
+ if(plan){$('sp-order_usdc').value=plan.order;$('sp-max_parallel_trades').value=String(plan.parallel);
+  Object.entries(plan.limits).forEach(([k,v])=>{if($(k))$(k).value=v;});
+  $('settings-message').textContent='Pripravené z POUŽIŤ – uložia sa spolu so stratégiou tlačidlom ✔ ULOŽIŤ STRATÉGIU.';
+  if(plan.compound){$('cp-start-in').value=plan.compound.start_usdc;$('cp-par-in').value=String(plan.compound.parallel);}}
+ opPending=plan;
  const pairsMsg=(row.suggested_pairs||[]).length?(' Páry: '+row.suggested_pairs.join(', ')+'.'):' Páry nechávam tvoje.';
  if((row.suggested_pairs||[]).length){spPairs=row.suggested_pairs.slice();spRenderPairs();}
  spDirty=true;spHints();
  spAlert('Vyplnené: '+(SP_STRAT[row.strategy]||row.strategy)+' – '+row.label+' · '+opData.timeframe+'.'+pairsMsg
-  +(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')+' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU.','info');
+  +(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')
+  +(plan?' Zo simulácie: '+plan.order+' USDC na obchod, '+plan.parallel+' paralelne'+(plan.compound?', zložené úročenie ZAP od '+plan.compound.start_usdc+' USDC':', zložené úročenie VYP')
+   +', rizikové limity podľa sumy '+plan.balance+' USDC.'+(plan.note?' '+plan.note:''):'')
+  +' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU – uloží sa všetko naraz.','info');
  const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
 }
 function renderOptimizer(st){

@@ -28,6 +28,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("STIAHNUŤ OBCHODY CSV", response.text)
         self.assertIn("STIAHNUŤ POHYBY CSV", response.text)
 
+    def test_optimizer_apply_sets_up_everything(self):
+        html = self.client.get("/", auth=self.auth).text
+        # POUŽIŤ fills amount / parallel / risk limits / compound from the simulation,
+        # and ULOŽIŤ STRATÉGIU saves limits, profile and compound in one confirmation.
+        self.assertIn("function opPlan()", html)
+        self.assertIn("opPending=plan", html)
+        self.assertIn("'/api/settings/risk',{method:'PUT'", html)
+        self.assertIn("uloží sa všetko naraz", html)
+
     def test_every_strategy_setting_has_a_help_tip(self):
         import re
         html = self.client.get("/", auth=self.auth).text
