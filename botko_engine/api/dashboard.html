@@ -313,6 +313,27 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
 .tip{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;margin:0 6px;border-radius:50%;border:1.5px solid var(--muted);color:var(--muted);font:italic 700 11px/1 Georgia,serif!important;letter-spacing:0!important;cursor:help;vertical-align:middle;flex:none;user-select:none}
 .tip:hover,.tip:focus{border-color:var(--amber);color:var(--amber);outline:none}
 #tipbox{position:fixed;z-index:9999;display:none;max-width:300px;padding:9px 12px;border-radius:10px;background:#0b1220;color:#f1f5f9;border:1px solid rgba(255,255,255,.18);box-shadow:0 8px 24px rgba(0,0,0,.45);font-size:13.5px;line-height:1.45;font-weight:500;pointer-events:none}
+
+/* ===== Farebné rámy a tlačidlá bota ===== */
+.kpis .kpi{border:1px solid rgba(255,150,60,.55)!important;box-shadow:0 0 0 1px rgba(255,150,60,.08),0 0 14px rgba(255,150,60,.14)!important}
+#positions-panel,.panel.compound{border:1px solid rgba(57,255,136,.55)!important;box-shadow:0 0 0 1px rgba(57,255,136,.08),0 0 18px rgba(57,255,136,.14)!important}
+html.light .kpis .kpi{border-color:rgba(232,98,26,.6)!important;box-shadow:0 0 10px rgba(232,98,26,.16)!important}
+html.light #positions-panel,html.light .panel.compound{border-color:rgba(22,180,90,.6)!important;box-shadow:0 0 12px rgba(22,180,90,.16)!important}
+.cp-bottom{margin-top:16px}
+.btn.bot-power{border-radius:22px!important;padding:9px 16px!important;font-weight:800!important;transition:all .2s}
+#autotrader .btn.bot-power.on{background:linear-gradient(135deg,#2ee68a,#14a85e)!important;border-color:#2ee68a!important;color:#03140a!important;box-shadow:0 0 14px rgba(46,230,138,.45)!important}
+#autotrader .btn.bot-power.off{background:rgba(255,77,109,.14)!important;border:2px solid #ff5a6e!important;color:#ff8a9a!important;box-shadow:0 0 12px rgba(255,77,109,.3)!important}
+html.light #autotrader .btn.bot-power.off{color:#c81d3a!important}
+#autotrader .btn.pause-toggle{display:inline-flex!important;align-items:center;gap:8px;border-radius:22px!important;padding:6px 16px 6px 6px!important;font-weight:800!important;
+ background:rgba(255,181,71,.12)!important;border-color:rgba(255,181,71,.7)!important;color:#ffcf85!important}
+.btn.pause-toggle i{font-style:normal;letter-spacing:-2px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#ffb547;color:#1b1203;font-size:12px}
+#autotrader .btn.pause-toggle.paused{background:rgba(46,230,138,.12)!important;border-color:rgba(46,230,138,.75)!important;color:#7ff2b8!important}
+.btn.pause-toggle.paused i{background:#2ee68a;color:#03140a}
+html.light #autotrader .btn.pause-toggle{color:#9a5a00!important}html.light #autotrader .btn.pause-toggle.paused{color:#0d7a44!important}
+#autotrader .btn.kill-switch{border-radius:22px!important;padding:9px 16px!important;font-weight:900!important;letter-spacing:.05em!important;
+ background:linear-gradient(135deg,#d90429,#6a0014)!important;border:2px solid #ff3355!important;color:#fff!important;box-shadow:0 0 16px rgba(255,45,79,.5),inset 0 1px 0 rgba(255,255,255,.2)!important}
+.btn.kill-switch:hover{filter:brightness(1.15);box-shadow:0 0 22px rgba(255,45,79,.7)!important}
+#autotrader .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 </style></head>
 <body class="strat-apex">
 <nav id="side"><div class="sbrand"><i></i>BOTKO</div>
@@ -341,7 +362,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
  </section>
 
 <div class="full">
-   <section class="panel">
+   <section class="panel" id="positions-panel">
     <div class="ph"><h3>Otvorené pozície</h3><span class="tag">AUTO = stratégia (BKS) · MANUAL = ručné (BKO)</span></div>
     <div class="tbl"><table><thead><tr><th>PÁR</th><th>TYP</th><th class="r">MNOŽSTVO</th><th class="r">VSTUP</th><th class="r">CENA</th><th class="r">HODNOTA</th><th class="r">P&amp;L</th><th class="r">OTVORENÉ</th><th class="r">AKCIA</th></tr></thead>
     <tbody id="positions-body"><tr><td colspan="9" class="empty">Načítavam…</td></tr></tbody></table></div>
@@ -354,28 +375,6 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
      </div>
      <div class="help">Ručne kúpenú pozíciu potom stráži bot podľa vybranej stratégie (stop-loss a predaj). Ktorúkoľvek pozíciu môžeš kedykoľvek predať tlačidlom PREDAŤ v tabuľke vyššie.</div>
      <div class="alert" id="man-alert"></div>
-    </div>
-   </section>
-
-   <section class="panel compound" id="compound">
-    <div class="ph"><h3>Zložené úročenie</h3><span class="tag" id="cp-state">VYPNUTÉ</span></div>
-    <div class="pb">
-     <div class="cp-grid">
-      <div class="cp-box"><div class="k">AKTUÁLNA SUMA</div><div class="v" id="cp-pool">—</div><div class="s" id="cp-start">začiatok: —</div></div>
-      <div class="cp-box"><div class="k">ZISK OD ZAČIATKU</div><div class="v" id="cp-gain">—</div><div class="s" id="cp-trades">obchody: —</div></div>
-      <div class="cp-box"><div class="k">SUMA NA 1 OBCHOD</div><div class="v" id="cp-order">—</div><div class="s" id="cp-split">—</div></div>
-      <div class="cp-box"><div class="k">BEŽÍ OD</div><div class="v" id="cp-since">—</div><div class="s">zisk sa pripočítava po každom predaji</div></div>
-     </div>
-     <div class="cp-form">
-      <label>SUMA NA OBCHODOVANIE (USDC)<input id="cp-start-in" type="number" min="10" step="100" value="5000"></label>
-      <label>PARALELNÉ OBCHODY<select id="cp-par-in"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
-      <button class="btn go" id="cp-on" onclick="compoundSave(true,false)">▶ ZAPNÚŤ ÚROČENIE</button>
-      <button class="btn" id="cp-save" onclick="compoundSave(null,false)" style="display:none">ULOŽIŤ ZMENU</button>
-      <button class="btn" id="cp-off" onclick="compoundSave(false,false)" style="display:none">■ VYPNÚŤ</button>
-      <button class="btn" id="cp-reset" onclick="compoundSave(true,true)" style="display:none">↺ ZAČAŤ ODZNOVA</button>
-     </div>
-     <div class="alert" id="cp-alert"></div>
-     <div class="help">Ako to funguje: suma sa rozdelí na zvolený počet obchodov (napr. 5000 USDC a 5 obchodov = 1000 USDC na obchod). Po každom predaji sa zisk alebo strata pripočíta k sume a ďalšie nákupy sú z novej sumy – ako snehová guľa. Pri zapnutom úročení bot ignoruje „Suma na nákup“ a „Paralelné obchody“ z nastavení stratégie. Rizikové limity stále platia a majú prednosť.</div>
     </div>
    </section>
 
@@ -711,7 +710,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
      <div class="alert err" id="auto-halt"></div>
-     <div class="actions"><button class="btn go" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn" id="pause-btn" onclick="togglePause()">⏸ PAUZA</button><button class="btn kill" onclick="disableAutoTrader()">■ VYPNÚŤ (KILL SWITCH)</button></div>
+     <div class="actions"><button class="btn bot-power off" id="auto-on-btn" onclick="enableAutoTrader()">▶ ZAPNÚŤ AUTO DEMO</button><button class="btn pause-toggle" id="pause-btn" onclick="togglePause()"><i>❚❚</i><span>PAUZA</span></button><button class="btn kill-switch" onclick="disableAutoTrader()">⏻ VYPNÚŤ (KILL SWITCH)</button></div>
      <div class="msg" id="auto-message">Kill switch funguje vždy. Odoslaná objednávka sa ešte zosúladí, nová sa už neodošle.</div>
     </div>
    </section>
@@ -754,6 +753,29 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
    </section>
   </div>
  </div>
+<div class="full cp-bottom">
+   <section class="panel compound" id="compound">
+    <div class="ph"><h3>Zložené úročenie</h3><span class="tag" id="cp-state">VYPNUTÉ</span></div>
+    <div class="pb">
+     <div class="cp-grid">
+      <div class="cp-box"><div class="k">AKTUÁLNA SUMA</div><div class="v" id="cp-pool">—</div><div class="s" id="cp-start">začiatok: —</div></div>
+      <div class="cp-box"><div class="k">ZISK OD ZAČIATKU</div><div class="v" id="cp-gain">—</div><div class="s" id="cp-trades">obchody: —</div></div>
+      <div class="cp-box"><div class="k">SUMA NA 1 OBCHOD</div><div class="v" id="cp-order">—</div><div class="s" id="cp-split">—</div></div>
+      <div class="cp-box"><div class="k">BEŽÍ OD</div><div class="v" id="cp-since">—</div><div class="s">zisk sa pripočítava po každom predaji</div></div>
+     </div>
+     <div class="cp-form">
+      <label>SUMA NA OBCHODOVANIE (USDC)<input id="cp-start-in" type="number" min="10" step="100" value="5000"></label>
+      <label>PARALELNÉ OBCHODY<select id="cp-par-in"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
+      <button class="btn go" id="cp-on" onclick="compoundSave(true,false)">▶ ZAPNÚŤ ÚROČENIE</button>
+      <button class="btn" id="cp-save" onclick="compoundSave(null,false)" style="display:none">ULOŽIŤ ZMENU</button>
+      <button class="btn" id="cp-off" onclick="compoundSave(false,false)" style="display:none">■ VYPNÚŤ</button>
+      <button class="btn" id="cp-reset" onclick="compoundSave(true,true)" style="display:none">↺ ZAČAŤ ODZNOVA</button>
+     </div>
+     <div class="alert" id="cp-alert"></div>
+     <div class="help">Ako to funguje: suma sa rozdelí na zvolený počet obchodov (napr. 5000 USDC a 5 obchodov = 1000 USDC na obchod). Po každom predaji sa zisk alebo strata pripočíta k sume a ďalšie nákupy sú z novej sumy – ako snehová guľa. Pri zapnutom úročení bot ignoruje „Suma na nákup“ a „Paralelné obchody“ z nastavení stratégie. Rizikové limity stále platia a majú prednosť.</div>
+    </div>
+   </section>
+</div>
 </main>
 <footer><span>BOTKO ENGINE v1.3 · iba OKX DEMO · LIVE je v kóde zablokovaný</span><span id="updated">Zatiaľ nenačítané</span></footer>
 
@@ -1100,7 +1122,9 @@ async function loadAutoTrader(){
   ['auto-dot','auto-dot-big'].forEach(id=>$(id).className='dot '+(on?'on':(d.halted_reason?'err':'off')));
   const pz=!!d.paused;window.botPaused=pz;window.cpData=d.compound;renderCompound(d.compound);
   $('auto-chip-text').textContent=on?(pz?'AUTO PAUZA':'AUTO ON'):'AUTO OFF';
-  $('pause-btn').textContent=pz?'▶ POKRAČOVAŤ':'⏸ PAUZA';$('pause-btn').classList.toggle('go',pz);
+  $('pause-btn').innerHTML=pz?'<i>▶</i><span>POKRAČOVAŤ</span>':'<i>❚❚</i><span>PAUZA</span>';$('pause-btn').classList.toggle('paused',pz);
+  {const b=$('auto-on-btn');b.classList.toggle('on',on);b.classList.toggle('off',!on);b.textContent=on?'● AUTO DEMO ZAPNUTÉ':'▶ ZAPNÚŤ AUTO DEMO';
+   b.title=on?'Bot je zapnutý a obchoduje (DEMO).':'Bot je vypnutý. Kliknutím ho zapneš.';}
   $('auto-paused').textContent=pz?'ÁNO – nekupuje, pozície stráži':'nie';$('auto-paused').className=pz?'warn':'up';
   {const mf=d.market_filter||{};const el=$('auto-mf');if(!mf.enabled){el.textContent='vypnutý';el.className='muted';}
    else if(mf.ok===true||mf.up===true){el.textContent=(mf.label||'zapnutý')+' · ✓ BTC rastie, nakupuje';el.className='up';}
@@ -1499,7 +1523,7 @@ function sectionPages(sec){const id=sec.id||'',h=((sec.querySelector('h3')||{}).
  return ['nast'];}
 function showPage(){
  const rank=sec=>{const h=((sec.querySelector('h3')||{}).textContent||'').toUpperCase();
-  if(sec.classList.contains('kpis'))return 0;if(h.includes('OTVORENÉ POZÍCIE')||sec.id==='compound')return 1;if(h.includes('POSLEDNÉ OBCHODY'))return 2;
+  if(sec.classList.contains('kpis'))return 0;if(sec.id==='compound')return 99;if(h.includes('OTVORENÉ POZÍCIE'))return 1;if(h.includes('POSLEDNÉ OBCHODY'))return 2;
   if(sec.id==='scanner')return 3;if(sec.id==='autotrader')return 4;if(sec.id==='movers')return 5;
   if(sec.id==='strategy-editor')return 6;if(sec.id==='backtest'||sec.id==='optimizer')return 7;if(sec.id==='tax-archives')return 8;return 9;};
  document.querySelectorAll('main.wrap section').forEach(sec=>{sec.classList.remove('pg-hide','half');sec.style.order=rank(sec);
