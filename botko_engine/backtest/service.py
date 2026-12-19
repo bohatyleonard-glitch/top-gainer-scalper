@@ -15,6 +15,12 @@ BUSY = ("running", "paused")
 def fetch_closed_candles(client, instrument: str, bar: str, count: int, *, pause: float = 0.12,
                          tick: Callable[[], None] | None = None) -> list[list]:
     """``count`` newest CLOSED LIVE candles, oldest first (recent + history pages)."""
+    from botko_engine.strategy.candles45 import aggregate_45m, is_45m
+    if is_45m(bar):
+        # OKX has no 45m bar: three 15m candles make one (aligned to the UTC day).
+        rows = fetch_closed_candles(client, instrument, "15m", count * 3 + 3, pause=pause, tick=tick)
+        merged = [r for r in reversed(aggregate_45m(rows)) if str(r[8]) == "1"]
+        return merged[-count:]
     rows = [r for r in (client.get_candles(instrument, bar, 300).get("data") or []) if len(r) > 8 and str(r[8]) == "1"]
     seen = {r[0] for r in rows}
     while len(rows) < count:

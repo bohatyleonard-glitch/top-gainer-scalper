@@ -19,6 +19,7 @@ from typing import Any, Callable
 from botko_engine.backtest.engine import sim_rows, WINDOW, JobCancelled, _MemoryStore, replay
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.strategy import Apex612Strategy
+from botko_engine.strategy.swing_fib import SwingFibStrategy
 from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, T3Strategy, TrendPullbackStrategy
 from botko_engine.strategy.volume_fib import VolumeFibStrategy
 from botko_engine.trading.strategy_profile import RECOMMENDED, StrategyProfile
@@ -83,6 +84,13 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("posuvný stop ATR × 3", {"tp_atr_mult": "3"}),
         ("rýchlejšia EMA 20", {"tp_fast_len": 20}),
     ],
+    "SWING_FIB": [
+        ("odporúčané (pád 4 %, zámok + 1 %)", {}),
+        ("pevný cieľ bez zámku", {"sf_lock_enabled": False}),
+        ("zámok + posuv 2 %", {"sf_trail_pct": "2"}),
+        ("väčšie pády 8 %", {"sf_min_leg_pct": "8"}),
+        ("Heikin-Ashi sviečky", {"sf_candle_type": "heikin_ashi"}),
+    ],
 }
 
 CHOP_LEN = 14          # "poistka proti píle" tested by the optimizer: ADX(14) of the pair >= 20
@@ -90,7 +98,8 @@ CHOP_MIN_ADX = 20
 MAX_ROWS = 150
 
 _CLASSES = {"VOLUME_FIB": (VolumeFibStrategy, "volume_fib_settings"), "PSAR": (PsarStrategy, "psar_settings"),
-            "HMA": (HmaStrategy, "hma_settings"), "T3": (T3Strategy, "t3_settings"), "TREND_PULLBACK": (TrendPullbackStrategy, "trend_pullback_settings")}
+            "HMA": (HmaStrategy, "hma_settings"), "T3": (T3Strategy, "t3_settings"), "TREND_PULLBACK": (TrendPullbackStrategy, "trend_pullback_settings"),
+            "SWING_FIB": (SwingFibStrategy, "swing_fib_settings")}
 
 
 def candidates(timeframe: str, strategies: tuple[str, ...] | None = None) -> list[dict[str, Any]]:

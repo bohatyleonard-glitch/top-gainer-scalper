@@ -755,6 +755,38 @@ class AutoTraderTests(unittest.TestCase):
         sar.take_profit = 99.5           # bid 100 >= TP -> sell
         self.assertEqual(trader.run_cycle()["reason"], "TAKE_PROFIT")
 
+    def test_swing_fib_buy_limit_never_pays_more_and_ignores_candle_age(self):
+        trader, _ = self.make_trader()
+        sf = self._fake_volume_fib()
+        trader.strategies["SWING_FIB"] = sf
+        trader.apply_profile(StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "SWING_FIB",
+                                                         "timeframe": "45m"}))
+        trader.enable()
+        base_eval = sf.evaluate
+        sf.evaluate = lambda inst, tf, **kw: {**base_eval(inst, tf), "limit_price": sf.limit}
+        self.now += 600            # late in the candle: a limit buy is not a stale candle signal
+        sf.buy, sf.limit = True, 99.0
+        result = trader.run_cycle()   # LIVE ask 100.1 is above the limit 99: wait, no order
+        self.assertEqual(result["state"], "idle")
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("nad nákupným limitom", result["signals"][PAIR]["block_reason"])
+        sf.limit = 100.5
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        self.assertLessEqual(Decimal(self.okx.placed[-1]["price"]), Decimal("100.5"))
+        sf.buy = False
+        trader.run_cycle()
+        self.orders._last_submit_monotonic = 0.0
+        sf.live_stop, sf.live_stop_reason = 100.2, "PROFIT_LOCK"
+        orig = sf.exit_decision
+        sf.exit_decision = lambda pos, tf: {**orig(pos, tf), "live_stop_reason": sf.live_stop_reason}
+        self.assertEqual(trader.run_cycle()["reason"], "PROFIT_LOCK")
+
+    def test_45m_timeframe_only_for_swing_fib(self):
+        with self.assertRaises(ValueError):
+            StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "HMA", "timeframe": "45m"})
+        profile = StrategyProfile.from_dict({"instruments": [PAIR], "strategy": "SWING_FIB", "timeframe": "45m"})
+        self.assertEqual(profile.timeframe, "45m")
+
     def test_unknown_extra_strategy_is_rejected(self):
         with self.assertRaises(ValueError):
             AutoTrader(okx=self.okx, store=self.store, order_service=self.orders, strategy=Mock(),

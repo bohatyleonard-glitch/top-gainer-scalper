@@ -39,12 +39,12 @@ ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 
 # OKX bar names. Lower-case hour bars are not valid OKX values.
 TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
-                     "1H": 3600, "2H": 7200, "4H": 14400}
+                     "45m": 2700, "1H": 3600, "2H": 7200, "4H": 14400}   # 45m = 3 x 15m (Swing Fib)
 HUNDRED = Decimal("100")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3", "SWING_FIB")
 STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci",
                    "PSAR": "Parabolic SAR", "HMA": "HMA trend", "TREND_PULLBACK": "Trend + spätný pokles",
-                   "T3": "T3 Bjorgum"}
+                   "T3": "T3 Bjorgum", "SWING_FIB": "Swing Fib 45"}
 REASON_LABELS = {
     "STOP_LOSS": "stop-loss", "LIVE_STOP": "stop-loss (medzi sviečkami)", "RSI_SELL": "RSI predaj",
     "TAKE_PROFIT": "take-profit", "TRAILING_STOP": "posuvný stop", "TRAILING_TP": "sledovanie zisku (TTP)",
@@ -53,6 +53,7 @@ REASON_LABELS = {
     "HMA_RED_LIVE": "HMA sa otočila na červenú (živá sviečka)", "T3_RED": "T3 sa otočila na červenú",
     "T3_RED_LIVE": "T3 sa otočila na červenú (živá sviečka)",
     "TREND_END": "trend na vyššom timeframe skončil",
+    "PROFIT_LOCK": "uzamknutý zisk na Fib cieli (posuvný stop)",
     "MANUAL_SELL": "ručný predaj", "MANUAL_BUY": "ručný nákup",
 }
 ZERO = Decimal("0")
@@ -289,7 +290,8 @@ class AutoTrader:
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
                       (("PSAR", "psar_settings"), ("HMA", "hma_settings"),
-                       ("TREND_PULLBACK", "trend_pullback_settings"), ("T3", "t3_settings"))
+                       ("TREND_PULLBACK", "trend_pullback_settings"), ("T3", "t3_settings"),
+                       ("SWING_FIB", "swing_fib_settings"))
                       if key in self.strategies}
             # Switching the strategy is allowed with open positions: they are then
             # protected and sold by the new strategy's exit rules. Only an order in
@@ -459,6 +461,10 @@ class AutoTrader:
             return "HMA " + arrow(ev.get("hma_rising"), "zelená", "červená")
         if key == "T3":
             return "T3 " + arrow(ev.get("t3_bull"), "modrá", "červená")
+        if key == "SWING_FIB":
+            if ev.get("sf_pending"):
+                return "čaká limit na dne"
+            return "padá – čaká na dno" if ev.get("sf_falling") else "čaká na pád"
         if key == "TREND_PULLBACK":
             return ("trend " + arrow(ev.get("tp_pair_up"), "rastie", "padá") + " · BTC "
                     + arrow(ev.get("tp_btc_up"), "rastie", "padá"))
@@ -493,6 +499,8 @@ class AutoTrader:
                 "hma_turned": ev.get("hma_turned"), "sar_bull": ev.get("sar_bull"),
                 "sar_value": ev.get("sar_value"), "sar_turned": ev.get("sar_turned"),
                 "t3_bull": ev.get("t3_bull"),
+                "sf_pending": ev.get("sf_pending"), "sf_falling": ev.get("sf_falling"),
+                "sf_limit": ev.get("sf_limit"), "sf_tp": ev.get("sf_tp"),
             })
         except Exception as exc:
             row.update({"signal": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:200]})
@@ -602,7 +610,7 @@ class AutoTrader:
                 "ask": _decimal(row.get("askPx"), "askPx")}
 
     def _latest_confirmed_candle(self, instrument: str) -> dict | None:
-        payload = self.okx.get_candles(instrument, self.config.timeframe, 5)
+        payload = self._candle_reader(instrument, self.config.timeframe, 5)
         for row in payload.get("data") or []:  # OKX returns newest first.
             if len(row) > 8 and str(row[8]) == "1":
                 return {"timestamp_ms": int(row[0]), "high": row[2], "low": row[3],
@@ -652,6 +660,16 @@ class AutoTrader:
         # the DEMO offers priced like the real market, the rest is cancelled.
         base = min(demo_ask, live_ask) if live_ask > 0 else demo_ask
         return _floor(base * (HUNDRED + slip) / HUNDRED, _decimal(rules.get("tickSz"), "tickSz"))
+
+    def _limit_entry_price(self, instrument: str, rules: dict, price: Decimal, limit_price) -> Decimal | None:
+        """A strategy buy limit (Swing Fib): never pay more than the limit.
+
+        None while the LIVE ask is still above the limit (no order, no attempt used).
+        """
+        limit = _floor(_decimal(limit_price, "limit"), _decimal(rules.get("tickSz"), "tickSz"))
+        if limit <= 0 or self._book(instrument)["ask"] > limit:
+            return None
+        return min(price, limit)
 
     # ----------------------------------------------------------------- orders
     def _submit(self, *, instrument: str, side: str, size: Decimal, price: Decimal,
@@ -792,7 +810,7 @@ class AutoTrader:
                 return "", ""
             bid = self._book(instrument)["bid"]
             if live_stop is not None and bid <= Decimal(str(live_stop)):
-                return "LIVE_STOP", str(decision.get("candle_ts") or "")
+                return str(decision.get("live_stop_reason") or "LIVE_STOP"), str(decision.get("candle_ts") or "")
             if live_exit is not None and bid <= Decimal(str(live_exit)):
                 # The indicator already turned red on the still-forming candle.
                 return str(decision.get("live_exit_reason") or "LIVE_EXIT"), str(decision.get("candle_ts") or "")
@@ -1004,7 +1022,8 @@ class AutoTrader:
         return result
 
     def _candle_reader(self, instrument: str, bar: str, limit: int) -> dict:
-        return self.okx.get_candles(instrument, okx_bar(bar), limit)
+        from botko_engine.strategy.candles45 import read_candles
+        return read_candles(lambda i, b, n: self.okx.get_candles(i, okx_bar(b), n), instrument, bar, limit)
 
     def market_filter_status(self) -> dict[str, Any]:
         """Filter settings plus the last known BTC state (refreshed at most once a minute)."""
@@ -1206,7 +1225,8 @@ class AutoTrader:
             coin_state = states.get(coin) or {}
             if not candle_ts or coin_state.get("last_buy_attempt_candle") == candle_ts:
                 continue
-            if not self._signal_is_fresh(candle_ts):
+            limit_price = evaluation.get("limit_price")
+            if limit_price is None and not self._signal_is_fresh(candle_ts):
                 errors[instrument] = "BUY signál prišiel neskoro po zatvorení sviečky; preskočený."
                 signals[instrument].update({"signal": "BLOCKED",
                                             "block_reason": "Signál je starý – nákup by bol za inú cenu"})
@@ -1216,6 +1236,13 @@ class AutoTrader:
                 # Checked before the attempt is recorded: the next cycle retries while
                 # the signal is still fresh and the DEMO book may have come back to LIVE.
                 price = self._entry_price(instrument, rules)
+                if limit_price is not None:
+                    price = self._limit_entry_price(instrument, rules, price, limit_price)
+                    if price is None:
+                        # The live price is above the strategy's buy limit: keep waiting.
+                        signals[instrument].update({"signal": "WAIT",
+                                                    "block_reason": "Cena je ešte nad nákupným limitom"})
+                        continue
             except ValueError as exc:
                 errors[instrument] = f"BUY zamietnutý pred odoslaním: {exc}"[:300]
                 signals[instrument].update({"signal": "BLOCKED", "block_reason": str(exc)[:200]})

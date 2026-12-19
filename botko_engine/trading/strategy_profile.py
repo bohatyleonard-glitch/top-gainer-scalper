@@ -25,12 +25,15 @@ from botko_engine.strategy.market_filter import FILTER_INDICATORS, FILTER_TIMEFR
 from botko_engine.strategy.trend import (
     CANDLE_TYPES, HTF_CHOICES, T3_SIGNALS, HmaSettings, PsarSettings, T3Settings, TrendPullbackSettings,
 )
+from botko_engine.strategy.swing_fib import BUF_MODES as SF_BUF_MODES, SwingFibSettings
 from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
 PROFILE_KEY = "strategy_profile_v1"
 HISTORY_KEY = "strategy_profile_history_v1"
 HISTORY_LIMIT = 20
-TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1H", "2H", "4H")
+TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "45m", "1H", "2H", "4H")
+# 45m is built from 15m candles; only Swing Fib uses it.
+SWING_ONLY_TIMEFRAMES = ("45m",)
 
 # Recommended starting values per strategy (owner-requested defaults). Selecting a
 # strategy in the dashboard pre-fills these; the owner can change and save anything.
@@ -80,11 +83,18 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
         "tp_max_sl_pct": "4", "tp_trail_r": "1", "tp_atr_len": 14, "tp_atr_mult": "4",
         "tp_exit_on_trend_end": True,
     },
+    "SWING_FIB": {
+        "timeframe": "45m", "sf_candle_type": "normal", "sf_rev_pct": "3", "sf_min_leg_pct": "4",
+        "sf_max_leg_pct": "0", "sf_body_top": True, "sf_fib_tp_pct": "45", "sf_sl_pct": "1",
+        "sf_buf_mode": "AUTO", "sf_buf_pct": "0.5", "sf_buf_5m": "0.2", "sf_buf_15m": "0.3",
+        "sf_buf_30m": "0.4", "sf_buf_45m": "0.5", "sf_buf_1h": "0.6", "sf_buf_2h": "0.8", "sf_buf_4h": "1",
+        "sf_wait_bars": 20, "sf_lock_enabled": True, "sf_trail_pct": "1",
+    },
 }
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
 LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3", "SWING_FIB")
 
 
 def _dec(value: Any, name: str, low: str, high: str) -> str:
@@ -232,6 +242,26 @@ class StrategyProfile:
     tp_atr_len: int = 14
     tp_atr_mult: str = "4"
     tp_exit_on_trend_end: bool = True
+    # Swing Fib 45: buy the return to a confirmed swing low, sell at the Fib level
+    sf_candle_type: str = "normal"
+    sf_rev_pct: str = "3"
+    sf_min_leg_pct: str = "4"
+    sf_max_leg_pct: str = "0"
+    sf_body_top: bool = True
+    sf_fib_tp_pct: str = "45"
+    sf_sl_pct: str = "1"
+    sf_buf_mode: str = "AUTO"
+    sf_buf_pct: str = "0.5"
+    sf_buf_5m: str = "0.2"
+    sf_buf_15m: str = "0.3"
+    sf_buf_30m: str = "0.4"
+    sf_buf_45m: str = "0.5"
+    sf_buf_1h: str = "0.6"
+    sf_buf_2h: str = "0.8"
+    sf_buf_4h: str = "1"
+    sf_wait_bars: int = 20
+    sf_lock_enabled: bool = True
+    sf_trail_pct: str = "1"
     # Market filter (all strategies): buy only while BTC is above its EMA / its HMA rises.
     mf_enabled: bool = False
     mf_timeframe: str = "1H"
@@ -309,13 +339,16 @@ class StrategyProfile:
             raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
         strategy = str(merged["strategy"]).strip().upper()
         if strategy not in STRATEGIES:
-            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR, HMA, TREND_PULLBACK alebo T3.")
+            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR, HMA, TREND_PULLBACK, T3 alebo SWING_FIB.")
+        if timeframe in SWING_ONLY_TIMEFRAMES and strategy != "SWING_FIB":
+            raise ValueError("Timeframe 45m (zložený z 15m sviečok) je iba pre stratégiu Swing Fib 45.")
         choices = {}
         for key, allowed, label in (("hma_filter_source", SOURCES, "HMA filter zdroj"),
                                     ("hma_source", SOURCES, "HMA zdroj"),
                                     ("sar_candle_type", CANDLE_TYPES, "SAR sviečky"),
                                     ("hma_candle_type", CANDLE_TYPES, "HMA sviečky"),
-                                    ("t3_candle_type", CANDLE_TYPES, "T3 sviečky")):
+                                    ("t3_candle_type", CANDLE_TYPES, "T3 sviečky"),
+                                    ("sf_candle_type", CANDLE_TYPES, "Swing Fib sviečky")):
             value = str(merged[key]).strip().lower()
             if value not in allowed:
                 raise ValueError(f"{label}: povolené je {', '.join(allowed)}.")
@@ -326,6 +359,9 @@ class StrategyProfile:
         tp_htf = {"1h": "1H", "2h": "2H", "4h": "4H"}.get(str(merged["tp_htf"]).strip(), str(merged["tp_htf"]).strip())
         if tp_htf not in HTF_CHOICES:
             raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
+        sf_buf_mode = str(merged["sf_buf_mode"]).strip().upper()
+        if sf_buf_mode not in SF_BUF_MODES:
+            raise ValueError("Swing Fib: nákup nad dnom musí byť AUTO alebo MANUAL.")
         mf_tf = {"1h": "1H", "4h": "4H"}.get(str(merged["mf_timeframe"]).strip(), str(merged["mf_timeframe"]).strip())
         if mf_tf not in FILTER_TIMEFRAMES:
             raise ValueError("Filter trhu: timeframe musí byť 15m, 30m, 1H alebo 4H.")
@@ -399,6 +435,24 @@ class StrategyProfile:
             tp_atr_len=_int(merged["tp_atr_len"], "ATR dĺžka", 2, 100),
             tp_atr_mult=_dec(merged["tp_atr_mult"], "Posuvný stop ATR ×", "0.5", "10"),
             tp_exit_on_trend_end=_bool(merged["tp_exit_on_trend_end"]),
+            sf_rev_pct=_dec(merged["sf_rev_pct"], "Swing Fib: odraz (%)", "0.5", "20"),
+            sf_min_leg_pct=_dec(merged["sf_min_leg_pct"], "Swing Fib: najmenší pád (%)", "1", "50"),
+            sf_max_leg_pct=_dec(merged["sf_max_leg_pct"], "Swing Fib: najväčší pád (%)", "0", "90"),
+            sf_body_top=_bool(merged["sf_body_top"]),
+            sf_fib_tp_pct=_dec(merged["sf_fib_tp_pct"], "Swing Fib: cieľová Fib hladina (%)", "10", "100"),
+            sf_sl_pct=_dec(merged["sf_sl_pct"], "Swing Fib: stop pod dnom (%)", "0.1", "10"),
+            sf_buf_mode=sf_buf_mode,
+            sf_buf_pct=_dec(merged["sf_buf_pct"], "Swing Fib: nákup nad dnom (%)", "0", "5"),
+            sf_buf_5m=_dec(merged["sf_buf_5m"], "Swing Fib: nákup nad dnom 5m (%)", "0", "5"),
+            sf_buf_15m=_dec(merged["sf_buf_15m"], "Swing Fib: nákup nad dnom 15m (%)", "0", "5"),
+            sf_buf_30m=_dec(merged["sf_buf_30m"], "Swing Fib: nákup nad dnom 30m (%)", "0", "5"),
+            sf_buf_45m=_dec(merged["sf_buf_45m"], "Swing Fib: nákup nad dnom 45m (%)", "0", "5"),
+            sf_buf_1h=_dec(merged["sf_buf_1h"], "Swing Fib: nákup nad dnom 1h (%)", "0", "5"),
+            sf_buf_2h=_dec(merged["sf_buf_2h"], "Swing Fib: nákup nad dnom 2h (%)", "0", "5"),
+            sf_buf_4h=_dec(merged["sf_buf_4h"], "Swing Fib: nákup nad dnom 4h (%)", "0", "5"),
+            sf_wait_bars=_int(merged["sf_wait_bars"], "Swing Fib: čakanie limitu (sviečky)", 1, 200),
+            sf_lock_enabled=_bool(merged["sf_lock_enabled"]),
+            sf_trail_pct=_dec(merged["sf_trail_pct"], "Swing Fib: posuvný stop (%)", "0.1", "20"),
             vf_mode=vf_mode,
             vf_fast_len=_int(merged["vf_fast_len"], "Rýchla dĺžka objemu", 1, 100),
             vf_slow_len=_int(merged["vf_slow_len"], "Pomalá dĺžka objemu", 2, 200),
@@ -461,6 +515,7 @@ class StrategyProfile:
         if Decimal(self.tp_min_sl_pct) > Decimal(self.tp_max_sl_pct):
             raise ValueError("Trend + pokles: najmenší stop-loss musí byť menší ako najväčší.")
         self.trend_pullback_settings()
+        self.swing_fib_settings()
         if (self.vf_use_trailing_tp
                 and Decimal(self.vf_ttp_callback_pct) >= Decimal(self.vf_ttp_trigger_pct)):
             raise ValueError("Objem + Fib: odstup trailing TP musí byť menší ako jeho aktivácia.")
@@ -572,6 +627,20 @@ class StrategyProfile:
             min_sl_pct=float(self.tp_min_sl_pct), max_sl_pct=float(self.tp_max_sl_pct),
             trail_r=float(self.tp_trail_r), atr_len=self.tp_atr_len, atr_mult=float(self.tp_atr_mult),
             exit_on_trend_end=self.tp_exit_on_trend_end,
+        )
+        settings.validate()
+        return settings
+
+    def swing_fib_settings(self) -> SwingFibSettings:
+        settings = SwingFibSettings(
+            candle_type=self.sf_candle_type, rev_pct=float(self.sf_rev_pct),
+            min_leg_pct=float(self.sf_min_leg_pct), max_leg_pct=float(self.sf_max_leg_pct),
+            body_top=self.sf_body_top, fib_tp_pct=float(self.sf_fib_tp_pct), sl_pct=float(self.sf_sl_pct),
+            buf_mode=self.sf_buf_mode, buf_pct=float(self.sf_buf_pct),
+            buf_5m=float(self.sf_buf_5m), buf_15m=float(self.sf_buf_15m), buf_30m=float(self.sf_buf_30m),
+            buf_45m=float(self.sf_buf_45m), buf_1h=float(self.sf_buf_1h), buf_2h=float(self.sf_buf_2h),
+            buf_4h=float(self.sf_buf_4h), wait_bars=self.sf_wait_bars, lock_enabled=self.sf_lock_enabled,
+            trail_pct=float(self.sf_trail_pct),
         )
         settings.validate()
         return settings
