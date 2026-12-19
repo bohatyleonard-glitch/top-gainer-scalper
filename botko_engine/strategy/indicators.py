@@ -194,3 +194,30 @@ def parse_okx_candles(rows: list) -> list[dict]:
         except (TypeError, ValueError, IndexError):
             continue
     return sorted(out, key=lambda c: c["ts"])
+
+
+def adx(highs: list[float], lows: list[float], closes: list[float], length: int) -> list[float | None]:
+    """ta.adx (Wilder's DMI): trend strength 0-100, None while warming up.
+
+    Under ~20 the market moves sideways (no trend), above ~25 it trends.
+    """
+    n = len(closes)
+    plus_dm: list[float | None] = [None] * n
+    minus_dm: list[float | None] = [None] * n
+    tr: list[float | None] = [None] * n
+    for i in range(1, n):
+        up, down = highs[i] - highs[i - 1], lows[i - 1] - lows[i]
+        plus_dm[i] = up if up > down and up > 0 else 0.0
+        minus_dm[i] = down if down > up and down > 0 else 0.0
+        prev = closes[i - 1]
+        tr[i] = max(highs[i] - lows[i], abs(highs[i] - prev), abs(lows[i] - prev))
+    s_tr, s_plus, s_minus = rma(tr, length), rma(plus_dm, length), rma(minus_dm, length)
+    dx: list[float | None] = []
+    for t, p, m in zip(s_tr, s_plus, s_minus):
+        if t is None or p is None or m is None or t <= 0:
+            dx.append(None)
+            continue
+        di_plus, di_minus = 100 * p / t, 100 * m / t
+        total = di_plus + di_minus
+        dx.append(100 * abs(di_plus - di_minus) / total if total > 0 else 0.0)
+    return rma(dx, length)

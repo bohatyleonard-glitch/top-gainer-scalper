@@ -64,7 +64,8 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
            exits: ExitManager | None = None, fee_pct: float = DEFAULT_FEE_PCT,
            warmup: int = WINDOW - 1, yield_every: int = 0,
            feeds: dict[tuple[str, str], list[list]] | None = None, keep_trades: bool = False,
-           market_filter=None, tick: Callable[[], None] | None = None) -> dict[str, Any]:
+           market_filter=None, tick: Callable[[], None] | None = None,
+           chop_filter=None) -> dict[str, Any]:
     """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only.
 
     ``feeds`` holds other candle series a strategy reads, keyed (instrument, bar);
@@ -163,6 +164,11 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
                 and not market_filter.check(reader)["ok"]:
             filtered += 1
             continue
+        if ev.get("buy") and chop_filter is not None and chop_filter.enabled:
+            from botko_engine.strategy import chop_filter as chop
+            if not chop.check(chop_filter, reader, instrument, tf)["ok"]:
+                filtered += 1
+                continue
         if ev.get("buy"):
             entry = nxt["open"]
             pos = _Open(entry=entry, cost_price=entry * (1 + fee), opened_ms=nxt["ts"],
@@ -209,7 +215,8 @@ def summarize(trades: list[dict], open_trade: dict | None = None) -> dict[str, A
 def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], timeframe: str, *,
         exit_settings=None, fee_pct: float = DEFAULT_FEE_PCT, progress: Callable[[int, int], None] | None = None,
         yield_every: int = 25, feeds: dict[tuple[str, str], list[list]] | None = None,
-        market_filter_settings=None, tick: Callable[[], None] | None = None) -> dict[str, Any]:
+        market_filter_settings=None, tick: Callable[[], None] | None = None,
+        chop_filter_settings=None) -> dict[str, Any]:
     """Replay every strategy on every pair and rank them (the advisor)."""
     results: dict[str, dict[str, dict]] = {}
     sim_trades: dict[str, list[dict]] = {}
@@ -227,7 +234,9 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
                     mf = MarketFilter(copy.deepcopy(market_filter_settings), cache_sec=0)
                 r = replay(instrument, candles, factory(), timeframe, exits=exits,
                            fee_pct=fee_pct, yield_every=yield_every, feeds=feeds,
-                           market_filter=mf, tick=tick, keep_trades=True)
+                           market_filter=mf, tick=tick, keep_trades=True,
+                           chop_filter=chop_filter_settings if chop_filter_settings is not None
+                           and chop_filter_settings.enabled else None)
                 sim_trades.setdefault(key, []).extend(sim_rows(instrument, r))
                 r.pop("all_trades", None)
                 r.pop("open_position", None)

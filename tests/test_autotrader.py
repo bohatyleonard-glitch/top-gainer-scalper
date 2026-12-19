@@ -243,6 +243,22 @@ class AutoTraderTests(unittest.TestCase):
         self.rsi = (34.0, 36.0)
         self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
 
+    def test_chop_filter_blocks_buys_and_reports_status(self):
+        from botko_engine.strategy.chop_filter import ChopFilterSettings
+        trader, _ = self.make_trader()
+        trader.enable()
+        # Fake candles are flat: no trend (no ADX) = no buy.
+        trader.chop_filter = ChopFilterSettings(enabled=True)
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("píle", result["signals"][PAIR]["block_reason"])
+        self.assertTrue(trader.status()["chop_filter"]["enabled"])
+        trader.chop_filter = ChopFilterSettings(enabled=False)
+        self.next_candle()
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+
     def test_compound_interest_sets_amount_and_parallel(self):
         from botko_engine.trading import compound
         trader, _ = self.make_trader()

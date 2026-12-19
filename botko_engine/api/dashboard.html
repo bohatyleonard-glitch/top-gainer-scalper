@@ -417,7 +417,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
      <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
     </div>
     <div id="bt-out" style="display:none">
-     <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th></tr></thead><tbody id="bt-strats"></tbody></table></div>
+     <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th><th></th></tr></thead><tbody id="bt-strats"></tbody></table></div>
      <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th><th class="r">TREND</th><th class="r">T3</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
      <div class="pb sim-box"><div class="sim-title">💰 SIMULÁCIA ÚČTU – koľko by si mal na konci obdobia</div>
       <div class="sim-row">
@@ -496,6 +496,9 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
         <div class="field"><label for="sp-mf_timeframe">FILTER TRHU · TIMEFRAME</label><select id="sp-mf_timeframe"><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option><option value="4H">4H</option></select><div class="hint" id="h-mf_timeframe"></div></div>
         <div class="field"><label for="sp-mf_indicator">FILTER TRHU · ČIARA</label><select id="sp-mf_indicator"><option value="EMA">EMA – cena BTC nad priemerom</option><option value="HMA">HMA – čiara BTC je zelená (rastie)</option></select><div class="hint" id="h-mf_indicator"></div></div>
         <div class="field"><label for="sp-mf_ema_len">FILTER TRHU · DĹŽKA ČIARY</label><input id="sp-mf_ema_len" type="number" min="5" max="200" step="1"><div class="hint" id="h-mf_ema_len"></div></div>
+        <div class="field full"><label class="chk"><input type="checkbox" id="sp-cf_enabled">POISTKA PROTI PÍLE: nekupovať, keď token ide do strany (ADX)</label><div class="hint" id="h-cf_enabled">Platí pre všetky stratégie. Pred každým nákupom bot zmeria silu trendu tokenu; keď je slabá (trh ide hore-dole na mieste), nekúpi. Predaje to neovplyvní.</div></div>
+        <div class="field"><label for="sp-cf_len">POISTKA PROTI PÍLE · DĹŽKA ADX</label><input id="sp-cf_len" type="number" min="5" max="50" step="1"><div class="hint" id="h-cf_len"></div></div>
+        <div class="field"><label for="sp-cf_min_adx">POISTKA PROTI PÍLE · HRANICA ADX</label><input id="sp-cf_min_adx" type="number" min="5" max="60" step="1"><div class="hint" id="h-cf_min_adx"></div></div>
        </div>
        <div class="lock" id="sp-lock">Timeframe a režim nákupu sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
        <div class="help" id="sp-switch-note" style="display:none">Stratégiu môžeš prepnúť aj teraz: otvorené pozície potom stráži a predá nová stratégia (jej stop-loss a pravidlá predaja).</div>
@@ -702,6 +705,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
       <dt>Pauza nákupov</dt><dd id="auto-paused">—</dd>
       <dt>Filter trhu</dt><dd id="auto-mf">—</dd>
+      <dt>Poistka proti píle</dt><dd id="auto-cf">—</dd>
       <dt>Dnes (denný limit)</dt><dd id="auto-daily">—</dd>
       <dt>Telegram</dt><dd><span id="auto-tg">—</span> <button class="btn sm" onclick="telegramTest()" style="margin-left:6px">TEST ✉</button></dd>
      </dl>
@@ -983,7 +987,9 @@ async function jobControl(job,action){
  try{const st=await getJSON('/api/'+job+'/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
   if(job==='backtest'){renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,1500);}else{renderOptimizer(st);clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,1500);}}
  catch(e){$(job==='backtest'?'bt-msg':'op-msg').textContent='Nepodarilo sa: '+e.message;}}
+let btData=null;
 function renderBacktest(st){
+ btData=st;
  const run=jobButtons('bt',st);
  if(st.status==='paused')$('bt-msg').textContent='⏸ Pozastavené · '+(st.done||0)+' / '+(st.total||0)+'. Klikni ▶ POKRAČOVAŤ alebo ✖ ZRUŠIŤ.';
  else if(run)$('bt-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · môžeš pokojne robiť niečo iné.';
@@ -991,13 +997,14 @@ function renderBacktest(st){
  else if(st.status==='error'){$('bt-msg').textContent='Vyhodnotenie zlyhalo: '+(st.error||'neznáma chyba');}
  if(st.status!=='done'||!st.result){if(!run&&st.status!=='error')$('bt-out').style.display='none';return;}
  const r=st.result;$('bt-out').style.display='';
- $('bt-meta').textContent=st.days+' dní · '+st.timeframe+(st.market_filter?' · filter: '+st.market_filter:'')+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
+ $('bt-meta').textContent=st.days+' dní · '+st.timeframe+(st.market_filter?' · filter: '+st.market_filter:'')+(st.chop_filter?' · poistka proti píle: '+st.chop_filter:'')+' · '+new Date(st.finished_at_ms).toLocaleString('sk-SK');
  $('bt-msg').textContent='Hotovo. Výsledky sú v percentách z jedného obchodu (napr. 100 USDC → +1 % = +1 USDC), po poplatkoch '+st.fee_pct+' % pri nákupe aj predaji.';
  const sb=$('bt-strats');sb.innerHTML='';
  (r.strategies||[]).forEach((x,i)=>{const tr=document.createElement('tr');
   const c=document.createElement('td');c.appendChild(badge((STRAT_SHORT[x.strategy]||x.strategy)+(i===0&&x.total_pct>0?' ★':''),x.total_pct>0?'b-buy':'b-wait'));tr.appendChild(c);
   tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
   tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));
+  if(st.profile&&Object.keys(st.profile).length){const b=document.createElement('button');b.className='btn sm'+(i===0&&x.total_pct>0?' go':'');b.textContent='POUŽIŤ';b.onclick=()=>btApply(x.strategy);tr.appendChild(tdNode(b));}else tr.appendChild(td(''));
   if(x.filtered_buys)tr.title='Filter trhu zablokoval '+x.filtered_buys+' nákupov';sb.appendChild(tr);});
  simFill('bt',(r.strategies||[]).map(x=>({value:x.strategy,text:(SP_STRAT[x.strategy]||STRAT_SHORT[x.strategy]||x.strategy)+' · '+signed(x.total_pct,' %')})));
  const ab=$('bt-advice');ab.innerHTML='';const rowsBy={};((scanData&&scanData.rows)||[]).forEach(x=>rowsBy[x.instrument]=x);
@@ -1096,6 +1103,7 @@ async function loadAutoTrader(){
    else if(mf.ok===true||mf.up===true){el.textContent=(mf.label||'zapnutý')+' · ✓ BTC rastie, nakupuje';el.className='up';}
    else if(mf.up===false){el.textContent=(mf.label||'zapnutý')+' · ✗ BTC padá, nové nákupy stoja';el.className='warn';}
    else{el.textContent=(mf.label||'zapnutý')+' · čakám na dáta';el.className='muted';}}
+  {const cf=d.chop_filter||{};const el=$('auto-cf');el.textContent=cf.enabled?('zapnutá · '+(cf.label||'')+' · pri slabom trende nekupuje'):'vypnutá';el.className=cf.enabled?'up':'muted';}
   $('auto-state').textContent=on?'ON':'OFF';$('auto-state').className='v '+(on?'up':'warn');
   $('auto-big').textContent=on?'ON':'OFF';$('auto-big').className='big '+(on?'up':'warn');
   if(!d.available){$('auto-sub').textContent='Nedostupný';$('auto-state-hint').textContent='Auto-trader nie je dostupný';
@@ -1188,7 +1196,7 @@ function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.locatio
 function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
 
 
-const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',mf_enabled:'Filter trhu',mf_timeframe:'Filter trhu timeframe',mf_ema_len:'Filter trhu dĺžka čiary',mf_indicator:'Filter trhu čiara',sar_take_profit_enabled:'SAR predaj pri zisku zapnutý',sar_take_profit_pct:'SAR predaj pri zisku',hma_take_profit_enabled:'HMA predaj pri zisku zapnutý',hma_take_profit_pct:'HMA predaj pri zisku',t3_take_profit_enabled:'T3 predaj pri zisku zapnutý',t3_take_profit_pct:'T3 predaj pri zisku',
+const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',mf_enabled:'Filter trhu',mf_timeframe:'Filter trhu timeframe',mf_ema_len:'Filter trhu dĺžka čiary',mf_indicator:'Filter trhu čiara',cf_enabled:'Poistka proti píle',cf_len:'Poistka proti píle dĺžka ADX',cf_min_adx:'Poistka proti píle hranica ADX',sar_take_profit_enabled:'SAR predaj pri zisku zapnutý',sar_take_profit_pct:'SAR predaj pri zisku',hma_take_profit_enabled:'HMA predaj pri zisku zapnutý',hma_take_profit_pct:'HMA predaj pri zisku',t3_take_profit_enabled:'T3 predaj pri zisku zapnutý',t3_take_profit_pct:'T3 predaj pri zisku',
  rsi_len:'Dĺžka RSI',rsi_buy1_enabled:'Zóna 1 zapnutá',rsi_buy1_level:'Zóna 1',rsi_buy2_enabled:'Zóna 2 zapnutá',rsi_buy2_level:'Zóna 2',
  rsi_buy3_enabled:'Zóna 3 zapnutá',rsi_buy3_level:'Zóna 3',rsi_sell_exit_enabled:'Predaj pri RSI zapnutý',rsi_sell_level:'Predaj pri RSI',
  rsi_smooth_enabled:'Vyhladzovanie',rsi_smooth_type:'Typ vyhladzovania',rsi_smooth_len:'Dĺžka vyhladzovania',candle_type:'Heikin-Ashi sviečky',
@@ -1381,6 +1389,18 @@ function optApply(i){
   +' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU – uloží sa všetko naraz.','info');
  const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
 }
+function btApply(strategy){
+ // Fill exactly what the advisor tested: the saved settings at test time, this strategy, the test timeframe.
+ const st=btData,p=(st&&st.profile)||{};if(!spData||!Object.keys(p).length)return;
+ if($('sp-strategy').disabled){alert('Stratégiu teraz nejde zmeniť – vybavuje sa objednávka. Skús o 20 sekúnd.');return;}
+ const vals={...p,strategy,timeframe:st.timeframe};['instruments','order_usdc','max_parallel_trades'].forEach(k=>delete vals[k]);
+ const skipped=spFill(vals);opPending=null;spDirty=true;spHints();
+ spAlert('Vyplnené presne podľa vyhodnotenia: '+(SP_STRAT[strategy]||strategy)+' · '+st.timeframe
+  +(st.market_filter?' · filter trhu '+st.market_filter:' · filter trhu VYP')+(st.chop_filter?' · poistka proti píle '+st.chop_filter:'')
+  +'. Páry a sumu nechávam tvoje.'+(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')
+  +' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU.','info');
+ const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
+}
 function renderOptimizer(st){
  opData=st;const run=jobButtons('op',st);
  if(st.status==='paused')$('op-msg').textContent='⏸ Pozastavené · '+(st.done||0)+' / '+(st.total||0)+'. Klikni ▶ POKRAČOVAŤ alebo ✖ ZRUŠIŤ.';
@@ -1495,6 +1515,9 @@ const TIPS={
  'sp-mf_enabled':'BTC poistka: keď BTC padá, bot nové nákupy nerobí (väčšina tokenov ide s BTC). Otvorené pozície stráži a predáva ďalej.',
  'sp-mf_timeframe':'Na akých sviečkach sa sleduje BTC. 4H = veľký trend (menej stopiek, pomalšia reakcia). 15m = rýchla reakcia, ale viac falošných stopiek.',
  'sp-mf_indicator':'EMA: BTC musí byť nad svojím priemerom. HMA: čiara HMA na BTC musí byť zelená (rásť).',
+ 'sp-cf_enabled':'Poistka proti píle: pred každým nákupom bot zmeria, či má token naozaj trend (ukazovateľ ADX). Keď ide cena len hore-dole na mieste, nekúpi – tam stratégie najviac strácajú. Predaje a otvorené pozície to neovplyvní.',
+ 'sp-cf_len':'Z koľkých sviečok sa sila trendu počíta. Bežne 14.',
+ 'sp-cf_min_adx':'Od akej sily trendu bot smie kúpiť. Pod 20 = trh ide do strany (nekupuje). 25 = prísnejšie, menej obchodov. Bežne 20.',
  'sp-mf_ema_len':'Dĺžka čiary pre BTC poistku (počet sviečok). Väčšie číslo = pomalšia, pokojnejšia čiara. Bežne 50.',
  'sp-rsi_len':'Z koľkých sviečok sa počíta RSI. Štandard je 14.',
  'sp-rsi_buy1_enabled':'Zapne nákup, keď RSI klesne pod túto hodnotu a otočí sa hore.',

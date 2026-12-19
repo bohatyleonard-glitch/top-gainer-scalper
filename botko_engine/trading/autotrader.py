@@ -177,6 +177,8 @@ class AutoTrader:
         self._cycle_lock = threading.Lock()
         from botko_engine.strategy.market_filter import MarketFilter
         self.market_filter = MarketFilter(clock=lambda: self.clock())
+        from botko_engine.strategy.chop_filter import ChopFilterSettings
+        self.chop_filter = ChopFilterSettings()
         self._rules_cache: dict[str, tuple[float, dict]] = {}
         self.last_status: dict[str, Any] = {"state": "starting"}
         self.last_scan: dict[str, Any] = {"updated_at_ms": None, "rows": []}
@@ -279,6 +281,7 @@ class AutoTrader:
             apex = profile.apex_settings(self.apex.settings)
             exits = profile.exit_settings()
             market_filter = profile.market_filter_settings()
+            chop_filter = profile.chop_filter_settings()
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
                       (("PSAR", "psar_settings"), ("HMA", "hma_settings"),
@@ -307,6 +310,7 @@ class AutoTrader:
                 self.strategies[key].settings = settings
             self.exits.settings = exits
             self.market_filter.settings = market_filter
+            self.chop_filter = chop_filter
         finally:
             self._cycle_lock.release()
 
@@ -986,6 +990,8 @@ class AutoTrader:
             "daily_loss": self.daily_loss_status(),
             "paused": self.paused(),
             "market_filter": self.market_filter_status(),
+            "chop_filter": {"enabled": bool(self.chop_filter.enabled), "length": int(self.chop_filter.length),
+                            "min_adx": float(self.chop_filter.min_adx), "label": self.chop_filter.label()},
             "compound": self.compound_status(),
             "mode": "DEMO",
             "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
@@ -1133,6 +1139,12 @@ class AutoTrader:
                 market = self.market_filter.check(self._candle_reader)
                 if not market["ok"]:
                     signals[instrument].update({"signal": "BLOCKED", "block_reason": market["reason"]})
+                    continue
+            if self.chop_filter.enabled:
+                from botko_engine.strategy import chop_filter
+                chop = chop_filter.check(self.chop_filter, self._candle_reader, instrument, self.config.timeframe)
+                if not chop["ok"]:
+                    signals[instrument].update({"signal": "BLOCKED", "block_reason": chop["reason"]})
                     continue
             daily = self.daily_loss_status()
             if daily.get("blocked"):
