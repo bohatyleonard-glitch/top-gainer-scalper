@@ -80,3 +80,15 @@ class MarketFilter4hHmaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OptimizerCandidatesTakeProfitTests(unittest.TestCase):
+    def test_every_candidate_states_its_take_profit(self):
+        # "POUŽIŤ" fills recommended + candidate settings: a variant without
+        # take-profit must switch it OFF, exactly as it was tested.
+        from botko_engine.backtest.optimizer import candidates
+        for c in candidates("30m", ("HMA", "T3", "PSAR")):
+            key = {"HMA": "hma", "T3": "t3", "PSAR": "sar"}[c["strategy"]] + "_take_profit_enabled"
+            with self.subTest(c["id"]):
+                self.assertIn(key, c["settings"])
+                self.assertEqual(c["settings"][key], "zisk" in c["label"])
