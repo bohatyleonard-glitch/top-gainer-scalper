@@ -85,6 +85,10 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
     ],
 }
 
+CHOP_LEN = 14          # "poistka proti píle" tested by the optimizer: ADX(14) of the pair >= 20
+CHOP_MIN_ADX = 20
+MAX_ROWS = 150
+
 _CLASSES = {"VOLUME_FIB": (VolumeFibStrategy, "volume_fib_settings"), "PSAR": (PsarStrategy, "psar_settings"),
             "HMA": (HmaStrategy, "hma_settings"), "T3": (T3Strategy, "t3_settings"), "TREND_PULLBACK": (TrendPullbackStrategy, "trend_pullback_settings")}
 
@@ -161,10 +165,12 @@ def score(candidate: dict[str, Any], per_pair: dict[str, list[dict]], split_ms: 
 def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None = None, fee_pct: float = 0.1,
              strategies: tuple[str, ...] | None = None, progress: Callable[[int, int], None] | None = None,
              yield_every: int = 25, filters: dict | None = None,
-             tick: Callable[[], None] | None = None) -> dict[str, Any]:
+             tick: Callable[[], None] | None = None, chop: dict | None = None) -> dict[str, Any]:
     """``filters``: {label: TrendSeries} of BTC. Every candidate is also scored
     "with market filter": the same trades minus those opened while BTC was not
-    up (a fast what-if; the live filter blocks exactly those buys)."""
+    up (a fast what-if; the live filter blocks exactly those buys).
+    ``chop``: {pair: AdxSeries}; every row is also scored with the chop filter
+    ("poistka proti píle": no buy while the pair's ADX is under the limit)."""
     cands = candidates(timeframe, strategies)
     starts = [int(c[min(WINDOW, len(c) - 1)][0]) for c in data.values() if c]
     ends = [int(c[-1][0]) for c in data.values() if c]
@@ -192,27 +198,44 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
             done += 1
             if progress:
                 progress(done, total)
-        base = {**cand, "settings": {**cand["settings"], "mf_enabled": False}}
-        row = score(base, per_pair, split_ms)
-        row["errors"] = errors
-        row["market_filter"] = ""
-        results.append(row)
+        cand_sims = sims.get(cand["id"], [])
+        variants = [("", {"mf_enabled": False}, lambda t: True, "")]
         for tf, series in (filters or {}).items():
-            kept = {p: [t for t in ts if series.up_at(t["opened_ms"])] for p, ts in per_pair.items()}
             mf = {"mf_enabled": True, "mf_timeframe": getattr(series, "timeframe", tf),
                   "mf_ema_len": getattr(series, "length", 50), "mf_indicator": getattr(series, "indicator", "EMA")}
-            fcand = {**cand, "id": f"{cand['id']}|filter:{tf}", "label": f"{cand['label']} + filter trhu {tf}",
-                     "settings": {**cand["settings"], **mf}}
-            frow = score(fcand, kept, split_ms)
-            frow["errors"] = errors
-            frow["market_filter"] = tf
-            frow["blocked_trades"] = row["trades"] - frow["trades"]
-            sims[fcand["id"]] = [t for t in sims.get(cand["id"], []) if series.up_at(t["opened_ms"])]
-            results.append(frow)
+            variants.append((f" + filter trhu {tf}", mf, (lambda t, s=series: bool(s.up_at(t["opened_ms"]))), tf))
+        for suffix, mf, keep_market, tf in variants:
+            for with_chop in ((False, True) if chop else (False,)):
+                def keep(t, pair, keep_market=keep_market, with_chop=with_chop):
+                    if not keep_market(t):
+                        return False
+                    if not with_chop:
+                        return True
+                    value = chop[pair].at(t["opened_ms"]) if pair in chop else None
+                    return value is not None and value >= CHOP_MIN_ADX
+                kept = {p: [t for t in ts if keep(t, p)] for p, ts in per_pair.items()}
+                settings = {**cand["settings"], **mf, "cf_enabled": with_chop}
+                if with_chop:
+                    settings.update({"cf_len": CHOP_LEN, "cf_min_adx": str(CHOP_MIN_ADX)})
+                cid = cand["id"] + (f"|filter:{tf}" if tf else "") + ("|chop" if with_chop else "")
+                label = cand["label"] + suffix + (" + poistka proti píle" if with_chop else "")
+                row = score({**cand, "id": cid, "label": label, "settings": settings}, kept, split_ms)
+                row["errors"] = errors
+                row["market_filter"] = tf
+                row["chop_filter"] = with_chop
+                if tf or with_chop:
+                    row["blocked_trades"] = sum(len(ts) for ts in per_pair.values()) - row["trades"]
+                    sims[cid] = [t for t in cand_sims if keep(t, t.get("instrument", ""))]
+                results.append(row)
     # Verified first, then by total; a candidate that never traded says nothing and goes last.
     results.sort(key=lambda r: (r["verified"], r["trades"] > 0, r["total_pct"]), reverse=True)
     best_per_strategy = {}
     for r in results:
         best_per_strategy.setdefault(r["strategy"], r["id"])
+    scored = len(results)
+    # Keep the answer small (the dashboard polls it): the best rows plus the best of each strategy.
+    keep_ids = {r["id"] for r in results[:MAX_ROWS]} | set(best_per_strategy.values())
+    results = [r for r in results if r["id"] in keep_ids]
+    sims = {k: v for k, v in sims.items() if k in keep_ids}
     return {"candidates": results, "split_ms": split_ms, "best_per_strategy": best_per_strategy,
-            "tested": len(cands), "_trades": sims}
+            "tested": len(cands), "scored": scored, "_trades": sims}

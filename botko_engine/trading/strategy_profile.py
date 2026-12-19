@@ -20,6 +20,7 @@ from typing import Any
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
 from botko_engine.strategy.indicators import SOURCES
+from botko_engine.strategy.chop_filter import ChopFilterSettings
 from botko_engine.strategy.market_filter import FILTER_INDICATORS, FILTER_TIMEFRAMES, MarketFilterSettings
 from botko_engine.strategy.trend import (
     CANDLE_TYPES, HTF_CHOICES, T3_SIGNALS, HmaSettings, PsarSettings, T3Settings, TrendPullbackSettings,
@@ -236,6 +237,10 @@ class StrategyProfile:
     mf_timeframe: str = "1H"
     mf_ema_len: int = 50
     mf_indicator: str = "EMA"
+    # Chop filter (all strategies): no buys while the pair moves sideways (ADX of the pair).
+    cf_enabled: bool = False
+    cf_len: int = 14
+    cf_min_adx: str = "20"
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -372,6 +377,9 @@ class StrategyProfile:
             mf_enabled=_bool(merged["mf_enabled"]), mf_timeframe=mf_tf,
             mf_ema_len=_int(merged["mf_ema_len"], "Filter trhu – dĺžka čiary", 5, 200),
             mf_indicator=mf_indicator,
+            cf_enabled=_bool(merged["cf_enabled"]),
+            cf_len=_int(merged["cf_len"], "Poistka proti píle – dĺžka ADX", 5, 50),
+            cf_min_adx=_dec(merged["cf_min_adx"], "Poistka proti píle – hranica ADX", "5", "60"),
             sar_take_profit_enabled=_bool(merged["sar_take_profit_enabled"]),
             sar_take_profit_pct=_dec(merged["sar_take_profit_pct"], "SAR predaj pri zisku (%)", "0.2", "50"),
             hma_take_profit_enabled=_bool(merged["hma_take_profit_enabled"]),
@@ -549,6 +557,11 @@ class StrategyProfile:
     def market_filter_settings(self) -> MarketFilterSettings:
         settings = MarketFilterSettings(enabled=self.mf_enabled, timeframe=self.mf_timeframe,
                                         ema_len=self.mf_ema_len, indicator=self.mf_indicator)
+        settings.validate()
+        return settings
+
+    def chop_filter_settings(self) -> ChopFilterSettings:
+        settings = ChopFilterSettings(enabled=self.cf_enabled, length=self.cf_len, min_adx=float(self.cf_min_adx))
         settings.validate()
         return settings
 

@@ -175,19 +175,21 @@ class BacktestService:
 
     # ----------------------------------------------------------- backtest
     def start(self, *, pairs: list[str], timeframe: str, bar: str, days: int, factories: dict, exit_settings,
-              fee_pct: float, market_filter=None) -> dict[str, Any]:
+              fee_pct: float, market_filter=None, chop_filter=None) -> dict[str, Any]:
         if days not in DAYS:
             raise ValueError("Obdobie musí byť 3, 5, 7, 10, 14, 21 alebo 30 dní.")
         if not pairs:
             raise ValueError("Nie sú žiadne páry na vyhodnotenie.")
         mf = copy.deepcopy(market_filter) if market_filter is not None and market_filter.enabled else None
+        cf = copy.deepcopy(chop_filter) if chop_filter is not None and chop_filter.enabled else None
         self._begin({"days": days, "timeframe": timeframe, "pairs": list(pairs), "fee_pct": fee_pct,
-                     "total": len(pairs), "market_filter": mf.label() if mf else ""})
-        threading.Thread(target=self._job, args=(pairs, timeframe, bar, days, factories, exit_settings, fee_pct, mf),
+                     "total": len(pairs), "market_filter": mf.label() if mf else "",
+                     "chop_filter": cf.label() if cf else ""})
+        threading.Thread(target=self._job, args=(pairs, timeframe, bar, days, factories, exit_settings, fee_pct, mf, cf),
                          name="botko-backtest", daemon=True).start()
         return self.snapshot()
 
-    def _job(self, pairs, timeframe, bar, days, factories, exit_settings, fee_pct, mf=None):
+    def _job(self, pairs, timeframe, bar, days, factories, exit_settings, fee_pct, mf=None, cf=None):
         try:
             missing: list = []
             data = self._fetch_pairs(pairs, timeframe, bar, days, missing)
@@ -195,7 +197,7 @@ class BacktestService:
             feeds = self._fetch_feeds(data, factories, days, missing, extra)
             self._update(phase="Prehrávam stratégie na histórii", done=0, total=len(data) * len(factories))
             result = run(data, factories, timeframe, exit_settings=exit_settings, fee_pct=fee_pct, feeds=feeds,
-                         market_filter_settings=mf, tick=self._tick,
+                         market_filter_settings=mf, chop_filter_settings=cf, tick=self._tick,
                          progress=lambda done, total: self._update(done=done, total=total))
             self._store_result(result, missing)
         except Exception as exc:
@@ -237,7 +239,11 @@ class OptimizerService(BacktestService):
                         series = TrendSeries(feeds[(FILTER_INSTRUMENT, tf.lower())], tf, 50, ind)
                         filters[series.label()] = series
             self._update(phase="Skúšam nastavenia na histórii", done=0, total=1)
+            from botko_engine.backtest.optimizer import CHOP_LEN
+            from botko_engine.strategy.chop_filter import AdxSeries
+            chop = {pair: AdxSeries(rows, timeframe, CHOP_LEN) for pair, rows in data.items() if rows}
             result = optimize(data, timeframe, feeds=feeds, fee_pct=fee_pct, filters=filters, tick=self._tick,
+                              chop=chop,
                               progress=lambda done, total: self._update(done=done, total=total))
             self._store_result(result, missing)
             if on_done:
