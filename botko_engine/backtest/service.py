@@ -43,10 +43,34 @@ class BacktestService:
         self._cancel = threading.Event()
         self._paused = threading.Event()
         self.state: dict[str, Any] = {"status": "idle"}
+        self._sim_trades: dict[str, list[dict]] = {}
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return copy.deepcopy(self.state)
+
+    def simulate(self, key: str, **params) -> dict[str, Any]:
+        """Account simulation of one strategy / candidate of the last finished job."""
+        from botko_engine.backtest.account_sim import simulate
+        st = self.snapshot()
+        if st.get("status") != "done" or not self._sim_trades:
+            raise RuntimeError("Najprv spusti test a počkaj, kým skončí (po reštarte servera treba spustiť znova).")
+        if key not in self._sim_trades:
+            raise ValueError("Neznáma stratégia / nastavenie.")
+        pairs = params.pop("pairs", None)
+        trades = self._sim_trades[key]
+        if pairs:
+            wanted = {str(p).upper() for p in pairs}
+            trades = [t for t in trades if t["instrument"] in wanted]
+        result = simulate(trades, **params)
+        result.update({"key": key, "days": st.get("days"), "timeframe": st.get("timeframe"),
+                       "pairs": sorted({t["instrument"] for t in trades})})
+        return result
+
+    def _store_result(self, result: dict, missing: list) -> None:
+        self._sim_trades = result.pop("_trades", {}) or {}
+        self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
+                     result=result, missing=missing)
 
     def busy(self) -> bool:
         return self.snapshot().get("status") in BUSY
@@ -173,8 +197,7 @@ class BacktestService:
             result = run(data, factories, timeframe, exit_settings=exit_settings, fee_pct=fee_pct, feeds=feeds,
                          market_filter_settings=mf, tick=self._tick,
                          progress=lambda done, total: self._update(done=done, total=total))
-            self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
-                         result=result, missing=missing)
+            self._store_result(result, missing)
         except Exception as exc:
             self._finish_error(exc)
 
@@ -210,8 +233,7 @@ class OptimizerService(BacktestService):
             self._update(phase="Skúšam nastavenia na histórii", done=0, total=1)
             result = optimize(data, timeframe, feeds=feeds, fee_pct=fee_pct, filters=filters, tick=self._tick,
                               progress=lambda done, total: self._update(done=done, total=total))
-            self._update(status="done", phase="Hotovo", finished_at_ms=int(self.clock() * 1000),
-                         result=result, missing=missing)
+            self._store_result(result, missing)
             if on_done:
                 try:
                     on_done(self.snapshot())

@@ -148,3 +148,9 @@ class FetchAndServiceTests(unittest.TestCase):
         state = svc.snapshot()
         self.assertEqual(state["status"], "done", state.get("error"))
         self.assertIn("HMA", state["result"]["pairs"]["AAA-USDC"])
+        self.assertNotIn("_trades", state["result"])
+        sim = svc.simulate("HMA", balance=5000, order_usdc=500, max_parallel=4, daily_loss_pct=3)
+        self.assertEqual(sim["start_usdc"], 5000)
+        self.assertIn("final_usdc", sim)
+        with self.assertRaises(ValueError):
+            svc.simulate("NOPE", balance=5000, order_usdc=500, max_parallel=4)

@@ -173,6 +173,10 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
     result["filtered_buys"] = filtered
     if keep_trades:
         result["all_trades"] = trades
+        if pos is not None and open_trade is not None:
+            # Still open at the end: valued at the last close (for the account simulation).
+            result["open_position"] = {"opened_ms": pos.opened_ms, "closed_ms": int(candles[-1][0]),
+                                       "pct": open_trade["pct"], "open": True}
     return result
 
 
@@ -203,6 +207,7 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
         market_filter_settings=None, tick: Callable[[], None] | None = None) -> dict[str, Any]:
     """Replay every strategy on every pair and rank them (the advisor)."""
     results: dict[str, dict[str, dict]] = {}
+    sim_trades: dict[str, list[dict]] = {}
     total = len(pairs) * len(factories)
     done = 0
     for instrument, candles in pairs.items():
@@ -215,9 +220,13 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
                 if market_filter_settings is not None and market_filter_settings.enabled:
                     from botko_engine.strategy.market_filter import MarketFilter
                     mf = MarketFilter(copy.deepcopy(market_filter_settings), cache_sec=0)
-                results[instrument][key] = replay(instrument, candles, factory(), timeframe, exits=exits,
-                                                  fee_pct=fee_pct, yield_every=yield_every, feeds=feeds,
-                                                  market_filter=mf, tick=tick)
+                r = replay(instrument, candles, factory(), timeframe, exits=exits,
+                           fee_pct=fee_pct, yield_every=yield_every, feeds=feeds,
+                           market_filter=mf, tick=tick, keep_trades=True)
+                sim_trades.setdefault(key, []).extend(sim_rows(instrument, r))
+                r.pop("all_trades", None)
+                r.pop("open_position", None)
+                results[instrument][key] = r
             except JobCancelled:
                 raise
             except Exception as exc:     # one broken pair/strategy must not stop the report
@@ -225,7 +234,17 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
             done += 1
             if progress:
                 progress(done, total)
-    return {"pairs": results, "strategies": rank_strategies(results), "advice": advise(results)}
+    return {"pairs": results, "strategies": rank_strategies(results), "advice": advise(results),
+            "_trades": sim_trades}
+
+
+def sim_rows(instrument: str, replay_result: dict) -> list[dict]:
+    """Minimal trade rows for the account simulation (closed trades + one still open)."""
+    rows = [{"instrument": instrument, "opened_ms": t["opened_ms"], "closed_ms": t["closed_ms"], "pct": t["pct"]}
+            for t in replay_result.get("all_trades") or []]
+    if replay_result.get("open_position"):
+        rows.append({"instrument": instrument, **replay_result["open_position"]})
+    return rows
 
 
 def rank_strategies(results: dict[str, dict[str, dict]]) -> list[dict]:

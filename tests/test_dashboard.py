@@ -266,6 +266,33 @@ class DashboardTests(unittest.TestCase):
         sells = [t for t in data["recent_trades"] if t["side"] == "SELL"]
         self.assertEqual(sorted(Decimal(t["realized_pnl_usdc"]) for t in sells), [Decimal("-0.6"), Decimal("-0.4")])
 
+    def test_partial_sells_of_one_position_count_as_one_trade(self):
+        import time
+        from decimal import Decimal
+        from unittest import mock
+        from botko_engine.core.models import ExecutionFill
+        now = int(time.time() * 1000)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SQLiteStore(os.path.join(tmp, "rounds.sqlite3"))
+            # Trade 1: buy 10, sell 4 (profit) in one order, sell 6 (loss) in another order -> 1 trade, net +0.2.
+            # Trade 2: buy 5, sell 5 at a loss -> 1 losing trade.
+            rows = [("b1", "1", "buy", "10", "2", now - 90_000),
+                    ("s1", "2", "sell", "4", "2.5", now - 80_000),
+                    ("s2", "3", "sell", "6", "1.7", now - 70_000),
+                    ("b2", "4", "buy", "5", "2", now - 60_000),
+                    ("s3", "5", "sell", "5", "1.9", now - 50_000)]
+            for order_id, trade_id, side, qty, px, ts in rows:
+                store.insert_fill(ExecutionFill(
+                    "OKX", "DEMO", "NIGHT-USDC", order_id, "BKS" + order_id, trade_id, side, Decimal(qty),
+                    Decimal(px), Decimal("0"), "USDC", ts, base_currency="NIGHT", quote_currency="USDC",
+                    net_base_qty=Decimal(qty)))
+            with mock.patch.object(main, "_store", store), \
+                    mock.patch.object(main, "_ticker_last", lambda inst: None):
+                data = self.client.get("/api/dashboard/live", auth=self.auth).json()
+        self.assertEqual(data["pnl"]["closed_trades"], 2)
+        self.assertEqual(data["pnl"]["winning_trades"], 1)
+        self.assertEqual(data["pnl"]["win_rate_pct"], "50.0")
+
     def test_top_movers_endpoint(self):
         from unittest import mock
         self.assertEqual(self.client.get("/api/market/top-movers").status_code, 401)

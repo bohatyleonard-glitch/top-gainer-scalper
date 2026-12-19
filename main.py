@@ -749,6 +749,38 @@ def _fifo_key(row: dict) -> str:
     return f"{str(row.get('instrument') or '').upper()}:{row.get('trade_id')}"
 
 
+def _position_rounds(fills_oldest_first: list[dict]) -> dict[str, str]:
+    """Map each fill's FIFO key to one trade ("round"): from the first BUY until the pair is flat again.
+
+    Partial sells (take-profit pieces, several SELL orders) and extra buys of one position
+    therefore count as ONE trade in the win rate. A pair is "flat" when what is left is
+    under 2 % of the most it held in that round (fee rounding dust).
+    """
+    held: dict[str, Decimal] = {}
+    peak: dict[str, Decimal] = {}
+    round_no: dict[str, int] = {}
+    out: dict[str, str] = {}
+    for row in fills_oldest_first:
+        inst = str(row.get("instrument") or "").upper()
+        side = str(row.get("side") or "").lower()
+        try:
+            qty = abs(Decimal(str(row.get("net_base_qty") or row.get("quantity") or "0")))
+        except Exception:
+            qty = Decimal("0")
+        cur = held.get(inst, Decimal("0"))
+        if side == "buy":
+            if cur <= peak.get(inst, Decimal("0")) * Decimal("0.02"):
+                round_no[inst] = round_no.get(inst, 0) + 1
+                peak[inst] = Decimal("0")
+            cur += qty
+            peak[inst] = max(peak.get(inst, Decimal("0")), cur)
+        elif side == "sell":
+            cur = max(Decimal("0"), cur - qty)
+        held[inst] = cur
+        out[_fifo_key(row)] = f"{inst}:{round_no.get(inst, 0)}"
+    return out
+
+
 def build_live_dashboard() -> dict[str, Any]:
     """Read-only trading view: positions with mark price, recent Botko trades, realized P&L."""
     now_ms = int(time.time() * 1000)
@@ -792,6 +824,7 @@ def build_live_dashboard() -> dict[str, Any]:
     realized_total = realized_today = zero
     closed = wins = 0
     fills_by_key: dict[str, dict] = {}
+    all_fills: list[dict] = []
     try:
         recent = _store.list_botko_fills(limit=30)
         all_fills = _store.list_botko_fills()
@@ -800,7 +833,12 @@ def build_live_dashboard() -> dict[str, Any]:
     except Exception as exc:
         recent = []
         result["errors"].append(f"Obchody: {type(exc).__name__}: {exc}")
-    # One SELL order often fills in several pieces: win rate counts orders, not pieces.
+    # One position is often sold in several pieces (split fills, partial take-profits):
+    # the win rate counts whole trades (buy → flat again), not pieces.
+    try:
+        rounds = _position_rounds(all_fills)
+    except Exception:
+        rounds = {}
     sell_orders: dict[str, Decimal] = {}
     for key, item in realized.items():
         value = str(item.get("realized_pnl_usdc") or "")
@@ -811,7 +849,7 @@ def build_live_dashboard() -> dict[str, Any]:
         row = fills_by_key.get(key) or {}
         if int(row.get("timestamp_ms") or 0) >= day_start_ms:
             realized_today += pnl
-        order_key = f"{key.split(':', 1)[0]}:{row.get('order_id') or key}"
+        order_key = rounds.get(key) or f"{key.split(':', 1)[0]}:{row.get('order_id') or key}"
         sell_orders[order_key] = sell_orders.get(order_key, zero) + pnl
     closed = len(sell_orders)
     wins = sum(1 for pnl in sell_orders.values() if pnl > 0)
@@ -821,7 +859,7 @@ def build_live_dashboard() -> dict[str, Any]:
         "realized_today_usdc": format(realized_today.quantize(Decimal("0.01")), "f"),
         "unrealized_usdc": format(unrealized.quantize(Decimal("0.01")), "f"),
         "open_value_usdc": format(total_value.quantize(Decimal("0.01")), "f"),
-        "closed_sells": closed, "winning_sells": wins,
+        "closed_sells": closed, "winning_sells": wins, "closed_trades": closed, "winning_trades": wins,
         "win_rate_pct": format((Decimal(wins) / closed * 100).quantize(Decimal("0.1")), "f") if closed else None,
     }
     for row in recent:
@@ -1067,6 +1105,47 @@ def backtest_control(request: JobControlRequest, _: str = Depends(require_dashbo
 def optimizer_control(request: JobControlRequest, _: str = Depends(require_dashboard_auth)):
     """Pause, resume or cancel the running optimizer."""
     return _control(_optimizer_service, request)
+
+
+class SimulateRequest(BaseModel):
+    key: str                      # strategy key (backtest) or candidate id (optimizer)
+    balance: float = 5000
+    order_usdc: float = 500
+    max_parallel: int = 4
+    daily_loss_pct: float = 3
+    max_exposure_usdc: float = 0
+    pairs: list[str] | None = None
+
+
+def _simulate(service, request: SimulateRequest):
+    if service is None:
+        raise HTTPException(status_code=409, detail="Najprv spusti test a počkaj, kým skončí.")
+    if not (0 < request.balance <= 10_000_000 and 0 < request.order_usdc <= request.balance
+            and 1 <= request.max_parallel <= 20 and 0 <= request.daily_loss_pct <= 100
+            and request.max_exposure_usdc >= 0):
+        raise HTTPException(status_code=400, detail="Skontroluj čísla: zostatok > 0, suma na obchod najviac zostatok, "
+                                                    "paralelné 1–20, denný limit 0–100 %.")
+    try:
+        result = service.simulate(request.key, balance=request.balance, order_usdc=request.order_usdc,
+                                  max_parallel=request.max_parallel, daily_loss_pct=request.daily_loss_pct,
+                                  max_exposure_usdc=request.max_exposure_usdc, pairs=request.pairs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/backtest/simulate")
+def backtest_simulate(request: SimulateRequest, _: str = Depends(require_dashboard_auth)):
+    """Account simulation (balance, amount per trade, parallel trades, daily limit). Read-only maths."""
+    return _simulate(_backtest_service, request)
+
+
+@app.post("/api/optimizer/simulate")
+def optimizer_simulate(request: SimulateRequest, _: str = Depends(require_dashboard_auth)):
+    """Account simulation of one optimizer candidate. Read-only maths."""
+    return _simulate(_optimizer_service, request)
 
 
 _top_movers_cache: dict[str, tuple[float, dict]] = {}
