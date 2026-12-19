@@ -44,6 +44,14 @@ class AccountSimTests(unittest.TestCase):
         r = simulate([t("A", 0, 5, 1.0), t("A", 1, 2, 1.0)], balance=5000, order_usdc=500, max_parallel=3)
         self.assertEqual(r["skipped"]["same_pair"], 1)
 
+    def test_compound_grows_the_amount(self):
+        trades = [t("A", 0, 1, 10.0), t("B", 2, 3, 10.0)]
+        flat = simulate(trades, balance=1000, order_usdc=500, max_parallel=2)
+        comp = simulate(trades, balance=1000, order_usdc=1, max_parallel=2, compound=True)
+        self.assertEqual(flat["final_usdc"], 1100.0)
+        self.assertEqual(comp["final_usdc"], 1102.5)        # +50, then 1050 / 2 = 525 -> +52.5
+        self.assertEqual(comp["last_order_usdc"], 525.0)
+
     def test_bad_input(self):
         with self.assertRaises(ValueError):
             simulate([], balance=0, order_usdc=1, max_parallel=1)
