@@ -76,6 +76,10 @@ def _decimal(value: Any, name: str, *, positive: bool = True) -> Decimal:
     return result
 
 
+EMPTY_DEMO_BOOK = ("DEMO burza nemá pre tento pár žiadne ponuky na predaj – objednávka by sa nevyplnila. "
+                   "Nákup preskočený.")
+
+
 def _floor(value: Decimal, step: Decimal) -> Decimal:
     return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
 
@@ -394,6 +398,13 @@ class AutoTrader:
             books[name] = {str(r.get("instId") or "").upper(): r for r in rows}
         return books
 
+    @staticmethod
+    def _has_offers(row: dict | None) -> bool:
+        try:
+            return bool(row) and Decimal(str(row.get("askPx") or "0")) > 0 and Decimal(str(row.get("bidPx") or "0")) > 0
+        except (InvalidOperation, ValueError):
+            return False
+
     def _book_gap(self, books: dict, instrument: str) -> dict | None:
         """How far the DEMO book (where orders fill) is from the LIVE market (signals).
 
@@ -403,7 +414,14 @@ class AutoTrader:
         """
         live = (books.get("live") or {}).get(instrument)
         demo = (books.get("demo") or {}).get(instrument)
-        if not live or not demo:
+        if not live:
+            return None
+        if books.get("demo") and not self._has_offers(demo):
+            # DEMO tickers were read, but this pair has an empty DEMO book.
+            return {"ok": False, "demo_empty": True, "live_ask": str(live.get("askPx") or ""),
+                    "live_bid": str(live.get("bidPx") or ""), "demo_ask": "", "demo_bid": "",
+                    "buy_gap_pct": None, "sell_gap_pct": None}
+        if not demo:
             return None
         try:
             live_ask, live_bid = Decimal(str(live["askPx"])), Decimal(str(live["bidPx"]))
@@ -612,7 +630,20 @@ class AutoTrader:
         """
         slip = Decimal(self.config.max_slippage_pct)
         live_ask = self._book(instrument)["ask"]
-        demo_ask = self._book(instrument, execution=True)["ask"]
+        # The order fills ONLY in the DEMO book: when DEMO answers with an EMPTY book
+        # (no offers, e.g. EURC/ENA/XMSTR on 19. 12.) the order can never fill.
+        # (A failed DEMO request still falls back to LIVE: the order itself then
+        # goes to DEMO, which answers or refuses on its own.)
+        try:
+            demo_payload = self.okx.get_ticker(instrument, demo=True)
+        except Exception:
+            demo_ask = live_ask
+        else:
+            rows = demo_payload.get("data") or []
+            if len(rows) == 1 and str(rows[0].get("instId") or "").upper() == instrument \
+                    and not self._has_offers(rows[0]):
+                raise ValueError(EMPTY_DEMO_BOOK)
+            demo_ask = self._parse_ticker(instrument, demo_payload)["ask"]
         if live_ask > 0 and demo_ask > live_ask * (HUNDRED + slip) / HUNDRED:
             gap = (demo_ask / live_ask - 1) * HUNDRED
             raise ValueError(f"DEMO cena {format(demo_ask, 'f')} je o {gap:.2f} % vyššia ako LIVE "
@@ -703,6 +734,12 @@ class AutoTrader:
                 return "clear"  # partial piece: stay quiet, the total follows
         self._save(PENDING_KEY, {})
         if intent["status"] == "RESOLVED":
+            if summary is None:
+                # Visible in the server log and on the dashboard, not only on Telegram.
+                print(f"[AUTOTRADER] {side.upper()}_NOT_FILLED | instrument={instrument} | "
+                      f"clOrdId={client_id} | DEMO burza nemala ponuku za povolenú cenu", flush=True)
+                self._save("LAST_UNFILLED", {"instrument": instrument, "side": side, "client_order_id": client_id,
+                                             "at_ms": int(self.clock() * 1000)})
             self._notify(self._trade_message(pending, summary, still_open=False))
         return "clear"
 
@@ -1006,6 +1043,7 @@ class AutoTrader:
             "disabled_reason": engine.get("disabled_reason") or "",
             "consecutive_errors": int(engine.get("consecutive_errors") or 0),
             "pending_order": states.get(PENDING_KEY) or None,
+            "last_unfilled": states.get("LAST_UNFILLED") or None,
             "exits_in_progress": {key: value["exit"] for key, value in states.items()
                                   if isinstance(value, dict) and value.get("exit")},
             "last_cycle": self.last_status,
