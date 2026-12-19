@@ -700,6 +700,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <dt>Páry</dt><dd id="auto-pairs">—</dd>
       <dt>Timeframe · stratégia</dt><dd id="auto-tf">—</dd>
       <dt>Suma na nákup</dt><dd id="auto-size">—</dd>
+      <dt>Posledný nevyplnený nákup</dt><dd id="auto-unfilled">—</dd>
       <dt>Čakajúca objednávka</dt><dd id="auto-pending">—</dd>
       <dt>Prebiehajúce exity</dt><dd id="auto-exits">—</dd>
       <dt>Posledný cyklus</dt><dd id="auto-cycle">—</dd>
@@ -856,6 +857,8 @@ function allStratCell(r){
 }
 // LIVE price, and how far the DEMO book (where orders fill) is from it.
 function priceCell(r){const c=td(smart(r.price),'r num');const b=r.book;if(!b)return c;
+ if(b.demo_empty){const g=document.createElement('div');g.className='gap warn';g.textContent='DEMO bez ponúk';
+  c.title='DEMO burza OKX nemá pre tento pár žiadne ponuky. Bot tu nekúpi – objednávka by sa nevyplnila. Odporúčam pár vypnúť.';c.appendChild(g);return c;}
  const g=document.createElement('div');g.className='gap '+(b.ok?'up':'warn');
  g.textContent=(b.ok?'DEMO OK':'DEMO ≠ LIVE')+' · '+signed(b.buy_gap_pct,' %')+' / '+signed(b.sell_gap_pct,' %');
  c.title='Nákup: DEMO '+smart(b.demo_ask)+' vs LIVE '+smart(b.live_ask)+' ('+signed(b.buy_gap_pct,' %')+')\n'
@@ -1103,6 +1106,8 @@ async function loadAutoTrader(){
    else if(mf.ok===true||mf.up===true){el.textContent=(mf.label||'zapnutý')+' · ✓ BTC rastie, nakupuje';el.className='up';}
    else if(mf.up===false){el.textContent=(mf.label||'zapnutý')+' · ✗ BTC padá, nové nákupy stoja';el.className='warn';}
    else{el.textContent=(mf.label||'zapnutý')+' · čakám na dáta';el.className='muted';}}
+  {const u=d.last_unfilled;const el=$('auto-unfilled');if(!u){el.textContent='žiadny';el.className='muted';}
+   else{el.textContent=u.instrument+' · '+new Date(u.at_ms).toLocaleString('sk-SK')+' · DEMO burza nemala ponuku, nič sa nekúpilo';el.className='warn';}}
   {const cf=d.chop_filter||{};const el=$('auto-cf');el.textContent=cf.enabled?('zapnutá · '+(cf.label||'')+' · pri slabom trende nekupuje'):'vypnutá';el.className=cf.enabled?'up':'muted';}
   $('auto-state').textContent=on?'ON':'OFF';$('auto-state').className='v '+(on?'up':'warn');
   $('auto-big').textContent=on?'ON':'OFF';$('auto-big').className='big '+(on?'up':'warn');

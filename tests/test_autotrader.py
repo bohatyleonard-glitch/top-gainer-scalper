@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import tempfile
 import time
@@ -94,12 +96,15 @@ class FakeAccounting:
     def __init__(self, okx, store):
         self.okx, self.store = okx, store
         self.sell_fill_limit = None  # simulate a thin DEMO book: partial SELL fills
+        self.buy_fill_none = False   # simulate an IOC BUY that found no offers
 
     def sync_order(self, instrument, order_id):
         order = next(o for o in self.okx.orders.values() if o["ordId"] == order_id)
         qty = Decimal(order["size"])
         if order["side"] == "sell" and self.sell_fill_limit is not None:
             qty = min(qty, self.sell_fill_limit)
+        if order["side"] == "buy" and self.buy_fill_none:
+            return {"complete": True, "fills_inserted": 0}
         self.store.insert_fill(ExecutionFill(
             "OKX", "DEMO", instrument, order_id, order["clOrdId"], f"t-{order_id}", order["side"],
             qty, Decimal(order["price"]), Decimal("0"), "USDC", int(time.time() * 1000),
@@ -485,6 +490,52 @@ class AutoTraderTests(unittest.TestCase):
         self.rsi = (34.0, 36.0)
         self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
         self.assertEqual(self.okx.placed[0]["price"], "100.60")
+
+    def test_empty_demo_book_blocks_buy(self):
+        # 19. 12.: EURC/ENA/XMSTR had no DEMO offers; a BUY was sent at the LIVE
+        # price and silently never filled. Now it is refused before sending.
+        trader, _ = self.make_trader()
+        trader.enable()
+        original = self.okx.get_ticker
+
+        def empty(instrument, demo=False):
+            if demo:
+                return {"code": "0", "data": [{"instId": instrument, "last": "", "askPx": "", "bidPx": ""}]}
+            return original(instrument)
+
+        self.okx.get_ticker = empty
+        self.rsi = (34.0, 36.0)
+        result = trader.run_cycle()
+        self.assertEqual(self.okx.placed, [])
+        self.assertIn("nemá pre tento pár žiadne ponuky", result["signals"][PAIR]["block_reason"])
+        self.okx.get_ticker = original           # offers are back while the signal is fresh
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+
+    def test_unfilled_buy_is_logged_and_shown(self):
+        trader, _ = self.make_trader()
+        trader.enable()
+        self.accounting.buy_fill_none = True
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            trader.run_cycle()
+        self.assertIn("BUY_NOT_FILLED", out.getvalue())
+        self.assertEqual(trader.status()["last_unfilled"]["instrument"], PAIR)
+        self.assertIsNone(trader.positions.get_open_position(PAIR))
+
+    def test_scanner_marks_empty_demo_book(self):
+        trader, _ = self.make_trader()
+
+        def tickers(demo=False):
+            if demo:
+                return {"data": [{"instId": PAIR, "askPx": "", "bidPx": ""}]}
+            return {"data": [{"instId": PAIR, "askPx": "100", "bidPx": "99.9"}]}
+
+        self.okx.get_spot_tickers = tickers
+        book = trader.scan_market([PAIR])["rows"][0]["book"]
+        self.assertTrue(book["demo_empty"])
+        self.assertFalse(book["ok"])
 
     def test_parallel_trade_limit_blocks_new_pairs_only(self):
         self.okx.allowed = {PAIR, "ETH-USDC", "BTC-USDC"}
