@@ -310,6 +310,9 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
 .cp-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
 .cp-form label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;flex:0 1 220px}
 .cp-form input,.cp-form select{width:100%}
+.tip{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;margin:0 6px;border-radius:50%;border:1.5px solid var(--muted);color:var(--muted);font:italic 700 11px/1 Georgia,serif!important;letter-spacing:0!important;cursor:help;vertical-align:middle;flex:none;user-select:none}
+.tip:hover,.tip:focus{border-color:var(--amber);color:var(--amber);outline:none}
+#tipbox{position:fixed;z-index:9999;display:none;max-width:300px;padding:9px 12px;border-radius:10px;background:#0b1220;color:#f1f5f9;border:1px solid rgba(255,255,255,.18);box-shadow:0 8px 24px rgba(0,0,0,.45);font-size:13.5px;line-height:1.45;font-weight:500;pointer-events:none}
 </style></head>
 <body class="strat-apex">
 <nav id="side"><div class="sbrand"><i></i>BOTKO</div>
@@ -1431,4 +1434,120 @@ showPage();
 function themeLabel(){const b=document.getElementById("theme-btn");if(b)b.textContent=document.documentElement.classList.contains("light")?"☾ Tmavý vzhľad":"☀ Svetlý vzhľad";}
 function toggleTheme(){const l=document.documentElement.classList.toggle("light");try{localStorage.setItem("botkoTheme",l?"light":"dark")}catch(e){}themeLabel();}
 themeLabel();
+// ---- Nápovedy "i": krátke vysvetlenie pri každom nastavení (po prejdení myšou / ťuknutí)
+const TIPS={
+ 'sp-strategy':'Podľa akých pravidiel bot nakupuje a predáva. Naraz beží iba jedna stratégia.',
+ 'sp-timeframe':'Z akých sviečok bot číta signály. 15m = sviečka každých 15 minút. Menší timeframe = viac obchodov, ale aj viac falošných signálov.',
+ 'sp-order_usdc':'Za koľko USDC bot kúpi pri jednom obchode. Keď je zapnuté zložené úročenie, sumu určuje okno Zložené úročenie. Nikdy nekúpi za viac, ako dovolí limit MAX OBJEDNÁVKA.',
+ 'sp-max_slippage_pct':'O koľko % môže byť cena horšia ako na grafe, aby bot ešte nakúpil/predal. Malé číslo = presnejšie ceny, ale niekedy sa obchod nevykoná.',
+ 'sp-entry_mode':'A = kúpi raz celou sumou. B = dokupuje po častiach v ďalších RSI zónach (iba stratégia RSI 3 zóny).',
+ 'sp-max_parallel_trades':'Koľko rôznych tokenov môže mať bot kúpených naraz.',
+ 'sp-mf_enabled':'BTC poistka: keď BTC padá, bot nové nákupy nerobí (väčšina tokenov ide s BTC). Otvorené pozície stráži a predáva ďalej.',
+ 'sp-mf_timeframe':'Na akých sviečkach sa sleduje BTC. 4H = veľký trend (menej stopiek, pomalšia reakcia). 15m = rýchla reakcia, ale viac falošných stopiek.',
+ 'sp-mf_indicator':'EMA: BTC musí byť nad svojím priemerom. HMA: čiara HMA na BTC musí byť zelená (rásť).',
+ 'sp-mf_ema_len':'Dĺžka čiary pre BTC poistku (počet sviečok). Väčšie číslo = pomalšia, pokojnejšia čiara. Bežne 50.',
+ 'sp-rsi_len':'Z koľkých sviečok sa počíta RSI. Štandard je 14.',
+ 'sp-rsi_buy1_enabled':'Zapne nákup, keď RSI klesne pod túto hodnotu a otočí sa hore.',
+ 'sp-rsi_buy2_enabled':'Druhá nákupná zóna RSI (o niečo vyššie).',
+ 'sp-rsi_buy3_enabled':'Tretia nákupná zóna RSI (najvyššia).',
+ 'sp-rsi_sell_exit_enabled':'Predá, keď RSI vystúpi nad túto hodnotu (trh je „prekúpený“).',
+ 'sp-rsi_smooth_enabled':'Vyhladí RSI, aby menej skákalo. Menej falošných signálov, ale signál príde neskôr.',
+ 'sp-rsi_smooth_type':'Spôsob vyhladenia RSI. SMA = obyčajný priemer, EMA a RMA viac váhy dávajú novým sviečkam.',
+ 'sp-rsi_smooth_len':'Z koľkých sviečok sa RSI vyhladzuje.',
+ 'sp-ha':'Heikin-Ashi sviečky sú „vyhladené“ – menej šumu, trend vidno lepšie, ale signál príde trochu neskôr.',
+ 'sp-hma_filter_enabled':'RSI stratégia kúpi iba vtedy, keď je čiara HMA zelená (cena rastie).',
+ 'sp-hma_filter_len':'Dĺžka HMA filtra. Menšie číslo = rýchlejšia čiara.',
+ 'sp-hma_filter_source':'Z akej ceny sa HMA počíta. close = zatváracia cena (bežne).',
+ 'sp-rsi_15m_filter_enabled':'Kúpi iba vtedy, keď aj RSI na 15m sviečkach potvrdzuje nákup.',
+ 'sp-require_fresh_buy_after_exit':'Po predaji bot čaká na úplne nový nákupný signál, nekúpi hneď znova ten istý token.',
+ 'sp-reentry_cooldown_sec':'Koľko sekúnd po predaji bot nekúpi ten istý token.',
+ 'sp-stop_loss_pct':'Ak cena klesne o toľko % pod nákup, bot predá a stratu ukončí.',
+ 'sp-break_even_activation_pct':'Keď je zisk aspoň toľko %, stop sa posunie na nákupnú cenu – obchod už neskončí stratou.',
+ 'sp-break_even_reserve_pct':'O koľko % nad nákupom sa stop posunie (aby pokryl poplatky).',
+ 'sp-trailing_activation_pct':'Od akého zisku sa zapne posuvný zisk – stop ide za cenou hore.',
+ 'sp-trailing_gap_pct':'O koľko % pod najvyššou cenou ide posuvný stop. Menšie číslo = predá skôr pri poklese.',
+ 'sp-vf_mode':'Kedy kupovať: prieraz objemu (BREAKOUT), všetky zelené signály, alebo dotyk Fibonacciho hladiny.',
+ 'sp-vf_fast_len':'Rýchla čiara objemu (počet sviečok).','sp-vf_slow_len':'Pomalá čiara objemu (počet sviečok). Musí byť väčšia ako rýchla.',
+ 'sp-vf_signal_len':'Signálna čiara objemu (počet sviečok).','sp-vf_pred_look':'Citlivosť predikcie objemu – koľko sviečok dopredu odhaduje.',
+ 'sp-vf_require_prediction':'Kúpi iba vtedy, keď aj predikcia objemu súhlasí.',
+ 'sp-vf_ema_len':'Dĺžka EMA, nad ktorou musí byť cena.','sp-vf_ema_cross_event':'Kúpi iba v momente, keď cena prekríži EMA zdola hore.',
+ 'sp-vf_pivot_len':'Koľko sviečok sa použije na hľadanie vrcholov a dien pre Fibonacciho hladiny.',
+ 'sp-vf_fib_level':'Ktorá Fibonacciho hladina sa používa (0.5, 0.618, 0.786).','sp-vf_fib_source':'Fibonacciho hladiny počítať z Heikin-Ashi (HA) alebo zo skutočných (REAL) sviečok.',
+ 'sp-vf_stop_loss_enabled':'Predá, ak cena klesne o toľko % pod nákup.','sp-vf_use_trailing':'Posuvný stop: ide za cenou hore a predá pri poklese o toľko %.',
+ 'sp-vf_use_breakeven':'Pri tomto zisku sa stop posunie na nákupnú cenu.','sp-vf_use_trailing_tp':'Od tohto zisku sleduje vrchol a predá, keď cena klesne o „odstup“.',
+ 'sp-vf_ttp_callback_pct':'O koľko % od vrcholu musí cena klesnúť, aby predal so ziskom.',
+ 'sp-vf_use_ha_exit':'Predá po niekoľkých červených Heikin-Ashi sviečkach za sebou.','sp-vf_ha_exit_consecutive':'Koľko červených HA sviečok za sebou spustí predaj.',
+ 'sp-vf_fib_stop_enabled':'Predá, keď cena spadne pod Fibonacciho hladinu 0.786.',
+ 'sp-sar_start':'Ako rýchlo SAR štartuje za cenou. Menšie číslo = pomalší, pokojnejší SAR, menej obchodov.',
+ 'sp-sar_increment':'O koľko SAR zrýchľuje pri každom novom vrchole.','sp-sar_maximum':'Najvyššia rýchlosť SAR. Väčšie číslo = SAR sa prilepí k cene a predá skôr.',
+ 'sp-sar_candle_type':'Normálne alebo Heikin-Ashi (vyhladené) sviečky pre SAR.',
+ 'sp-sar_exit_on_red':'Predá, keď sa SAR otočí na červený (nad cenu) na uzavretej sviečke.',
+ 'sp-sar_t3_filter':'Kúpi iba vtedy, keď je rýchla T3 nad pomalou (trend hore). Menej falošných nákupov.',
+ 'sp-sar_t3_fast_len':'Dĺžka rýchlej T3 čiary.','sp-sar_t3_slow_len':'Dĺžka pomalej T3 čiary.','sp-sar_t3_alpha':'Vyhladenie T3 (0 až 1). 0.7 je štandard.',
+ 'sp-sar_use_atr_risk':'Stop-loss a cieľ zisku podľa toho, ako veľmi sa cena hýbe (ATR).',
+ 'sp-sar_atr_len':'Z koľkých sviečok sa počíta ATR (pohyb ceny).','sp-sar_atr_sl_mult':'Stop-loss = nákup mínus ATR × toto číslo.','sp-sar_atr_tp_mult':'Cieľ zisku = nákup plus ATR × toto číslo.',
+ 'sp-sar_stop_loss_enabled':'Predá, ak cena klesne o toľko % pod nákup.',
+ 'sp-sar_take_profit_enabled':'Predá hneď, keď je cena o toľko % nad nákupom. Pozor: v teste to výsledky zhoršilo – zisky sa odrežú skoro.',
+ 'sp-hma_len':'Dĺžka čiary HMA (počet sviečok). Menšie číslo = rýchlejšia čiara, viac obchodov.',
+ 'sp-hma_source':'Z akej ceny sa HMA počíta. close = zatváracia cena (bežne).','sp-hma_candle_type':'Normálne alebo Heikin-Ashi (vyhladené) sviečky pre HMA.',
+ 'sp-hma_exit_on_red':'Predá, keď sa HMA otočí na červenú na uzavretej sviečke.',
+ 'sp-hma_exit_live':'Predá hneď, ako HMA zčervenie aj na ešte neuzavretej (živej) sviečke – rýchlejší predaj.',
+ 'sp-hma_stop_loss_enabled':'Predá, ak cena klesne o toľko % pod nákup.',
+ 'sp-hma_take_profit_enabled':'Predá hneď, keď je cena o toľko % nad nákupom. Pozor: v teste to výsledky zhoršilo – zisky sa odrežú skoro.',
+ 'sp-t3_fast_len':'Dĺžka rýchlej T3 čiary.','sp-t3_slow_len':'Dĺžka pomalej T3 čiary. Musí byť väčšia ako rýchla.',
+ 'sp-t3_alpha':'Vyhladenie T3 (0 až 1). 0.7 je štandard.',
+ 'sp-t3_signal':'FILL = modrá, keď je rýchla T3 nad pomalou. FAST = modrá, keď rýchla T3 rastie (viac obchodov).',
+ 'sp-t3_candle_type':'Normálne alebo Heikin-Ashi (vyhladené) sviečky pre T3.',
+ 'sp-t3_exit_on_red':'Predá, keď sa T3 otočí na červenú na uzavretej sviečke.',
+ 'sp-t3_exit_live':'Predá hneď, ako T3 zčervenie aj na živej sviečke – rýchlejší predaj.',
+ 'sp-t3_stop_loss_enabled':'Predá, ak cena klesne o toľko % pod nákup.',
+ 'sp-t3_take_profit_enabled':'Predá hneď, keď je cena o toľko % nad nákupom. Pozor: v teste to výsledky zhoršilo – zisky sa odrežú skoro.',
+ 'sp-tp_htf':'Na akých veľkých sviečkach sa kontroluje trend (bežne 4H).',
+ 'sp-tp_trend_len':'Pár musí byť nad EMA s touto dĺžkou na veľkých sviečkach (bežne 200 = dlhodobý trend).',
+ 'sp-tp_use_btc':'Kúpi iba vtedy, keď aj BTC je v rastúcom trende.',
+ 'sp-tp_fast_len':'EMA, ku ktorej sa cena musí vrátiť (spätný pokles) pred nákupom.',
+ 'sp-tp_touch_pct':'Ako blízko (v %) sa cena musí priblížiť k EMA, aby to bol dotyk.',
+ 'sp-tp_lookback':'V koľkých posledných sviečkach musel byť dotyk EMA.',
+ 'sp-tp_swing_len':'Stop-loss sa dá pod najnižšie dno za toľko sviečok.',
+ 'sp-tp_min_sl_pct':'Najmenší povolený stop-loss v %.','sp-tp_max_sl_pct':'Najväčší povolený stop-loss v %.',
+ 'sp-tp_trail_r':'Posuvný stop sa zapne, keď je zisk toľkokrát väčší ako riziko (1 = zisk rovnaký ako možná strata).',
+ 'sp-tp_atr_len':'Z koľkých sviečok sa počíta pohyb ceny (ATR) pre posuvný stop.',
+ 'sp-tp_atr_mult':'Posuvný stop ide pod vrcholom vo vzdialenosti ATR × toto číslo. Väčšie číslo = viac priestoru.',
+ 'sp-tp_exit_on_trend_end':'Predá, keď pár na veľkých sviečkach spadne pod EMA trendu.',
+ 'capital_usdc':'Koľko USDC smie bot celkovo používať.',
+ 'max_order_usdc':'Najväčšia suma jednej objednávky. Ak je nákup väčší, bot kúpi iba za túto sumu.',
+ 'max_position_usdc':'Najviac USDC v jednom tokene.',
+ 'max_exposure_usdc':'Najviac USDC vo všetkých otvorených pozíciách spolu.',
+ 'max_open_positions':'Najviac tokenov kúpených naraz.',
+ 'max_daily_loss_pct':'Keď denná strata dosiahne toľko % z kapitálu, bot do polnoci nekupuje. 0 = vypnuté.',
+ 'cp-start-in':'Suma, s ktorou úročenie začína. K nej sa pripočítava zisk (alebo odpočíta strata).',
+ 'cp-par-in':'Na koľko obchodov sa suma delí. 5000 USDC a 5 obchodov = 1000 USDC na obchod.',
+ 'bt-days':'Za koľko posledných dní sa test robí. Dlhšie obdobie = spoľahlivejší výsledok.',
+ 'bt-tf':'Na akých sviečkach sa test robí. „TF ako bot“ = ako má bot nastavené.',
+ 'op-days':'Za koľko posledných dní sa hľadá najlepšie nastavenie. Dlhšie = spoľahlivejšie.',
+ 'op-tf':'Na akých sviečkach sa hľadá najlepšie nastavenie.',
+};
+['bt','op'].forEach(p=>Object.assign(TIPS,{
+ [p+'-sim-key']:'Ktorý výsledok sa má nasimulovať na účte.',
+ [p+'-sim-balance']:'Koľko USDC je na začiatku na účte.',
+ [p+'-sim-order']:'Za koľko USDC sa kupuje pri jednom obchode.',
+ [p+'-sim-par']:'Koľko obchodov môže byť otvorených naraz. Ostatné signály sa preskočia.',
+ [p+'-sim-daily']:'Po takejto dennej strate (v %) sa v ten deň už nekupuje.',
+ [p+'-sim-exp']:'Najviac USDC vo všetkých obchodoch spolu. 0 = bez limitu.',
+ [p+'-sim-comp']:'Zisk sa pripočíta a ďalšie obchody sú väčšie (snehová guľa).',
+}));
+function tipBox(){let b=document.getElementById('tipbox');if(!b){b=document.createElement('div');b.id='tipbox';b.setAttribute('role','tooltip');document.body.appendChild(b);}return b;}
+function tipShow(t){const b=tipBox();b.textContent=t.dataset.tip;b.style.display='block';const r=t.getBoundingClientRect();
+ const w=b.offsetWidth,h=b.offsetHeight;let x=r.left+r.width/2-w/2;x=Math.max(8,Math.min(x,window.innerWidth-w-8));
+ let y=r.top-h-8;if(y<8)y=r.bottom+8;b.style.left=x+'px';b.style.top=y+'px';}
+function tipHide(){const b=document.getElementById('tipbox');if(b)b.style.display='none';}
+function addTips(){
+ Object.entries(TIPS).forEach(([id,text])=>{const el=document.getElementById(id);if(!el||el.dataset.tipDone)return;el.dataset.tipDone='1';
+  const t=document.createElement('span');t.className='tip';t.textContent='i';t.tabIndex=0;t.dataset.tip=text;t.setAttribute('aria-label','Nápoveda: '+text);
+  t.addEventListener('mouseenter',()=>tipShow(t));t.addEventListener('mouseleave',tipHide);t.addEventListener('focus',()=>tipShow(t));t.addEventListener('blur',tipHide);
+  t.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();const b=document.getElementById('tipbox');if(b&&b.style.display==='block'&&b.textContent===text)tipHide();else tipShow(t);});
+  const lab=document.querySelector('label[for="'+id+'"]')||el.closest('label');
+  if(lab&&lab.contains(el)&&el.type!=='checkbox')lab.insertBefore(t,el);else if(lab)lab.appendChild(t);else el.insertAdjacentElement('afterend',t);});}
+window.addEventListener('scroll',tipHide,true);
+addTips();
 </script></body></html>

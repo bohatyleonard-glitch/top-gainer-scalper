@@ -28,6 +28,22 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("STIAHNUŤ OBCHODY CSV", response.text)
         self.assertIn("STIAHNUŤ POHYBY CSV", response.text)
 
+    def test_every_strategy_setting_has_a_help_tip(self):
+        import re
+        html = self.client.get("/", auth=self.auth).text
+        self.assertIn("function addTips()", html)
+        tips = set(re.findall(r"'((?:sp|cp|bt|op)-[a-z0-9_-]+|capital_usdc|max_[a-z_]+)':", html))
+        ids = set(re.findall(r'id="([^"]+)"', html))
+        self.assertFalse(tips - ids, "tip for a missing field")
+        # Every strategy field has its own "i"; a number next to a checkbox (one "zone" row)
+        # shares the checkbox's tip.
+        zone_rows = [line for line in html.splitlines() if 'class="zone"' in line]
+        for field in re.findall(r'<(?:input|select)[^>]*id="(sp-[a-z0-9_]+)"', html):
+            row = next((line for line in zone_rows if f'id="{field}"' in line), "")
+            if row and any(f'id="{t}"' in row for t in tips):
+                continue
+            self.assertIn(field, tips)
+
     def test_health_is_public_and_minimal(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
