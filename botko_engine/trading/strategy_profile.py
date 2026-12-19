@@ -20,6 +20,7 @@ from typing import Any
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
 from botko_engine.strategy.indicators import SOURCES
+from botko_engine.strategy.market_filter import FILTER_TIMEFRAMES, MarketFilterSettings
 from botko_engine.strategy.trend import CANDLE_TYPES, HTF_CHOICES, HmaSettings, PsarSettings, TrendPullbackSettings
 from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
@@ -203,6 +204,10 @@ class StrategyProfile:
     tp_atr_len: int = 14
     tp_atr_mult: str = "4"
     tp_exit_on_trend_end: bool = True
+    # Market filter (all strategies): buy only while BTC is above its EMA.
+    mf_enabled: bool = False
+    mf_timeframe: str = "1H"
+    mf_ema_len: int = 50
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -284,6 +289,9 @@ class StrategyProfile:
         tp_htf = {"1h": "1H", "2h": "2H", "4h": "4H"}.get(str(merged["tp_htf"]).strip(), str(merged["tp_htf"]).strip())
         if tp_htf not in HTF_CHOICES:
             raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
+        mf_tf = {"1h": "1H"}.get(str(merged["mf_timeframe"]).strip(), str(merged["mf_timeframe"]).strip())
+        if mf_tf not in FILTER_TIMEFRAMES:
+            raise ValueError("Filter trhu: timeframe musí byť 15m, 30m alebo 1H.")
         vf_mode = str(merged["vf_mode"]).strip().upper()
         if vf_mode not in VF_MODES:
             raise ValueError("Neplatný režim stratégie Objem + Fib.")
@@ -317,6 +325,8 @@ class StrategyProfile:
             hma_exit_on_red=_bool(merged["hma_exit_on_red"]),
             hma_stop_loss_enabled=_bool(merged["hma_stop_loss_enabled"]),
             hma_stop_loss_pct=_dec(merged["hma_stop_loss_pct"], "HMA stop-loss (%)", "0.3", "25"),
+            mf_enabled=_bool(merged["mf_enabled"]), mf_timeframe=mf_tf,
+            mf_ema_len=_int(merged["mf_ema_len"], "Filter trhu EMA", 5, 200),
             tp_htf=tp_htf,
             tp_trend_len=_int(merged["tp_trend_len"], "EMA trendu", 20, 250),
             tp_use_btc=_bool(merged["tp_use_btc"]),
@@ -468,6 +478,12 @@ class StrategyProfile:
             exit_on_red=self.hma_exit_on_red, stop_loss_enabled=self.hma_stop_loss_enabled,
             stop_loss_pct=float(self.hma_stop_loss_pct),
         )
+        settings.validate()
+        return settings
+
+    def market_filter_settings(self) -> MarketFilterSettings:
+        settings = MarketFilterSettings(enabled=self.mf_enabled, timeframe=self.mf_timeframe,
+                                        ema_len=self.mf_ema_len)
         settings.validate()
         return settings
 

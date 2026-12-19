@@ -30,6 +30,10 @@ DEFAULT_FEE_PCT = 0.1      # OKX SPOT taker fee, regular tier
 WINDOW = 300               # candles a strategy reads per evaluation (as live)
 
 
+class JobCancelled(Exception):
+    """The owner cancelled a running backtest / optimizer job."""
+
+
 class _MemoryStore:
     """Strategy state store for ExitManager, kept in memory for one replay."""
 
@@ -59,7 +63,8 @@ def _row(c: list) -> dict:
 def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
            exits: ExitManager | None = None, fee_pct: float = DEFAULT_FEE_PCT,
            warmup: int = WINDOW - 1, yield_every: int = 0,
-           feeds: dict[tuple[str, str], list[list]] | None = None, keep_trades: bool = False) -> dict[str, Any]:
+           feeds: dict[tuple[str, str], list[list]] | None = None, keep_trades: bool = False,
+           market_filter=None, tick: Callable[[], None] | None = None) -> dict[str, Any]:
     """Replay one strategy on one pair. ``candles``: OKX rows, oldest first, closed only.
 
     ``feeds`` holds other candle series a strategy reads, keyed (instrument, bar);
@@ -92,6 +97,7 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
     has_own_exits = callable(getattr(strategy, "exit_decision", None))
     trades: list[dict] = []
     pos: _Open | None = None
+    filtered = 0
 
     def close(exit_price: float, reason: str, at_ms: int):
         nonlocal pos
@@ -106,6 +112,8 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
     for cur in range(max(warmup, 1), len(candles) - 1):
         state["cur"] = cur
         if yield_every and cur % yield_every == 0:
+            if tick is not None:
+                tick()      # pause / cancel of the job
             time.sleep(0)   # let the live bot's thread run
         nxt = _row(candles[cur + 1])
         if pos is not None:
@@ -146,6 +154,10 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
                 close(min(stop, nxt["open"]), "LIVE_STOP", nxt["ts"])
             continue
         ev = strategy.evaluate(instrument, tf)
+        if ev.get("buy") and market_filter is not None and market_filter.settings.enabled \
+                and not market_filter.check(reader)["ok"]:
+            filtered += 1
+            continue
         if ev.get("buy"):
             entry = nxt["open"]
             pos = _Open(entry=entry, cost_price=entry * (1 + fee), opened_ms=nxt["ts"],
@@ -158,6 +170,7 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
         open_trade = {"entry": pos.entry, "last": last,
                       "pct": round((last * (1 - fee) / pos.cost_price - 1) * 100, 3)}
     result = summarize(trades, open_trade)
+    result["filtered_buys"] = filtered
     if keep_trades:
         result["all_trades"] = trades
     return result
@@ -186,7 +199,8 @@ def summarize(trades: list[dict], open_trade: dict | None = None) -> dict[str, A
 
 def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], timeframe: str, *,
         exit_settings=None, fee_pct: float = DEFAULT_FEE_PCT, progress: Callable[[int, int], None] | None = None,
-        yield_every: int = 25, feeds: dict[tuple[str, str], list[list]] | None = None) -> dict[str, Any]:
+        yield_every: int = 25, feeds: dict[tuple[str, str], list[list]] | None = None,
+        market_filter_settings=None, tick: Callable[[], None] | None = None) -> dict[str, Any]:
     """Replay every strategy on every pair and rank them (the advisor)."""
     results: dict[str, dict[str, dict]] = {}
     total = len(pairs) * len(factories)
@@ -197,8 +211,15 @@ def run(pairs: dict[str, list[list]], factories: dict[str, Callable[[], Any]], t
             exits = ExitManager(_MemoryStore(), copy.deepcopy(exit_settings), namespace="BACKTEST") \
                 if exit_settings is not None else None
             try:
+                mf = None
+                if market_filter_settings is not None and market_filter_settings.enabled:
+                    from botko_engine.strategy.market_filter import MarketFilter
+                    mf = MarketFilter(copy.deepcopy(market_filter_settings), cache_sec=0)
                 results[instrument][key] = replay(instrument, candles, factory(), timeframe, exits=exits,
-                                                  fee_pct=fee_pct, yield_every=yield_every, feeds=feeds)
+                                                  fee_pct=fee_pct, yield_every=yield_every, feeds=feeds,
+                                                  market_filter=mf, tick=tick)
+            except JobCancelled:
+                raise
             except Exception as exc:     # one broken pair/strategy must not stop the report
                 results[instrument][key] = {"error": f"{type(exc).__name__}: {exc}"[:200], "trades": 0}
             done += 1

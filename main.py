@@ -967,8 +967,8 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
     global _backtest_service
     if _autotrader is None or _client is None:
         raise HTTPException(status_code=503, detail="Bot nie je pripravený (chýba OKX klient alebo úložisko).")
-    if _optimizer_service is not None and _optimizer_service.snapshot().get("status") == "running":
-        raise HTTPException(status_code=409, detail="Práve beží hľadanie najlepšieho nastavenia. Počkaj, kým skončí.")
+    if _optimizer_service is not None and _optimizer_service.busy():
+        raise HTTPException(status_code=409, detail="Práve beží hľadanie najlepšieho nastavenia. Počkaj alebo ho zruš.")
     from botko_engine.backtest.service import BacktestService
     if _backtest_service is None:
         _backtest_service = BacktestService(_client)
@@ -979,7 +979,8 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
         state = _backtest_service.start(
             pairs=_scanner_pairs(), timeframe=timeframe, bar=timeframe,
             days=int(request.days), factories=_backtest_factories(),
-            exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT)
+            exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT,
+            market_filter=_autotrader.market_filter.settings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1024,8 +1025,8 @@ def optimizer_run(request: OptimizerRequest, _: str = Depends(require_dashboard_
     timeframe = okx_bar(request.timeframe or "30m")
     if timeframe not in BACKTEST_TIMEFRAMES:
         raise HTTPException(status_code=400, detail="Timeframe musí byť " + ", ".join(BACKTEST_TIMEFRAMES) + ".")
-    if _backtest_service is not None and _backtest_service.snapshot().get("status") == "running":
-        raise HTTPException(status_code=409, detail="Práve beží vyhodnotenie stratégií. Počkaj, kým skončí.")
+    if _backtest_service is not None and _backtest_service.busy():
+        raise HTTPException(status_code=409, detail="Práve beží vyhodnotenie stratégií. Počkaj alebo ho zruš.")
     from botko_engine.backtest.service import OptimizerService
     if _optimizer_service is None:
         _optimizer_service = OptimizerService(_client)
@@ -1038,6 +1039,34 @@ def optimizer_run(request: OptimizerRequest, _: str = Depends(require_dashboard_
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+class JobControlRequest(BaseModel):
+    action: str   # pause | resume | cancel
+
+
+def _control(service, request: JobControlRequest):
+    if service is None:
+        raise HTTPException(status_code=409, detail="Nič nebeží.")
+    try:
+        state = service.control(request.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/backtest/control")
+def backtest_control(request: JobControlRequest, _: str = Depends(require_dashboard_auth)):
+    """Pause, resume or cancel the running backtest."""
+    return _control(_backtest_service, request)
+
+
+@app.post("/api/optimizer/control")
+def optimizer_control(request: JobControlRequest, _: str = Depends(require_dashboard_auth)):
+    """Pause, resume or cancel the running optimizer."""
+    return _control(_optimizer_service, request)
 
 
 _top_movers_cache: dict[str, tuple[float, dict]] = {}
