@@ -36,7 +36,7 @@ class BacktestTests(unittest.TestCase):
         self.assertGreater(result["trades"], 3)
         for t in result["last_trades"]:
             self.assertGreater(t["closed_ms"], t["opened_ms"] - 1)
-            self.assertIn(t["reason"], {"HMA_RED", "STOP_LOSS", "LIVE_STOP"})
+            self.assertIn(t["reason"], {"HMA_RED", "HMA_RED_LIVE", "STOP_LOSS", "LIVE_STOP"})
 
     def test_apex_uses_exit_manager_and_rsi(self):
         settings = Apex612Settings(rsi_15m_filter_enabled=False, hma_filter_enabled=False)

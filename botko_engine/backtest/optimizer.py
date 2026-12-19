@@ -19,7 +19,7 @@ from typing import Any, Callable
 from botko_engine.backtest.engine import sim_rows, WINDOW, JobCancelled, _MemoryStore, replay
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.strategy import Apex612Strategy
-from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, TrendPullbackStrategy
+from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, T3Strategy, TrendPullbackStrategy
 from botko_engine.strategy.volume_fib import VolumeFibStrategy
 from botko_engine.trading.strategy_profile import RECOMMENDED, StrategyProfile
 
@@ -46,13 +46,24 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("pomalší SAR 0.01/0.01/0.1", {"sar_start": "0.01", "sar_increment": "0.01", "sar_maximum": "0.1"}),
         ("rýchly SAR 0.043/0.043/0.34", {"sar_start": "0.043", "sar_increment": "0.043", "sar_maximum": "0.34"}),
         ("širší stop-loss 4 %", {"sar_stop_loss_pct": "4"}),
+        ("0.02/0.02/0.2 · T3 · Heikin-Ashi", {"sar_candle_type": "heikin_ashi"}),
     ],
     "HMA": [
-        ("HMA 50 · SL 3 %", {}),
-        ("HMA 24", {"hma_len": 24}),
-        ("HMA 80", {"hma_len": 80}),
-        ("HMA 50 · SL 2 %", {"hma_stop_loss_pct": "2"}),
-        ("HMA 50 · Heikin-Ashi", {"hma_candle_type": "heikin_ashi"}),
+        ("HMA 50 · predaj na živej sviečke", {}),
+        ("HMA 50 · Heikin-Ashi · živá sviečka", {"hma_candle_type": "heikin_ashi"}),
+        ("HMA 24 · živá sviečka", {"hma_len": 24}),
+        ("HMA 24 · Heikin-Ashi · živá sviečka", {"hma_len": 24, "hma_candle_type": "heikin_ashi"}),
+        ("HMA 80 · živá sviečka", {"hma_len": 80}),
+        ("HMA 50 · predaj až na uzavretej", {"hma_exit_live": False}),
+        ("HMA 50 · Heikin-Ashi · na uzavretej", {"hma_exit_live": False, "hma_candle_type": "heikin_ashi"}),
+    ],
+    "T3": [
+        ("T3 5/8 výplň · živá sviečka", {}),
+        ("T3 5/8 výplň · Heikin-Ashi", {"t3_candle_type": "heikin_ashi"}),
+        ("T3 rýchla čiara · živá sviečka", {"t3_signal": "FAST"}),
+        ("T3 rýchla čiara · Heikin-Ashi", {"t3_signal": "FAST", "t3_candle_type": "heikin_ashi"}),
+        ("T3 5/8 výplň · predaj až na uzavretej", {"t3_exit_live": False}),
+        ("T3 8/13 výplň · živá sviečka", {"t3_fast_len": 8, "t3_slow_len": 13}),
     ],
     "TREND_PULLBACK": [
         ("odporúčané (s BTC)", {}),
@@ -63,7 +74,7 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
 }
 
 _CLASSES = {"VOLUME_FIB": (VolumeFibStrategy, "volume_fib_settings"), "PSAR": (PsarStrategy, "psar_settings"),
-            "HMA": (HmaStrategy, "hma_settings"), "TREND_PULLBACK": (TrendPullbackStrategy, "trend_pullback_settings")}
+            "HMA": (HmaStrategy, "hma_settings"), "T3": (T3Strategy, "t3_settings"), "TREND_PULLBACK": (TrendPullbackStrategy, "trend_pullback_settings")}
 
 
 def candidates(timeframe: str, strategies: tuple[str, ...] | None = None) -> list[dict[str, Any]]:

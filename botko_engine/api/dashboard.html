@@ -101,7 +101,7 @@ footer{max-width:1440px;margin:auto;padding:0 20px 26px;display:flex;justify-con
 tr.dim td{opacity:.62}
 .trend-up{color:var(--green)}.trend-down{color:var(--red)}
 .stratpick{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;margin-bottom:12px;padding:12px;border:1px solid #1f6f8a;border-radius:12px;background:#08141c}
-body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sar) .only-sar,body:not(.strat-hma) .only-hma,body:not(.strat-tp) .only-tp{display:none!important}
+body:not(.strat-apex) .only-apex,body:not(.strat-vf) .only-vf,body:not(.strat-sar) .only-sar,body:not(.strat-hma) .only-hma,body:not(.strat-tp) .only-tp,body:not(.strat-t3) .only-t3{display:none!important}
 .manual{border-top:1px solid var(--line,#1c2638)}.manual .mt{font-size:11px;letter-spacing:.12em;color:var(--muted);font-weight:700;margin-bottom:8px}
 .mrow{display:flex;gap:8px;flex-wrap:wrap}.mrow select{flex:2;min-width:140px}.mrow input{flex:1;min-width:90px}
 .mrow select,.mrow input{background:#080c14;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 10px;font:13px var(--mono)}
@@ -378,12 +378,12 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <select id="bt-days" aria-label="Obdobie"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7" selected>7 dní</option><option value="10">10 dní</option><option value="14">14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
       <button class="btn go sm" id="bt-run" onclick="runBacktest()">SPUSTIŤ VYHODNOTENIE</button><button class="btn sm" id="bt-pause" style="display:none" onclick="jobControl('backtest',btPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="bt-cancel" style="display:none" onclick="jobControl('backtest','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
-     <div class="msg" id="bt-msg">Bot prehrá všetkých 5 stratégií s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a timeframe (15m, 30m, 1H…) a pre každý pár odporučí najlepšiu. Test nemení nastavenia bota. Nič sa nekupuje. Ak máš zapnutý filter trhu, použije sa aj v teste. Trvá to niekoľko minút, dá sa pozastaviť aj zrušiť.</div>
+     <div class="msg" id="bt-msg">Bot prehrá všetkých 6 stratégií s tvojimi aktuálnymi nastaveniami na skutočných sviečkach OKX za zvolené obdobie a timeframe (15m, 30m, 1H…) a pre každý pár odporučí najlepšiu. Test nemení nastavenia bota. Nič sa nekupuje. Ak máš zapnutý filter trhu, použije sa aj v teste. Trvá to niekoľko minút, dá sa pozastaviť aj zrušiť.</div>
      <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
     </div>
     <div id="bt-out" style="display:none">
      <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th></tr></thead><tbody id="bt-strats"></tbody></table></div>
-     <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th><th class="r">TREND</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
+     <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th><th class="r">TREND</th><th class="r">T3</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
      <div class="pb sim-box"><div class="sim-title">💰 SIMULÁCIA ÚČTU – koľko by si mal na konci obdobia</div>
       <div class="sim-row">
        <label>STRATÉGIA<select id="bt-sim-key"></select></label>
@@ -407,7 +407,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <select id="op-days" aria-label="Obdobie hľadania"><option value="3">3 dni</option><option value="5">5 dní</option><option value="7">7 dní</option><option value="10">10 dní</option><option value="14" selected>14 dní</option><option value="21">21 dní</option><option value="30">30 dní</option></select>
       <button class="btn go sm" id="op-run" onclick="runOptimizer()">🔎 NÁJDI NAJLEPŠIE NASTAVENIE</button><button class="btn sm" id="op-pause" style="display:none" onclick="jobControl('optimizer',opPaused?'resume':'pause')">⏸ PAUZA</button><button class="btn sm" id="op-cancel" style="display:none" onclick="jobControl('optimizer','cancel')">✖ ZRUŠIŤ</button></div></div>
     <div class="pb">
-     <div class="msg" id="op-msg">Bot vyskúša 24 nastavení všetkých 5 stratégií na skutočných sviečkach OKX – každé bez filtra trhu aj s filtrom trhu (BTC nad EMA 50 na 15m, 30m a 1H) – a ukáže, ktoré zarába najviac po poplatkoch. Obdobie rozdelí na dve časti: v prvej (2/3 dní) hľadá, v druhej (posledná 1/3) overuje. ✓ OVERENÉ = zisk v oboch častiach, nie náhoda. Nič sa nekupuje a nastavenia bota sa nemenia, kým neklikneš POUŽIŤ a potom ULOŽIŤ. Trvá to asi 10–15 minút (dlhšie obdobie dlhšie), dá sa pozastaviť aj zrušiť. Výsledok príde aj na Telegram.</div>
+     <div class="msg" id="op-msg">Bot vyskúša 33 nastavení všetkých 6 stratégií (aj normálne aj Heikin-Ashi sviečky) na skutočných sviečkach OKX – každé bez filtra trhu aj s filtrom trhu (BTC nad EMA 50 na 15m, 30m a 1H) – a ukáže, ktoré zarába najviac po poplatkoch. Obdobie rozdelí na dve časti: v prvej (2/3 dní) hľadá, v druhej (posledná 1/3) overuje. ✓ OVERENÉ = zisk v oboch častiach, nie náhoda. Nič sa nekupuje a nastavenia bota sa nemenia, kým neklikneš POUŽIŤ a potom ULOŽIŤ. Trvá to asi 10–15 minút (dlhšie obdobie dlhšie), dá sa pozastaviť aj zrušiť. Výsledok príde aj na Telegram.</div>
      <div class="bar" id="op-bar" style="display:none"><i id="op-fill"></i></div>
     </div>
     <div id="op-out" style="display:none">
@@ -439,7 +439,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
     <div class="pb">
      <div class="stratpick">
       <div class="field" style="flex:1;min-width:220px"><label for="sp-strategy">STRATÉGIA, PODĽA KTOREJ BOT OBCHODUJE</label>
-       <select id="sp-strategy"><option value="APEX_RSI">RSI 3 zóny (APEX)</option><option value="VOLUME_FIB">Objem + Fibonacci</option><option value="PSAR">Parabolic SAR</option><option value="HMA">HMA trend</option><option value="TREND_PULLBACK">Trend + spätný pokles</option></select>
+       <select id="sp-strategy"><option value="APEX_RSI">RSI 3 zóny (APEX)</option><option value="VOLUME_FIB">Objem + Fibonacci</option><option value="PSAR">Parabolic SAR</option><option value="HMA">HMA trend</option><option value="TREND_PULLBACK">Trend + spätný pokles</option><option value="T3">T3 Bjorgum</option></select>
        <div class="hint" id="h-strategy"></div></div>
       <div class="help" style="flex:2;min-width:240px">Každá stratégia má vlastné pravidlá nákupu aj predaja. Platia iba nastavenia vybranej stratégie. Páry, timeframe, suma a počet paralelných obchodov sú spoločné. Stratégiu môžeš prepnúť aj s otvorenou pozíciou – stráži ju potom nová stratégia.</div>
      </div>
@@ -552,13 +552,31 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
         <div class="field"><label for="sp-hma_source">ZDROJ</label><select id="sp-hma_source"><option value="close">close</option><option value="hl2">hl2</option><option value="hlc3">hlc3</option><option value="ohlc4">ohlc4</option></select><div class="hint" id="h-hma_source"></div></div>
         <div class="field full"><label for="sp-hma_candle_type">SVIEČKY</label><select id="sp-hma_candle_type"><option value="normal">Normálne</option><option value="heikin_ashi">Heikin-Ashi</option></select><div class="hint" id="h-hma_candle_type"></div></div>
        </div>
-       <div class="help">Bot kúpi, keď sa HMA na uzatvorenej sviečke otočí na ZELENÚ (začne rásť).</div>
+       <div class="help">Bot kúpi, keď sa HMA na uzatvorenej sviečke otočí na ZELENÚ (začne rásť). Kým token drží, nedokupuje. Po predaji kúpi znova až po novom cykle: HMA musí byť červená a potom sa znova otočiť na zelenú na uzatvorenej sviečke. Funguje na normálnych aj Heikin-Ashi sviečkach.</div>
       </div>
       <div class="grp only-hma"><h4>PREDAJ A OCHRANA · HMA</h4>
-       <label class="chk"><input type="checkbox" id="sp-hma_exit_on_red">Predať, keď sa HMA otočí na ČERVENÚ</label>
+       <label class="chk"><input type="checkbox" id="sp-hma_exit_live">Predať hneď, keď sa HMA otočí na ČERVENÚ už na ŽIVEJ sviečke</label>
+       <label class="chk"><input type="checkbox" id="sp-hma_exit_on_red">Predať, keď je HMA ČERVENÁ na uzatvorenej sviečke</label>
        <div class="zone"><input type="checkbox" id="sp-hma_stop_loss_enabled"><label for="sp-hma_stop_loss_enabled">Stop-loss (%)</label><input id="sp-hma_stop_loss_pct" type="number" min="0.3" max="25" step="0.05"></div>
        <div class="hint" id="h-hma-exits"></div>
        <div class="help">Stop-loss sa počíta zo skutočnej nákupnej ceny a kontroluje sa aj medzi sviečkami.</div>
+      </div>
+      <div class="grp only-t3"><h4>NÁKUP · T3 BJORGUM</h4>
+       <div class="row2">
+        <div class="field"><label for="sp-t3_fast_len">T3 RÝCHLA DĹŽKA</label><input id="sp-t3_fast_len" type="number" min="1" max="50" step="1"><div class="hint" id="h-t3_fast_len"></div></div>
+        <div class="field"><label for="sp-t3_slow_len">T3 POMALÁ DĹŽKA</label><input id="sp-t3_slow_len" type="number" min="1" max="50" step="1"><div class="hint" id="h-t3_slow_len"></div></div>
+        <div class="field"><label for="sp-t3_alpha">T3 ALPHA</label><input id="sp-t3_alpha" type="number" min="0" max="1" step="0.05"><div class="hint" id="h-t3_alpha"></div></div>
+        <div class="field"><label for="sp-t3_candle_type">SVIEČKY</label><select id="sp-t3_candle_type"><option value="normal">Normálne</option><option value="heikin_ashi">Heikin-Ashi</option></select><div class="hint" id="h-t3_candle_type"></div></div>
+        <div class="field full"><label for="sp-t3_signal">ČO JE „MODRÁ"</label><select id="sp-t3_signal"><option value="FILL">Výplň: rýchla T3 nad pomalou</option><option value="FAST">Rýchla T3 čiara rastie</option></select><div class="hint" id="h-t3_signal"></div></div>
+       </div>
+       <div class="help">Bot kúpi, keď sa T3 na uzatvorenej sviečke zmení z ČERVENEJ na MODRÚ. Kým token drží, nedokupuje. Po predaji kúpi znova až po novom cykle: T3 musí byť červená a potom sa znova otočiť na modrú (ako pri HMA).</div>
+      </div>
+      <div class="grp only-t3"><h4>PREDAJ A OCHRANA · T3</h4>
+       <label class="chk"><input type="checkbox" id="sp-t3_exit_live">Predať hneď, keď sa T3 otočí na ČERVENÚ už na ŽIVEJ sviečke</label>
+       <label class="chk"><input type="checkbox" id="sp-t3_exit_on_red">Predať, keď je T3 ČERVENÁ na uzatvorenej sviečke</label>
+       <div class="zone"><input type="checkbox" id="sp-t3_stop_loss_enabled"><label for="sp-t3_stop_loss_enabled">Stop-loss (%)</label><input id="sp-t3_stop_loss_pct" type="number" min="0.3" max="25" step="0.05"></div>
+       <div class="hint" id="h-t3-exits"></div>
+       <div class="help">Stop-loss sa počíta zo skutočnej nákupnej ceny a kontroluje sa aj medzi sviečkami (každých 20 s).</div>
       </div>
       <div class="grp only-tp"><h4>NÁKUP · TREND + SPÄTNÝ POKLES</h4>
        <div class="row2">
@@ -778,7 +796,7 @@ function zoneAdvice(row,zones,sell,sellOn){
  const z=above[0];return 'nákup nad '+z.level+' ('+z.name+') · +'+(z.level-r).toFixed(1);
 }
 function rowRank(r){if(r.position)return 0;if(r.signal==='BUY')return 1;if(r.signal==='SELL')return 1;if(r.signal==='BLOCKED')return 3;return 2;}
-const STRAT_SHORT={APEX_RSI:'RSI',VOLUME_FIB:'OBJ+FIB',PSAR:'SAR',HMA:'HMA',TREND_PULLBACK:'TREND'};
+const STRAT_SHORT={APEX_RSI:'RSI',VOLUME_FIB:'OBJ+FIB',PSAR:'SAR',HMA:'HMA',TREND_PULLBACK:'TREND',T3:'T3'};
 function allStratCell(r){
  const c=document.createElement('td');const w=document.createElement('div');w.className='allst';
  const all=r.strategies||{};
@@ -823,6 +841,16 @@ function renderScanner(){
    c.appendChild(w);tr.appendChild(c);
    const ok=r.tp_pair_up&&r.tp_btc_up!==false;
    tr.appendChild(td(r.position?'drží · predaj pri stope / konci trendu':(r.signal==='BUY'?'nákupný signál':(r.tp_pair_up==null?'čaká':(ok?(r.tp_touched?'pokles k EMA · čaká na otočenie hore':'trend rastie · čaká na pokles k EMA'):'trh padá · nekupuje'))),'muted wrap-txt'));
+   tr.appendChild(priceCell(r));
+   if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
+   else tr.appendChild(td('—','r muted'));
+   tr.appendChild(td(r.error||r.block_reason||r.buy_zone||r.note||'—',r.error?'down wrap-txt':'muted wrap-txt'));
+   body.appendChild(tr);return;}
+  if(scanData.strategy==='T3'){
+   const c=document.createElement('td');const w=document.createElement('div');w.style.cssText='display:flex;gap:5px;flex-wrap:wrap;min-width:150px';
+   if(r.t3_bull==null){w.textContent='—';}else{w.appendChild(badge(r.t3_bull?'T3 MODRÁ':'T3 ČERVENÁ',r.t3_bull?'b-buy':'b-sell'));if(r.t3_turned)w.appendChild(badge('OTOČENIE','b-hold'));}
+   c.appendChild(w);tr.appendChild(c);
+   tr.appendChild(td(r.position?'drží · predaj pri červenej T3 / SL':(r.signal==='BUY'?'nákupný signál':(r.t3_bull==null?'čaká':(r.t3_bull?'modrá · čaká na nový cyklus':'červená · čaká na otočenie na modrú'))),'muted wrap-txt'));
    tr.appendChild(priceCell(r));
    if(r.position){const p=r.position;const pc=td((p.pnl_pct!=null?signed(p.pnl_pct,' %'):'drží')+(p.value_usdc?' · '+num(p.value_usdc,2)+' $':''),'r num '+cls(p.pnl_pct));tr.appendChild(pc);}
    else tr.appendChild(td('—','r muted'));
@@ -877,7 +905,7 @@ function renderScanner(){
   tr.appendChild(td(r.error||r.buy_zone||r.block_reason||'—',r.error?'down wrap-txt':'muted wrap-txt'));
   body.appendChild(tr);});
  const n=(scanData.rows||[]).length;$('scan-count').textContent=n;
- $('scan-ind-head').textContent={VOLUME_FIB:'OBJEM · EMA',PSAR:'SAR · T3',HMA:'HMA',TREND_PULLBACK:'TREND 4H · BTC'}[scanData.strategy]||((scanData.hma_filter&&scanData.hma_filter.enabled)?'RSI A ZÓNY · HMA FILTER':'RSI A ZÓNY');
+ $('scan-ind-head').textContent={VOLUME_FIB:'OBJEM · EMA',PSAR:'SAR · T3',HMA:'HMA',TREND_PULLBACK:'TREND 4H · BTC',T3:'T3'}[scanData.strategy]||((scanData.hma_filter&&scanData.hma_filter.enabled)?'RSI A ZÓNY · HMA FILTER':'RSI A ZÓNY');
  $('scan-meta').textContent=(scanData.strategy_label?scanData.strategy_label+' · ':'')+(scanData.timeframe||'—')+' · '+(scanData.candle_type==='heikin_ashi'?'HA sviečky':'normálne sviečky')+' · '+(scanData.updated_at_ms?('pred '+ago(scanData.updated_at_ms)):'—');
  $('scan-parallel').textContent='PARALELNÉ: '+(scanData.open_auto_positions??0)+' / '+(scanData.max_parallel_trades??'—');
 }
@@ -899,7 +927,7 @@ async function loadMovers(manual){const q=$('mv-quote').value||'USDC';
   $('mv-meta').textContent=(d.pairs_checked||0)+' párov '+q+' · '+new Date(d.updated_at_ms).toLocaleTimeString('sk-SK');$('mv-msg').textContent='';}
  catch(e){$('mv-msg').textContent='Top pohyby sa nepodarilo načítať ('+e.message+').';}}
 let btTimer=null;
-const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA','TREND_PULLBACK'];
+const BT_KEYS=['APEX_RSI','VOLUME_FIB','PSAR','HMA','TREND_PULLBACK','T3'];
 function pctCell(v){return td(v==null?'—':signed(v,' %'),'r num '+cls(v));}
 let btPaused=false,opPaused=false;
 function jobButtons(prefix,st){const busy=st.status==='running'||st.status==='paused';const pz=st.status==='paused';
@@ -1106,13 +1134,14 @@ const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe'
  sar_t3_filter:'T3 filter',sar_t3_fast_len:'T3 rýchla',sar_t3_slow_len:'T3 pomalá',sar_t3_alpha:'T3 alpha',
  sar_use_atr_risk:'ATR stop/cieľ',sar_atr_len:'ATR dĺžka',sar_atr_sl_mult:'SL násobok ATR',sar_atr_tp_mult:'TP násobok ATR',
  sar_stop_loss_enabled:'SAR stop-loss zapnutý',sar_stop_loss_pct:'SAR stop-loss',
- hma_len:'HMA dĺžka',hma_source:'HMA zdroj',hma_candle_type:'HMA sviečky',hma_exit_on_red:'Predaj pri červenej HMA',
+ hma_len:'HMA dĺžka',hma_source:'HMA zdroj',hma_candle_type:'HMA sviečky',hma_exit_on_red:'Predaj pri červenej HMA',hma_exit_live:'Predaj HMA na živej sviečke',
+ t3_fast_len:'T3 rýchla dĺžka',t3_slow_len:'T3 pomalá dĺžka',t3_alpha:'T3 alpha',t3_signal:'T3 signál',t3_candle_type:'T3 sviečky',t3_exit_on_red:'Predaj pri červenej T3',t3_exit_live:'Predaj T3 na živej sviečke',t3_stop_loss_enabled:'T3 stop-loss zapnutý',t3_stop_loss_pct:'T3 stop-loss',
  hma_stop_loss_enabled:'HMA stop-loss zapnutý',hma_stop_loss_pct:'HMA stop-loss',
  tp_htf:'Trend timeframe',tp_trend_len:'EMA trendu',tp_use_btc:'Filter BTC',tp_fast_len:'EMA spätného poklesu',tp_touch_pct:'Tolerancia dotyku EMA',
  tp_lookback:'Dotyk v posledných sviečkach',tp_swing_len:'Stop pod dnom sviečok',tp_min_sl_pct:'Najmenší stop-loss',tp_max_sl_pct:'Najväčší stop-loss',
  tp_trail_r:'Posuvný stop štart (× riziko)',tp_atr_len:'ATR dĺžka (trend)',tp_atr_mult:'Posuvný stop ATR ×',tp_exit_on_trend_end:'Predaj keď trend skončí'};
-const SP_STRAT={APEX_RSI:'RSI 3 zóny (APEX)',VOLUME_FIB:'Objem + Fibonacci',PSAR:'Parabolic SAR',HMA:'HMA trend',TREND_PULLBACK:'Trend + spätný pokles'};
-const SP_BODY={APEX_RSI:'strat-apex',VOLUME_FIB:'strat-vf',PSAR:'strat-sar',HMA:'strat-hma',TREND_PULLBACK:'strat-tp'};
+const SP_STRAT={APEX_RSI:'RSI 3 zóny (APEX)',VOLUME_FIB:'Objem + Fibonacci',PSAR:'Parabolic SAR',HMA:'HMA trend',TREND_PULLBACK:'Trend + spätný pokles',T3:'T3 Bjorgum'};
+const SP_BODY={APEX_RSI:'strat-apex',VOLUME_FIB:'strat-vf',PSAR:'strat-sar',HMA:'strat-hma',TREND_PULLBACK:'strat-tp',T3:'strat-t3'};
 const SP_TF=['1m','3m','5m','15m','30m','1H','2H','4H'];
 let spData=null, spPairs=[], spDirty=false;
 function spFieldIds(){return Object.keys(SP_LABELS).filter(k=>k!=='instruments');}
@@ -1143,7 +1172,8 @@ function spHints(){
  $('h-vf-exits').style.color='var(--red)';
  $('h-sar-exits').textContent=(!cur.sar_exit_on_red&&!cur.sar_stop_loss_enabled&&!cur.sar_use_atr_risk)?'Zapni predaj pri červenom SAR, stop-loss alebo ATR stop – obchod nesmie byť bez ochrany.':'';
  $('h-sar-exits').style.color='var(--red)';
- $('h-hma-exits').textContent=(!cur.hma_exit_on_red&&!cur.hma_stop_loss_enabled)?'Zapni predaj pri červenej HMA alebo stop-loss – obchod nesmie byť bez ochrany.':'';
+ $('h-t3-exits').textContent=(!cur.t3_exit_on_red&&!cur.t3_exit_live&&!cur.t3_stop_loss_enabled)?'Zapni predaj pri červenej T3 alebo stop-loss – obchod nesmie byť bez ochrany.':'';
+ $('h-hma-exits').textContent=(!cur.hma_exit_on_red&&!cur.hma_exit_live&&!cur.hma_stop_loss_enabled)?'Zapni predaj pri červenej HMA alebo stop-loss – obchod nesmie byť bez ochrany.':'';
  $('h-hma-exits').style.color='var(--red)';
  const riskMax=Number($('max_open_positions').value);
  if(Number.isFinite(riskMax)&&riskMax>0&&Number(cur.max_parallel_trades)>riskMax)
@@ -1206,7 +1236,7 @@ async function resetStrategy(){
 }
 document.addEventListener('input',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){spDirty=true;spHints();}});
 document.addEventListener('change',e=>{if(e.target.id&&e.target.id.startsWith('sp-')){if(e.target.id==='sp-strategy')spApplyRecommended(false);spDirty=true;spHints();}});
-const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK',TREND_PULLBACK:'SUI, SOL, ETH, LINK, HYPE, ENA (likvidné páry)'};
+const SP_REC_PAIRS={APEX_RSI:'likvidné páry (BTC, ETH, SOL, SUI, LINK…), bez EURC',PSAR:'WLD, SUI, HYPE, ONDO, ENA, DOGE',HMA:'ENA, AAVE, ETH',VOLUME_FIB:'SUI, HYPE, AAVE, NIGHT, LINK',TREND_PULLBACK:'SUI, SOL, ETH, LINK, HYPE, ENA (likvidné páry)',T3:'likvidné páry – over si v Hľadaní'};
 function spFill(values){
  const skipped=[];
  Object.entries(values).forEach(([k,v])=>{

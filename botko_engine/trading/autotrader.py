@@ -41,14 +41,17 @@ ENABLE_CONFIRMATION = "BOTKO_DEMO_AUTOTRADING_ON"
 TIMEFRAME_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                      "1H": 3600, "2H": 7200, "4H": 14400}
 HUNDRED = Decimal("100")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3")
 STRATEGY_LABELS = {"APEX_RSI": "RSI 3 zóny (APEX)", "VOLUME_FIB": "Objem + Fibonacci",
-                   "PSAR": "Parabolic SAR", "HMA": "HMA trend", "TREND_PULLBACK": "Trend + spätný pokles"}
+                   "PSAR": "Parabolic SAR", "HMA": "HMA trend", "TREND_PULLBACK": "Trend + spätný pokles",
+                   "T3": "T3 Bjorgum"}
 REASON_LABELS = {
     "STOP_LOSS": "stop-loss", "LIVE_STOP": "stop-loss (medzi sviečkami)", "RSI_SELL": "RSI predaj",
     "TAKE_PROFIT": "take-profit", "TRAILING_STOP": "posuvný stop", "TRAILING_TP": "sledovanie zisku (TTP)",
     "BE_STOP": "stop na nákupnej cene (BE)", "HA_EXIT": "červené HA sviečky", "FIB_STOP": "Fib stop",
     "ATR_STOP": "ATR stop", "SAR_RED": "SAR sa otočil na červený", "HMA_RED": "HMA sa otočila na červenú",
+    "HMA_RED_LIVE": "HMA sa otočila na červenú (živá sviečka)", "T3_RED": "T3 sa otočila na červenú",
+    "T3_RED_LIVE": "T3 sa otočila na červenú (živá sviečka)",
     "TREND_END": "trend na vyššom timeframe skončil",
     "MANUAL_SELL": "ručný predaj", "MANUAL_BUY": "ručný nákup",
 }
@@ -279,7 +282,8 @@ class AutoTrader:
             volume_fib = profile.volume_fib_settings() if "VOLUME_FIB" in self.strategies else None
             others = {key: getattr(profile, method)() for key, method in
                       (("PSAR", "psar_settings"), ("HMA", "hma_settings"),
-                       ("TREND_PULLBACK", "trend_pullback_settings")) if key in self.strategies}
+                       ("TREND_PULLBACK", "trend_pullback_settings"), ("T3", "t3_settings"))
+                      if key in self.strategies}
             # Switching the strategy is allowed with open positions: they are then
             # protected and sold by the new strategy's exit rules. Only an order in
             # flight blocks it (its fill must be booked to the strategy that sent it).
@@ -431,6 +435,8 @@ class AutoTrader:
             return "SAR " + arrow(ev.get("sar_bull"), "modrý", "červený")
         if key == "HMA":
             return "HMA " + arrow(ev.get("hma_rising"), "zelená", "červená")
+        if key == "T3":
+            return "T3 " + arrow(ev.get("t3_bull"), "modrá", "červená")
         if key == "TREND_PULLBACK":
             return ("trend " + arrow(ev.get("tp_pair_up"), "rastie", "padá") + " · BTC "
                     + arrow(ev.get("tp_btc_up"), "rastie", "padá"))
@@ -740,11 +746,15 @@ class AutoTrader:
             if decision.get("reason"):
                 return str(decision["reason"]), str(decision.get("candle_ts") or "")
             live_stop, take_profit = decision.get("live_stop"), decision.get("live_take_profit")
-            if live_stop is None and take_profit is None:
+            live_exit = decision.get("live_exit_below")
+            if live_stop is None and take_profit is None and live_exit is None:
                 return "", ""
             bid = self._book(instrument)["bid"]
             if live_stop is not None and bid <= Decimal(str(live_stop)):
                 return "LIVE_STOP", str(decision.get("candle_ts") or "")
+            if live_exit is not None and bid <= Decimal(str(live_exit)):
+                # The indicator already turned red on the still-forming candle.
+                return str(decision.get("live_exit_reason") or "LIVE_EXIT"), str(decision.get("candle_ts") or "")
             if take_profit is not None and bid >= Decimal(str(take_profit)):
                 return "TAKE_PROFIT", str(decision.get("candle_ts") or "")
             return "", ""

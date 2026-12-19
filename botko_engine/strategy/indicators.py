@@ -14,16 +14,30 @@ def wma(values: list[float | None], length: int) -> list[float | None]:
     """ta.wma: linearly weighted, newest value has the largest weight."""
     length = int(length)
     weight_sum = length * (length + 1) / 2
-    out: list[float | None] = []
-    for i in range(len(values)):
-        if i + 1 < length:
-            out.append(None)
+    n = len(values)
+    out: list[float | None] = [None] * n
+    # Sliding sums (O(n)); recomputed exactly after every None and every 64 steps
+    # so rounding never drifts away from the textbook definition.
+    total = weighted = 0.0
+    run = 0            # consecutive non-None values ending at i
+    exact_at = -1
+    for i in range(n):
+        v = values[i]
+        if v is None:
+            run = 0
             continue
-        window = values[i - length + 1:i + 1]
-        if any(v is None for v in window):
-            out.append(None)
+        run += 1
+        if run < length:
+            continue
+        if run == length or i - exact_at >= 64:
+            window = values[i - length + 1:i + 1]
+            total = sum(window)
+            weighted = sum(x * (k + 1) for k, x in enumerate(window))
+            exact_at = i
         else:
-            out.append(sum(v * (k + 1) for k, v in enumerate(window)) / weight_sum)
+            weighted += length * v - total
+            total += v - values[i - length]
+        out[i] = weighted / weight_sum
     return out
 
 
