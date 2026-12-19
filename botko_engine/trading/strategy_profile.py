@@ -20,7 +20,7 @@ from typing import Any
 from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
 from botko_engine.strategy.indicators import SOURCES
-from botko_engine.strategy.market_filter import FILTER_TIMEFRAMES, MarketFilterSettings
+from botko_engine.strategy.market_filter import FILTER_INDICATORS, FILTER_TIMEFRAMES, MarketFilterSettings
 from botko_engine.strategy.trend import (
     CANDLE_TYPES, HTF_CHOICES, T3_SIGNALS, HmaSettings, PsarSettings, T3Settings, TrendPullbackSettings,
 )
@@ -190,6 +190,8 @@ class StrategyProfile:
     sar_atr_tp_mult: str = "3"
     sar_stop_loss_enabled: bool = True
     sar_stop_loss_pct: str = "2"
+    sar_take_profit_enabled: bool = False
+    sar_take_profit_pct: str = "1.5"
     # HMA strategy (BOTKO HMA BUY / SELL)
     hma_len: int = 24
     hma_source: str = "close"
@@ -198,6 +200,8 @@ class StrategyProfile:
     hma_exit_live: bool = True
     hma_stop_loss_enabled: bool = True
     hma_stop_loss_pct: str = "2"
+    hma_take_profit_enabled: bool = False
+    hma_take_profit_pct: str = "1.5"
     # T3 Bjorgum strategy
     t3_fast_len: int = 5
     t3_slow_len: int = 8
@@ -208,6 +212,8 @@ class StrategyProfile:
     t3_exit_live: bool = True
     t3_stop_loss_enabled: bool = True
     t3_stop_loss_pct: str = "2"
+    t3_take_profit_enabled: bool = False
+    t3_take_profit_pct: str = "1.5"
     # Trend + pullback strategy
     tp_htf: str = "4H"
     tp_trend_len: int = 200
@@ -222,10 +228,11 @@ class StrategyProfile:
     tp_atr_len: int = 14
     tp_atr_mult: str = "4"
     tp_exit_on_trend_end: bool = True
-    # Market filter (all strategies): buy only while BTC is above its EMA.
+    # Market filter (all strategies): buy only while BTC is above its EMA / its HMA rises.
     mf_enabled: bool = False
     mf_timeframe: str = "1H"
     mf_ema_len: int = 50
+    mf_indicator: str = "EMA"
 
     # ------------------------------------------------------------ building
     @classmethod
@@ -311,9 +318,12 @@ class StrategyProfile:
         tp_htf = {"1h": "1H", "2h": "2H", "4h": "4H"}.get(str(merged["tp_htf"]).strip(), str(merged["tp_htf"]).strip())
         if tp_htf not in HTF_CHOICES:
             raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
-        mf_tf = {"1h": "1H"}.get(str(merged["mf_timeframe"]).strip(), str(merged["mf_timeframe"]).strip())
+        mf_tf = {"1h": "1H", "4h": "4H"}.get(str(merged["mf_timeframe"]).strip(), str(merged["mf_timeframe"]).strip())
         if mf_tf not in FILTER_TIMEFRAMES:
-            raise ValueError("Filter trhu: timeframe musí byť 15m, 30m alebo 1H.")
+            raise ValueError("Filter trhu: timeframe musí byť 15m, 30m, 1H alebo 4H.")
+        mf_indicator = str(merged["mf_indicator"]).strip().upper()
+        if mf_indicator not in FILTER_INDICATORS:
+            raise ValueError("Filter trhu: čiara musí byť EMA alebo HMA.")
         vf_mode = str(merged["vf_mode"]).strip().upper()
         if vf_mode not in VF_MODES:
             raise ValueError("Neplatný režim stratégie Objem + Fib.")
@@ -357,7 +367,14 @@ class StrategyProfile:
             hma_stop_loss_enabled=_bool(merged["hma_stop_loss_enabled"]),
             hma_stop_loss_pct=_dec(merged["hma_stop_loss_pct"], "HMA stop-loss (%)", "0.3", "25"),
             mf_enabled=_bool(merged["mf_enabled"]), mf_timeframe=mf_tf,
-            mf_ema_len=_int(merged["mf_ema_len"], "Filter trhu EMA", 5, 200),
+            mf_ema_len=_int(merged["mf_ema_len"], "Filter trhu – dĺžka čiary", 5, 200),
+            mf_indicator=mf_indicator,
+            sar_take_profit_enabled=_bool(merged["sar_take_profit_enabled"]),
+            sar_take_profit_pct=_dec(merged["sar_take_profit_pct"], "SAR predaj pri zisku (%)", "0.2", "50"),
+            hma_take_profit_enabled=_bool(merged["hma_take_profit_enabled"]),
+            hma_take_profit_pct=_dec(merged["hma_take_profit_pct"], "HMA predaj pri zisku (%)", "0.2", "50"),
+            t3_take_profit_enabled=_bool(merged["t3_take_profit_enabled"]),
+            t3_take_profit_pct=_dec(merged["t3_take_profit_pct"], "T3 predaj pri zisku (%)", "0.2", "50"),
             tp_htf=tp_htf,
             tp_trend_len=_int(merged["tp_trend_len"], "EMA trendu", 20, 250),
             tp_use_btc=_bool(merged["tp_use_btc"]),
@@ -500,6 +517,7 @@ class StrategyProfile:
             t3_alpha=float(self.sar_t3_alpha), use_atr_risk=self.sar_use_atr_risk, atr_len=self.sar_atr_len,
             atr_sl_mult=float(self.sar_atr_sl_mult), atr_tp_mult=float(self.sar_atr_tp_mult),
             stop_loss_enabled=self.sar_stop_loss_enabled, stop_loss_pct=float(self.sar_stop_loss_pct),
+            take_profit_enabled=self.sar_take_profit_enabled, take_profit_pct=float(self.sar_take_profit_pct),
         )
         settings.validate()
         return settings
@@ -509,6 +527,7 @@ class StrategyProfile:
             length=self.hma_len, src=self.hma_source, candle_type=self.hma_candle_type,
             exit_on_red=self.hma_exit_on_red, exit_live=self.hma_exit_live,
             stop_loss_enabled=self.hma_stop_loss_enabled, stop_loss_pct=float(self.hma_stop_loss_pct),
+            take_profit_enabled=self.hma_take_profit_enabled, take_profit_pct=float(self.hma_take_profit_pct),
         )
         settings.validate()
         return settings
@@ -519,13 +538,14 @@ class StrategyProfile:
             signal=self.t3_signal, candle_type=self.t3_candle_type, exit_on_red=self.t3_exit_on_red,
             exit_live=self.t3_exit_live, stop_loss_enabled=self.t3_stop_loss_enabled,
             stop_loss_pct=float(self.t3_stop_loss_pct),
+            take_profit_enabled=self.t3_take_profit_enabled, take_profit_pct=float(self.t3_take_profit_pct),
         )
         settings.validate()
         return settings
 
     def market_filter_settings(self) -> MarketFilterSettings:
         settings = MarketFilterSettings(enabled=self.mf_enabled, timeframe=self.mf_timeframe,
-                                        ema_len=self.mf_ema_len)
+                                        ema_len=self.mf_ema_len, indicator=self.mf_indicator)
         settings.validate()
         return settings
 

@@ -51,9 +51,26 @@ class StrategyProfileValidationTests(unittest.TestCase):
         mf = p.market_filter_settings()
         self.assertTrue(mf.enabled)
         self.assertEqual((mf.timeframe, mf.ema_len), ("30m", 21))
-        for change in ({"mf_timeframe": "4H"}, {"mf_ema_len": "2"}, {"mf_ema_len": "500"}):
+        p4 = StrategyProfile.from_dict({"mf_timeframe": "4h", "mf_indicator": "hma"}, base=base)
+        self.assertEqual((p4.mf_timeframe, p4.mf_indicator), ("4H", "HMA"))
+        self.assertEqual(p4.market_filter_settings().indicator, "HMA")
+        for change in ({"mf_timeframe": "2H"}, {"mf_indicator": "SMA"}, {"mf_ema_len": "2"}, {"mf_ema_len": "500"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 StrategyProfile.from_dict(change, base=base)
+
+    def test_take_profit_fields(self):
+        base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})
+        self.assertFalse(base.hma_take_profit_enabled or base.t3_take_profit_enabled or base.sar_take_profit_enabled)
+        p = StrategyProfile.from_dict({"hma_take_profit_enabled": True, "hma_take_profit_pct": "1,5",
+                                       "t3_take_profit_enabled": True, "t3_take_profit_pct": "2",
+                                       "sar_take_profit_enabled": True, "sar_take_profit_pct": "1"}, base=base)
+        self.assertEqual((p.hma_settings().take_profit_pct, p.hma_settings().take_profit_enabled), (1.5, True))
+        self.assertEqual(p.t3_settings().take_profit_pct, 2.0)
+        self.assertEqual(p.psar_settings().take_profit_pct, 1.0)
+        for key in ("hma_take_profit_pct", "t3_take_profit_pct", "sar_take_profit_pct"):
+            for bad in ("0.1", "60", "x"):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    StrategyProfile.from_dict({key: bad}, base=base)
 
     def test_disabled_zone_may_break_order(self):
         base = StrategyProfile.from_dict({"instruments": ["BTC-USDC"]})

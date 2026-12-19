@@ -106,6 +106,18 @@ def live_exit_price(chart: list[dict], real_last_close: float, candle_type: str,
     return price if price > 0 else None
 
 
+def _check_take_profit(settings) -> None:
+    if settings.take_profit_enabled and not 0.2 <= float(settings.take_profit_pct) <= 50:
+        raise ValueError("Predaj pri zisku musí byť 0.2 až 50 %.")
+
+
+def take_profit_level(settings, entry: float) -> float | None:
+    """Fixed take-profit price: entry + X % (None when switched off)."""
+    if not getattr(settings, "take_profit_enabled", False) or entry <= 0:
+        return None
+    return entry * (1 + float(settings.take_profit_pct) / 100)
+
+
 @dataclass
 class PsarSettings:
     start: float = 0.043
@@ -123,8 +135,11 @@ class PsarSettings:
     atr_tp_mult: float = 3.0
     stop_loss_enabled: bool = True
     stop_loss_pct: float = 2.0
+    take_profit_enabled: bool = False  # sell as soon as the price is X % above the entry
+    take_profit_pct: float = 1.5
 
     def validate(self) -> None:
+        _check_take_profit(self)
         if not 0.001 <= float(self.start) <= 0.5 or not 0.001 <= float(self.increment) <= 0.5:
             raise ValueError("SAR štart a krok musia byť 0.001 až 0.5.")
         if not float(self.start) <= float(self.maximum) <= 1:
@@ -151,8 +166,11 @@ class HmaSettings:
     exit_live: bool = True           # sell as soon as the HMA turns red on the forming candle
     stop_loss_enabled: bool = True
     stop_loss_pct: float = 2.0
+    take_profit_enabled: bool = False
+    take_profit_pct: float = 1.5
 
     def validate(self) -> None:
+        _check_take_profit(self)
         if not 2 <= int(self.length) <= 200:
             raise ValueError("HMA dĺžka musí byť 2 až 200.")
         if str(self.src) not in SOURCES:
@@ -333,7 +351,8 @@ class PsarStrategy(_TrendStrategy):
         atr_stop = atr_tp = None
         detail: dict[str, Any] = {"entry": entry, "fixed_stop": pct_stop}
         if entry <= 0 or len(real) < 3:
-            return {"reason": "", "candle_ts": "", "live_stop": pct_stop, "detail": detail}
+            return {"reason": "", "candle_ts": "", "live_stop": pct_stop,
+                    "live_take_profit": take_profit_level(s, entry), "detail": detail}
         chart = self._chart(real)
         after = self._after_fill(real, position, tf)
         if s.use_atr_risk:
@@ -347,6 +366,9 @@ class PsarStrategy(_TrendStrategy):
                 atr_tp = entry + value * float(s.atr_tp_mult)
         stops = [v for v in (pct_stop, atr_stop) if v is not None]
         live_stop = max(stops) if stops else None
+        fixed_tp = take_profit_level(s, entry)
+        if fixed_tp is not None:
+            atr_tp = fixed_tp if atr_tp is None else min(atr_tp, fixed_tp)
         detail.update({"atr_stop": atr_stop, "atr_take_profit": atr_tp, "live_stop": live_stop})
         if not after:
             return {"reason": "", "candle_ts": "", "live_stop": live_stop,
@@ -401,7 +423,7 @@ class HmaStrategy(_TrendStrategy):
         live_exit = self._live_exit(real) if s.exit_live and entry > 0 and len(real) >= 3 else None
         detail["live_exit_below"] = live_exit
         base = {"live_stop": pct_stop, "live_exit_below": live_exit, "live_exit_reason": "HMA_RED_LIVE",
-                "detail": detail}
+                "live_take_profit": take_profit_level(s, entry), "detail": detail}
         after = self._after_fill(real, position, tf)
         if entry <= 0 or not after:
             return {"reason": "", "candle_ts": str(real[-1]["ts"]) if real else "", **base}
@@ -615,8 +637,11 @@ class T3Settings:
     exit_live: bool = True            # red already on the forming candle
     stop_loss_enabled: bool = True
     stop_loss_pct: float = 2.0
+    take_profit_enabled: bool = False
+    take_profit_pct: float = 1.5
 
     def validate(self) -> None:
+        _check_take_profit(self)
         if not 1 <= int(self.fast_len) <= 50 or not 1 <= int(self.slow_len) <= 50:
             raise ValueError("T3 dĺžky musia byť 1 až 50.")
         if str(self.signal) == "FILL" and int(self.fast_len) >= int(self.slow_len):
@@ -680,7 +705,7 @@ class T3Strategy(_TrendStrategy):
                                         lambda c: self.score_series(c)[-1])
         detail["live_exit_below"] = live_exit
         base = {"live_stop": pct_stop, "live_exit_below": live_exit, "live_exit_reason": "T3_RED_LIVE",
-                "detail": detail}
+                "live_take_profit": take_profit_level(s, entry), "detail": detail}
         after = self._after_fill(real, position, tf)
         if entry <= 0 or not after:
             return {"reason": "", "candle_ts": str(real[-1]["ts"]) if real else "", **base}
