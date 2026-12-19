@@ -1,8 +1,12 @@
-"""Market filter: buy only while BTC trades above its EMA on a short timeframe.
+"""Market filter: buy only while BTC is in an up-move.
 
 Applies to every strategy. The bot (and the backtest) checks it right after a
-BUY signal: when the last CLOSED BTC candle on the filter timeframe closes below
-its EMA, the buy is blocked ("trh padá"). Exits are never affected.
+BUY signal, on the last CLOSED BTC candle of the filter timeframe:
+
+* EMA: BTC must close above its EMA,
+* HMA: the BTC HMA line must be rising (green).
+
+Otherwise the buy is blocked ("trh padá"). Exits are never affected.
 """
 from __future__ import annotations
 
@@ -11,38 +15,57 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from botko_engine.strategy.indicators import ema, parse_okx_candles
+from botko_engine.strategy.indicators import ema, hma, parse_okx_candles
 
-FILTER_TIMEFRAMES = ("15m", "30m", "1H")
+FILTER_TIMEFRAMES = ("15m", "30m", "1H", "4H")
+FILTER_INDICATORS = ("EMA", "HMA")
 FILTER_INSTRUMENT = "BTC-USDC"
-TF_MS = {"15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+TF_MS = {"15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000}
+
+
+def up_flags(closes: list[float], indicator: str, length: int) -> tuple[list[bool | None], list[float | None]]:
+    """Per candle: is BTC "up"? (None while the line has too little data)."""
+    length = int(length)
+    if str(indicator) == "HMA":
+        values = hma(closes, length)
+        ready = length + int(length ** 0.5) + 2
+        ups = [None if i < ready or values[i] is None or values[i - 1] is None else values[i] > values[i - 1]
+               for i in range(len(closes))]
+        return ups, values
+    values = ema(closes, length) if closes else []
+    return [c > v if i >= length + 10 else None for i, (c, v) in enumerate(zip(closes, values))], values
 
 
 @dataclass
 class MarketFilterSettings:
     enabled: bool = False
     timeframe: str = "1H"
-    ema_len: int = 50
+    ema_len: int = 50                 # length of the line (EMA or HMA)
     instrument: str = FILTER_INSTRUMENT
+    indicator: str = "EMA"
 
     def validate(self) -> None:
         if str(self.timeframe) not in FILTER_TIMEFRAMES:
-            raise ValueError("Filter trhu: timeframe musí byť 15m, 30m alebo 1H.")
+            raise ValueError("Filter trhu: timeframe musí byť 15m, 30m, 1H alebo 4H.")
+        if str(self.indicator) not in FILTER_INDICATORS:
+            raise ValueError("Filter trhu: čiara musí byť EMA alebo HMA.")
         if not 5 <= int(self.ema_len) <= 200:
-            raise ValueError("Filter trhu: EMA musí byť 5 až 200.")
+            raise ValueError("Filter trhu: dĺžka čiary musí byť 5 až 200.")
 
     def label(self) -> str:
+        if str(self.indicator) == "HMA":
+            return f"BTC HMA {self.ema_len} rastie ({self.timeframe})"
         return f"BTC nad EMA {self.ema_len} ({self.timeframe})"
 
 
-def trend_from_rows(rows: list, ema_len: int) -> dict[str, Any]:
+def trend_from_rows(rows: list, ema_len: int, indicator: str = "EMA") -> dict[str, Any]:
     """rows: OKX candle rows (any order). Uses CLOSED candles only."""
     candles = sorted((c for c in parse_okx_candles(rows) if c["confirm"] == "1"), key=lambda c: c["ts"])
-    if len(candles) < int(ema_len) + 10:
-        return {"up": None, "close": None, "ema": None, "ts": None}
     closes = [c["close"] for c in candles]
-    value = ema(closes, int(ema_len))[-1]
-    return {"up": closes[-1] > value, "close": closes[-1], "ema": value, "ts": candles[-1]["ts"]}
+    ups, values = up_flags(closes, indicator, int(ema_len))
+    if not ups or ups[-1] is None:
+        return {"up": None, "close": None, "ema": None, "ts": None}
+    return {"up": bool(ups[-1]), "close": closes[-1], "ema": values[-1], "ts": candles[-1]["ts"]}
 
 
 class MarketFilter:
@@ -61,7 +84,7 @@ class MarketFilter:
         s = self.settings
         if not s.enabled:
             return {"ok": True, "up": None, "reason": "", "enabled": False}
-        key = (s.instrument, s.timeframe, int(s.ema_len))
+        key = (s.instrument, s.timeframe, int(s.ema_len), str(s.indicator))
         now = float(self.clock())
         if self._cache and self._cache[1] == key and now - self._cache[0] < self.cache_sec:
             return self._cache[2]
@@ -69,17 +92,19 @@ class MarketFilter:
             response = candle_reader(s.instrument, s.timeframe, 300)
             ok_response = isinstance(response, dict) and response.get("code") in (None, "0")
             rows = (response.get("data") or []) if ok_response else []
-            trend = trend_from_rows(rows, int(s.ema_len))
+            trend = trend_from_rows(rows, int(s.ema_len), str(s.indicator))
         except Exception as exc:   # no data = do not buy (safe side)
             trend = {"up": None, "close": None, "ema": None, "ts": None, "error": type(exc).__name__}
         if trend["up"] is None:
             reason = f"Filter trhu: chýbajú BTC sviečky ({s.timeframe}) – pre istotu nekupujem"
+        elif not trend["up"] and str(s.indicator) == "HMA":
+            reason = f"Filter trhu: BTC HMA {s.ema_len} ({s.timeframe}) je červená – trh padá, nekupujem"
         elif not trend["up"]:
             reason = f"Filter trhu: BTC je pod EMA {s.ema_len} ({s.timeframe}) – trh padá, nekupujem"
         else:
             reason = ""
         result = {"ok": bool(trend["up"]), "reason": reason, "enabled": True,
-                  "timeframe": s.timeframe, "ema_len": int(s.ema_len), **trend}
+                  "timeframe": s.timeframe, "ema_len": int(s.ema_len), "indicator": str(s.indicator), **trend}
         self._cache = (now, key, result)
         self.last = result
         return result
@@ -88,12 +113,15 @@ class MarketFilter:
 class TrendSeries:
     """Pre-computed filter state over history (for fast what-if in the optimizer)."""
 
-    def __init__(self, rows_oldest_first: list[list], timeframe: str, ema_len: int):
+    def __init__(self, rows_oldest_first: list[list], timeframe: str, ema_len: int, indicator: str = "EMA"):
         bar_ms = TF_MS[str(timeframe).lower()]
         closes = [float(r[4]) for r in rows_oldest_first]
-        values = ema(closes, int(ema_len)) if closes else []
+        self.timeframe, self.length, self.indicator = str(timeframe), int(ema_len), str(indicator)
         self.close_times = [int(r[0]) + bar_ms for r in rows_oldest_first]
-        self.ups = [c > v if i >= int(ema_len) + 10 else None for i, (c, v) in enumerate(zip(closes, values))]
+        self.ups = up_flags(closes, self.indicator, self.length)[0]
+
+    def label(self) -> str:
+        return self.timeframe if self.indicator == "EMA" else f"{self.timeframe} HMA"
 
     def up_at(self, ts_ms: int) -> bool | None:
         """State of the last candle that had closed by ``ts_ms``."""

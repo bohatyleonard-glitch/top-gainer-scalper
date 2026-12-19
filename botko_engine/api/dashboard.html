@@ -489,9 +489,10 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
         <div class="field"><label for="sp-order_usdc">SUMA NA NÁKUP (USDC)</label><input id="sp-order_usdc" type="number" min="1" max="1000" step="1"><div class="hint" id="h-order_usdc"></div></div>
         <div class="field"><label for="sp-max_slippage_pct">MAX. SKLZ (%)</label><input id="sp-max_slippage_pct" type="number" min="0.05" max="2" step="0.05"><div class="hint" id="h-max_slippage_pct"></div></div>
         <div class="field full"><label for="sp-max_parallel_trades">PARALELNÉ OBCHODY (naraz otvorené pozície)</label><select id="sp-max_parallel_trades"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select><div class="hint" id="h-max_parallel_trades"></div></div>
-        <div class="field full"><label class="chk"><input type="checkbox" id="sp-mf_enabled">FILTER TRHU: kupovať iba keď BTC rastie (cena BTC nad priemerom EMA)</label><div class="hint" id="h-mf_enabled">Platí pre všetky stratégie. Keď BTC padá, bot nové nákupy nerobí; otvorené pozície stráži ďalej.</div></div>
-        <div class="field"><label for="sp-mf_timeframe">FILTER TRHU · TIMEFRAME</label><select id="sp-mf_timeframe"><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option></select><div class="hint" id="h-mf_timeframe"></div></div>
-        <div class="field"><label for="sp-mf_ema_len">FILTER TRHU · DĹŽKA EMA</label><input id="sp-mf_ema_len" type="number" min="5" max="200" step="1"><div class="hint" id="h-mf_ema_len"></div></div>
+        <div class="field full"><label class="chk"><input type="checkbox" id="sp-mf_enabled">FILTER TRHU: kupovať iba keď BTC rastie (BTC nad EMA alebo zelená HMA)</label><div class="hint" id="h-mf_enabled">Platí pre všetky stratégie. Keď BTC padá, bot nové nákupy nerobí; otvorené pozície stráži ďalej.</div></div>
+        <div class="field"><label for="sp-mf_timeframe">FILTER TRHU · TIMEFRAME</label><select id="sp-mf_timeframe"><option value="15m">15m</option><option value="30m">30m</option><option value="1H">1H</option><option value="4H">4H</option></select><div class="hint" id="h-mf_timeframe"></div></div>
+        <div class="field"><label for="sp-mf_indicator">FILTER TRHU · ČIARA</label><select id="sp-mf_indicator"><option value="EMA">EMA – cena BTC nad priemerom</option><option value="HMA">HMA – čiara BTC je zelená (rastie)</option></select><div class="hint" id="h-mf_indicator"></div></div>
+        <div class="field"><label for="sp-mf_ema_len">FILTER TRHU · DĹŽKA ČIARY</label><input id="sp-mf_ema_len" type="number" min="5" max="200" step="1"><div class="hint" id="h-mf_ema_len"></div></div>
        </div>
        <div class="lock" id="sp-lock">Timeframe a režim nákupu sa dajú zmeniť až keď bot nemá otvorenú pozíciu.</div>
        <div class="help" id="sp-switch-note" style="display:none">Stratégiu môžeš prepnúť aj teraz: otvorené pozície potom stráži a predá nová stratégia (jej stop-loss a pravidlá predaja).</div>
@@ -572,6 +573,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
       <div class="grp only-sar"><h4>PREDAJ A OCHRANA · SAR</h4>
        <label class="chk"><input type="checkbox" id="sp-sar_exit_on_red">Predať, keď sa SAR otočí na ČERVENÝ</label>
        <div class="zone"><input type="checkbox" id="sp-sar_stop_loss_enabled"><label for="sp-sar_stop_loss_enabled">Stop-loss (%)</label><input id="sp-sar_stop_loss_pct" type="number" min="0.3" max="25" step="0.05"></div>
+       <div class="zone"><input type="checkbox" id="sp-sar_take_profit_enabled"><label for="sp-sar_take_profit_enabled">Predaj pri zisku (%)</label><input id="sp-sar_take_profit_pct" type="number" min="0.2" max="50" step="0.1"></div>
        <div class="zone"><input type="checkbox" id="sp-sar_use_atr_risk"><label for="sp-sar_use_atr_risk">ATR stop / cieľ · dĺžka ATR</label><input id="sp-sar_atr_len" type="number" min="1" max="100" step="1"></div>
        <div class="row2">
         <div class="field"><label for="sp-sar_atr_sl_mult">SL NÁSOBOK ATR</label><input id="sp-sar_atr_sl_mult" type="number" min="0.1" max="20" step="0.1"><div class="hint" id="h-sar_atr_sl_mult"></div></div>
@@ -592,6 +594,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
        <label class="chk"><input type="checkbox" id="sp-hma_exit_live">Predať hneď, keď sa HMA otočí na ČERVENÚ už na ŽIVEJ sviečke</label>
        <label class="chk"><input type="checkbox" id="sp-hma_exit_on_red">Predať, keď je HMA ČERVENÁ na uzatvorenej sviečke</label>
        <div class="zone"><input type="checkbox" id="sp-hma_stop_loss_enabled"><label for="sp-hma_stop_loss_enabled">Stop-loss (%)</label><input id="sp-hma_stop_loss_pct" type="number" min="0.3" max="25" step="0.05"></div>
+       <div class="zone"><input type="checkbox" id="sp-hma_take_profit_enabled"><label for="sp-hma_take_profit_enabled">Predaj pri zisku (%)</label><input id="sp-hma_take_profit_pct" type="number" min="0.2" max="50" step="0.1"></div>
        <div class="hint" id="h-hma-exits"></div>
        <div class="help">Stop-loss sa počíta zo skutočnej nákupnej ceny a kontroluje sa aj medzi sviečkami.</div>
       </div>
@@ -609,6 +612,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
        <label class="chk"><input type="checkbox" id="sp-t3_exit_live">Predať hneď, keď sa T3 otočí na ČERVENÚ už na ŽIVEJ sviečke</label>
        <label class="chk"><input type="checkbox" id="sp-t3_exit_on_red">Predať, keď je T3 ČERVENÁ na uzatvorenej sviečke</label>
        <div class="zone"><input type="checkbox" id="sp-t3_stop_loss_enabled"><label for="sp-t3_stop_loss_enabled">Stop-loss (%)</label><input id="sp-t3_stop_loss_pct" type="number" min="0.3" max="25" step="0.05"></div>
+       <div class="zone"><input type="checkbox" id="sp-t3_take_profit_enabled"><label for="sp-t3_take_profit_enabled">Predaj pri zisku (%)</label><input id="sp-t3_take_profit_pct" type="number" min="0.2" max="50" step="0.1"></div>
        <div class="hint" id="h-t3-exits"></div>
        <div class="help">Stop-loss sa počíta zo skutočnej nákupnej ceny a kontroluje sa aj medzi sviečkami (každých 20 s).</div>
       </div>
@@ -1181,7 +1185,7 @@ function downloadTaxArchive(){const m=selectedArchiveMonth();if(m)window.locatio
 function downloadMovementArchive(){const m=selectedArchiveMonth();if(m)window.location.href='/api/movement-archives/'+encodeURIComponent(m);}
 
 
-const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',mf_enabled:'Filter trhu',mf_timeframe:'Filter trhu timeframe',mf_ema_len:'Filter trhu EMA',
+const SP_LABELS={strategy:'Stratégia',instruments:'Páry',timeframe:'Timeframe',order_usdc:'Suma na nákup',max_slippage_pct:'Max. sklz',entry_mode:'Režim nákupu',max_parallel_trades:'Paralelné obchody',mf_enabled:'Filter trhu',mf_timeframe:'Filter trhu timeframe',mf_ema_len:'Filter trhu dĺžka čiary',mf_indicator:'Filter trhu čiara',sar_take_profit_enabled:'SAR predaj pri zisku zapnutý',sar_take_profit_pct:'SAR predaj pri zisku',hma_take_profit_enabled:'HMA predaj pri zisku zapnutý',hma_take_profit_pct:'HMA predaj pri zisku',t3_take_profit_enabled:'T3 predaj pri zisku zapnutý',t3_take_profit_pct:'T3 predaj pri zisku',
  rsi_len:'Dĺžka RSI',rsi_buy1_enabled:'Zóna 1 zapnutá',rsi_buy1_level:'Zóna 1',rsi_buy2_enabled:'Zóna 2 zapnutá',rsi_buy2_level:'Zóna 2',
  rsi_buy3_enabled:'Zóna 3 zapnutá',rsi_buy3_level:'Zóna 3',rsi_sell_exit_enabled:'Predaj pri RSI zapnutý',rsi_sell_level:'Predaj pri RSI',
  rsi_smooth_enabled:'Vyhladzovanie',rsi_smooth_type:'Typ vyhladzovania',rsi_smooth_len:'Dĺžka vyhladzovania',candle_type:'Heikin-Ashi sviečky',

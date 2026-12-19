@@ -276,6 +276,19 @@ class AutoTraderTests(unittest.TestCase):
         trader.compound_status(fresh=True)        # the API refreshes the cache after every save
         self.assertEqual(trader.effective_order_usdc(), Decimal("50"))
 
+    def test_order_above_limit_is_bought_at_the_limit(self):
+        # A buy amount above MAX OBJEDNÁVKA used to be refused every time ("prekračuje DEMO limit").
+        trader, _ = self.make_trader()
+        import dataclasses
+        trader.config = dataclasses.replace(trader.config, order_usdc=Decimal("250"))
+        trader.enable()
+        self.assertEqual(trader.effective_order_usdc(), Decimal("100"))
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        order = self.okx.placed[-1]
+        self.assertLessEqual(float(order["size"]) * float(order["price"]), 100.0)
+        self.assertGreater(float(order["size"]) * float(order["price"]), 95.0)
+
     def test_broken_notifier_never_breaks_trading(self):
         trader, _ = self.make_trader()
 
@@ -785,8 +798,8 @@ class AutoTraderTests(unittest.TestCase):
     def test_rejected_buy_is_not_retried_on_same_candle(self):
         trader, _ = self.make_trader()
         trader.enable()
-        self.store.save_engine_settings({"max_order_usdc": "10", "max_position_usdc": "10",
-                                         "max_exposure_usdc": "10"}, 2000)
+        # The amount is capped to MAX OBJEDNÁVKA, but no money is left in the DEMO account.
+        self.okx.get_balance = lambda currency=None: {"data": [{"details": [{"ccy": currency, "availBal": "1"}]}]}
         self.rsi = (34.0, 36.0)
         first = trader.run_cycle()
         self.assertIn(PAIR, first["errors"])

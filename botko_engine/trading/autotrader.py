@@ -907,9 +907,29 @@ class AutoTrader:
         c = self.compound_status()
         return int(c["parallel"]) if c.get("enabled") else int(self.config.max_parallel_trades)
 
+    def order_limit_usdc(self) -> Decimal | None:
+        """The per-order limit the order service enforces (saved risk limit, else its default)."""
+        try:
+            saved = self.store.get_engine_settings().get("max_order_usdc")
+            if saved:
+                value = Decimal(str(saved))
+                return value if value.is_finite() and value > 0 else None
+        except Exception:
+            pass
+        value = getattr(self.orders, "max_quote_per_order", None)
+        try:
+            value = Decimal(str(value))
+            return value if value.is_finite() and value > 0 else None
+        except Exception:
+            return None
+
     def effective_order_usdc(self) -> Decimal:
+        """Amount of one automatic BUY. Never above the per-order limit: a bigger
+        order would be refused by the order service and the signal lost."""
         c = self.compound_status()
-        return Decimal(str(c["order_usdc"])) if c.get("enabled") else Decimal(self.config.order_usdc)
+        amount = Decimal(str(c["order_usdc"])) if c.get("enabled") else Decimal(self.config.order_usdc)
+        limit = self.order_limit_usdc()
+        return min(amount, limit) if limit is not None else amount
 
     def daily_loss_status(self, *, max_age_s: float = 30.0) -> dict[str, Any]:
         """Today's realized P&L against the daily loss limit (cached; never raises).

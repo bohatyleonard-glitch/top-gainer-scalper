@@ -47,6 +47,9 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("rýchly SAR 0.043/0.043/0.34", {"sar_start": "0.043", "sar_increment": "0.043", "sar_maximum": "0.34"}),
         ("širší stop-loss 4 %", {"sar_stop_loss_pct": "4"}),
         ("0.02/0.02/0.2 · T3 · Heikin-Ashi", {"sar_candle_type": "heikin_ashi"}),
+        ("0.02/0.02/0.2 · T3 · zisk 1 %", {"sar_take_profit_enabled": True, "sar_take_profit_pct": "1"}),
+        ("0.02/0.02/0.2 · T3 · zisk 1.5 %", {"sar_take_profit_enabled": True, "sar_take_profit_pct": "1.5"}),
+        ("0.02/0.02/0.2 · T3 · zisk 2 %", {"sar_take_profit_enabled": True, "sar_take_profit_pct": "2"}),
     ],
     "HMA": [
         ("HMA 50 · predaj na živej sviečke", {}),
@@ -56,6 +59,9 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("HMA 80 · živá sviečka", {"hma_len": 80}),
         ("HMA 50 · predaj až na uzavretej", {"hma_exit_live": False}),
         ("HMA 50 · Heikin-Ashi · na uzavretej", {"hma_exit_live": False, "hma_candle_type": "heikin_ashi"}),
+        ("HMA 50 · živá sviečka · zisk 1 %", {"hma_take_profit_enabled": True, "hma_take_profit_pct": "1"}),
+        ("HMA 50 · živá sviečka · zisk 1.5 %", {"hma_take_profit_enabled": True, "hma_take_profit_pct": "1.5"}),
+        ("HMA 50 · živá sviečka · zisk 2 %", {"hma_take_profit_enabled": True, "hma_take_profit_pct": "2"}),
     ],
     "T3": [
         ("T3 5/8 výplň · živá sviečka", {}),
@@ -64,6 +70,12 @@ VARIANTS: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("T3 rýchla čiara · Heikin-Ashi", {"t3_signal": "FAST", "t3_candle_type": "heikin_ashi"}),
         ("T3 5/8 výplň · predaj až na uzavretej", {"t3_exit_live": False}),
         ("T3 8/13 výplň · živá sviečka", {"t3_fast_len": 8, "t3_slow_len": 13}),
+        ("T3 8/13 výplň · zisk 1 %", {"t3_fast_len": 8, "t3_slow_len": 13,
+                                      "t3_take_profit_enabled": True, "t3_take_profit_pct": "1"}),
+        ("T3 8/13 výplň · zisk 1.5 %", {"t3_fast_len": 8, "t3_slow_len": 13,
+                                        "t3_take_profit_enabled": True, "t3_take_profit_pct": "1.5"}),
+        ("T3 8/13 výplň · zisk 2 %", {"t3_fast_len": 8, "t3_slow_len": 13,
+                                      "t3_take_profit_enabled": True, "t3_take_profit_pct": "2"}),
     ],
     "TREND_PULLBACK": [
         ("odporúčané (s BTC)", {}),
@@ -150,9 +162,9 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
              strategies: tuple[str, ...] | None = None, progress: Callable[[int, int], None] | None = None,
              yield_every: int = 25, filters: dict | None = None,
              tick: Callable[[], None] | None = None) -> dict[str, Any]:
-    """``filters``: {timeframe: TrendSeries} of BTC. Every candidate is also scored
-    "with market filter": the same trades minus those opened while BTC was below
-    its EMA (a fast what-if; the live filter blocks exactly those buys)."""
+    """``filters``: {label: TrendSeries} of BTC. Every candidate is also scored
+    "with market filter": the same trades minus those opened while BTC was not
+    up (a fast what-if; the live filter blocks exactly those buys)."""
     cands = candidates(timeframe, strategies)
     starts = [int(c[min(WINDOW, len(c) - 1)][0]) for c in data.values() if c]
     ends = [int(c[-1][0]) for c in data.values() if c]
@@ -187,8 +199,10 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
         results.append(row)
         for tf, series in (filters or {}).items():
             kept = {p: [t for t in ts if series.up_at(t["opened_ms"])] for p, ts in per_pair.items()}
+            mf = {"mf_enabled": True, "mf_timeframe": getattr(series, "timeframe", tf),
+                  "mf_ema_len": getattr(series, "length", 50), "mf_indicator": getattr(series, "indicator", "EMA")}
             fcand = {**cand, "id": f"{cand['id']}|filter:{tf}", "label": f"{cand['label']} + filter trhu {tf}",
-                     "settings": {**cand["settings"], "mf_enabled": True, "mf_timeframe": tf, "mf_ema_len": 50}}
+                     "settings": {**cand["settings"], **mf}}
             frow = score(fcand, kept, split_ms)
             frow["errors"] = errors
             frow["market_filter"] = tf

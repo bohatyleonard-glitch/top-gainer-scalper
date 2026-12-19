@@ -221,15 +221,21 @@ class OptimizerService(BacktestService):
 
     def _optimize_job(self, pairs, timeframe, bar, days, fee_pct, on_done):
         from botko_engine.backtest.optimizer import candidates, make_strategy, optimize
-        from botko_engine.strategy.market_filter import FILTER_INSTRUMENT, FILTER_TIMEFRAMES, TrendSeries
+        from botko_engine.strategy.market_filter import (
+            FILTER_INDICATORS, FILTER_INSTRUMENT, FILTER_TIMEFRAMES, TrendSeries,
+        )
         try:
             missing: list = []
             data = self._fetch_pairs(pairs, timeframe, bar, days, missing)
             factories = {c["id"]: (lambda c=c: make_strategy(c)[0]) for c in candidates(timeframe)}
             extra = [(FILTER_INSTRUMENT, tf) for tf in FILTER_TIMEFRAMES]
             feeds = self._fetch_feeds(data, factories, days, missing, extra)
-            filters = {tf: TrendSeries(feeds[(FILTER_INSTRUMENT, tf.lower())], tf, 50)
-                       for tf in FILTER_TIMEFRAMES if (FILTER_INSTRUMENT, tf.lower()) in feeds}
+            filters = {}
+            for ind in FILTER_INDICATORS:
+                for tf in FILTER_TIMEFRAMES:
+                    if (FILTER_INSTRUMENT, tf.lower()) in feeds:
+                        series = TrendSeries(feeds[(FILTER_INSTRUMENT, tf.lower())], tf, 50, ind)
+                        filters[series.label()] = series
             self._update(phase="Skúšam nastavenia na histórii", done=0, total=1)
             result = optimize(data, timeframe, feeds=feeds, fee_pct=fee_pct, filters=filters, tick=self._tick,
                               progress=lambda done, total: self._update(done=done, total=total))
