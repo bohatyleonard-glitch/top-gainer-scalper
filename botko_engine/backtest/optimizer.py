@@ -16,7 +16,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable
 
-from botko_engine.backtest.engine import WINDOW, JobCancelled, _MemoryStore, replay
+from botko_engine.backtest.engine import sim_rows, WINDOW, JobCancelled, _MemoryStore, replay
 from botko_engine.positions.exit_manager import ExitManager
 from botko_engine.strategy import Apex612Strategy
 from botko_engine.strategy.trend import HmaStrategy, PsarStrategy, TrendPullbackStrategy
@@ -149,6 +149,7 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
     total = len(cands) * len(data)
     done = 0
     results = []
+    sims: dict[str, list[dict]] = {}
     for cand in cands:
         per_pair: dict[str, list[dict]] = {}
         errors = 0
@@ -160,6 +161,7 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
                 r = replay(instrument, candles, strategy, timeframe, exits=exits, fee_pct=fee_pct,
                            yield_every=yield_every, feeds=feeds, keep_trades=True, tick=tick)
                 per_pair[instrument] = r["all_trades"]
+                sims.setdefault(cand["id"], []).extend(sim_rows(instrument, r))
             except JobCancelled:
                 raise
             except Exception:   # one broken pair must not stop the search
@@ -180,6 +182,7 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
             frow["errors"] = errors
             frow["market_filter"] = tf
             frow["blocked_trades"] = row["trades"] - frow["trades"]
+            sims[fcand["id"]] = [t for t in sims.get(cand["id"], []) if series.up_at(t["opened_ms"])]
             results.append(frow)
     # Verified first, then by total; a candidate that never traded says nothing and goes last.
     results.sort(key=lambda r: (r["verified"], r["trades"] > 0, r["total_pct"]), reverse=True)
@@ -187,4 +190,4 @@ def optimize(data: dict[str, list[list]], timeframe: str, *, feeds: dict | None 
     for r in results:
         best_per_strategy.setdefault(r["strategy"], r["id"])
     return {"candidates": results, "split_ms": split_ms, "best_per_strategy": best_per_strategy,
-            "tested": len(cands)}
+            "tested": len(cands), "_trades": sims}

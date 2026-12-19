@@ -290,6 +290,16 @@ html.light .b-hold{background:#e3f4fa!important;color:#0b7fa5!important}
 html.light .b-wait,html.light .b-man{background:#eef0f3!important;color:#3d4550!important}
 html.light .b-blk{background:#fbf1de!important;color:#a16207!important}
 html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
+.sim-box{border-top:1px solid var(--line,rgba(127,127,127,.2))}
+.sim-title{font-weight:800;font-size:12px;letter-spacing:.06em;margin-bottom:8px}
+.sim-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.sim-row label{flex:0 1 150px;display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;letter-spacing:.04em}
+.sim-row input,.sim-row select{width:100%;min-width:0}
+.sim-row label:first-child{flex-basis:260px}
+.sim-row label.chk{flex-direction:row;align-items:center;padding-bottom:8px}
+.sim-res{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px}
+.sim-res div{padding:8px 10px;border-radius:10px;background:rgba(127,127,127,.08)}
+.sim-res b{display:block;font-size:15px}
 </style></head>
 <body class="strat-apex">
 <nav id="side"><div class="sbrand"><i></i>BOTKO</div>
@@ -374,6 +384,18 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
     <div id="bt-out" style="display:none">
      <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th></tr></thead><tbody id="bt-strats"></tbody></table></div>
      <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th><th class="r">TREND</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
+     <div class="pb sim-box"><div class="sim-title">💰 SIMULÁCIA ÚČTU – koľko by si mal na konci obdobia</div>
+      <div class="sim-row">
+       <label>STRATÉGIA<select id="bt-sim-key"></select></label>
+       <label>ZOSTATOK (USDC)<input id="bt-sim-balance" type="number" min="10" step="100" value="5000"></label>
+       <label>SUMA NA OBCHOD<input id="bt-sim-order" type="number" min="1" step="50" value="500"></label>
+       <label>PARALELNÉ OBCHODY<input id="bt-sim-par" type="number" min="1" max="20" step="1" value="4"></label>
+       <label>DENNÝ LIMIT STRATY (%)<input id="bt-sim-daily" type="number" min="0" max="100" step="0.5" value="3"></label>
+       <label>MAX. EXPOZÍCIA (0 = bez)<input id="bt-sim-exp" type="number" min="0" step="100" value="0"></label>
+       <button class="btn go sm" onclick="runSim('bt')">💰 SIMULOVAŤ</button>
+      </div>
+      <div class="help" id="bt-sim-out">Vyber stratégiu a čísla ako na účte a klikni SIMULOVAŤ. Bot prejde obchody z testu v čase: keď je plno (paralelné obchody), chýbajú peniaze alebo padol denný limit, obchod vynechá – presne ako naostro.</div>
+     </div>
      <div class="pb"><div class="help" id="bt-note"></div></div>
     </div>
    </section>
@@ -390,6 +412,20 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
     </div>
     <div id="op-out" style="display:none">
      <div class="tbl"><table><thead><tr><th>#</th><th>STRATÉGIA</th><th>NASTAVENIE</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">HĽADANIE</th><th class="r">OVERENIE</th><th class="r">PF</th><th class="r">MAX POKLES</th><th>ODPORÚČANÉ PÁRY</th><th></th></tr></thead><tbody id="op-rows"></tbody></table></div>
+     <div class="pb sim-box"><div class="sim-title">💰 SIMULÁCIA ÚČTU – koľko by si mal na konci obdobia</div>
+      <div class="sim-row">
+       <label>STRATÉGIA<select id="op-sim-key"></select></label>
+       <label>ZOSTATOK (USDC)<input id="op-sim-balance" type="number" min="10" step="100" value="5000"></label>
+       <label>SUMA NA OBCHOD<input id="op-sim-order" type="number" min="1" step="50" value="500"></label>
+       <label>PARALELNÉ OBCHODY<input id="op-sim-par" type="number" min="1" max="20" step="1" value="4"></label>
+       <label>DENNÝ LIMIT STRATY (%)<input id="op-sim-daily" type="number" min="0" max="100" step="0.5" value="3"></label>
+       <label>MAX. EXPOZÍCIA (0 = bez)<input id="op-sim-exp" type="number" min="0" step="100" value="0"></label>
+       <label class="chk"><input type="checkbox" id="op-sim-pairs">len odporúčané páry</label>
+       <button class="btn go sm" onclick="runSim('op')">💰 SIMULOVAŤ</button>
+      </div>
+      <div class="help" id="op-sim-out">Vyber stratégiu a čísla ako na účte a klikni SIMULOVAŤ. Bot prejde obchody z testu v čase: keď je plno (paralelné obchody), chýbajú peniaze alebo padol denný limit, obchod vynechá – presne ako naostro.</div>
+     </div>
+
      <div class="pb"><div class="help" id="op-note">Ako čítať: SPOLU = súčet % všetkých obchodov (100 USDC na obchod → +1 % = +1 USDC). HĽADANIE / OVERENIE = výsledok v prvej a v poslednej časti obdobia. PF (profit factor) = zisky ÷ straty, nad 1,3 je dobré. MAX POKLES = najväčší prepad počas testu. ODPORÚČANÉ PÁRY = páry v zisku, ktoré neprerábali ani v overení. POUŽIŤ vyplní nastavenia stratégie aj páry – skontroluj ich a klikni ULOŽIŤ. Minulé výsledky nezaručujú budúce.</div></div>
     </div>
    </section>
@@ -705,7 +741,7 @@ async function loadLive(){
   setPnl($('kpi-unrealized'),p.unrealized_usdc);setPnl($('kpi-today'),p.realized_today_usdc);
   $('kpi-total').textContent='Celkovo: '+signed(p.realized_total_usdc,' USDC');
   $('kpi-winrate').textContent=p.win_rate_pct==null?'—':p.win_rate_pct+' %';
-  $('kpi-closed').textContent='Uzavreté predaje: '+(p.closed_sells??0)+' · ziskové '+(p.winning_sells??0);
+  $('kpi-closed').textContent='Obchody: '+(p.closed_trades??p.closed_sells??0)+' · ziskové '+(p.winning_trades??p.winning_sells??0);$('kpi-closed').title='Jeden obchod = nákup až po úplný predaj. Čiastočné predaje jednej pozície sa rátajú ako 1 obchod.';
   const pb=$('positions-body');
   if(!pos.length){emptyRow(pb,9,'Žiadne otvorené Botko pozície.');}
   else{pb.innerHTML='';pos.forEach(x=>{const tr=document.createElement('tr');
@@ -894,6 +930,7 @@ function renderBacktest(st){
   tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
   tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));
   if(x.filtered_buys)tr.title='Filter trhu zablokoval '+x.filtered_buys+' nákupov';sb.appendChild(tr);});
+ simFill('bt',(r.strategies||[]).map(x=>({value:x.strategy,text:(SP_STRAT[x.strategy]||STRAT_SHORT[x.strategy]||x.strategy)+' · '+signed(x.total_pct,' %')})));
  const ab=$('bt-advice');ab.innerHTML='';const rowsBy={};((scanData&&scanData.rows)||[]).forEach(x=>rowsBy[x.instrument]=x);
  (r.advice||[]).forEach(a=>{const tr=document.createElement('tr');tr.appendChild(pairCell(a.instrument));
   const c=document.createElement('td');
@@ -908,6 +945,31 @@ function renderBacktest(st){
   ab.appendChild(tr);});
  $('bt-note').textContent='Ako čítať: SPOLU = súčet % všetkých obchodov za obdobie. Odporúčaná stratégia = najvyšší súčet pri aspoň 2 obchodoch. SIGNÁL TERAZ = čo tá stratégia hovorí práve teraz (zo skenera). Zjednodušenia: nákup a predaj za otváraciu cenu nasledujúcej sviečky, stop-loss za cenu stopu, jedna pozícia na pár, bez sklzu. Minulé výsledky nezaručujú budúce – ber to ako porovnanie stratégií, nie sľub zisku.'
   +((st.missing||[]).length?' Bez dát: '+st.missing.join(', ')+'.':'');}
+function simFill(pre,opts){const sel=$(pre+'-sim-key');const old=sel.value;sel.innerHTML='';
+ opts.forEach(o=>{const e=document.createElement('option');e.value=o.value;e.textContent=o.text;sel.appendChild(e);});
+ if(opts.some(o=>o.value===old))sel.value=old;
+ if(!simFill.init&&spData){simFill.init=true;['bt','op'].forEach(p=>{const pr=(spData&&spData.profile)||{};
+  if(pr.order_usdc)$(p+'-sim-order').value=Number(pr.order_usdc);if(pr.max_parallel_trades)$(p+'-sim-par').value=Number(pr.max_parallel_trades);});}}
+async function runSim(pre){const out=$(pre+'-sim-out');const key=$(pre+'-sim-key').value;if(!key){out.textContent='Najprv spusti test.';return;}
+ const body={key,balance:Number($(pre+'-sim-balance').value),order_usdc:Number($(pre+'-sim-order').value),max_parallel:Number($(pre+'-sim-par').value),
+  daily_loss_pct:Number($(pre+'-sim-daily').value),max_exposure_usdc:Number($(pre+'-sim-exp').value)};
+ if(pre==='op'&&$('op-sim-pairs').checked){const row=((opData&&opData.result&&opData.result.candidates)||[]).find(x=>x.id===key);if(row&&(row.suggested_pairs||[]).length)body.pairs=row.suggested_pairs;}
+ out.textContent='Počítam…';
+ try{const r=await getJSON('/api/'+(pre==='bt'?'backtest':'optimizer')+'/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const sk=r.skipped||{};const box=document.createElement('div');
+  const lead=document.createElement('div');lead.textContent='Za '+r.days+' dní ('+r.timeframe+', '+r.pairs.length+' párov) z '+num(r.start_usdc,2)+' USDC:';
+  const g=document.createElement('div');g.className='sim-res';
+  const cell=(t,v,c)=>{const d=document.createElement('div');d.textContent=t;const b=document.createElement('b');b.textContent=v;if(c)b.className=c;d.appendChild(b);g.appendChild(d);};
+  cell('KONEČNÝ ZOSTATOK',num(r.final_usdc,2)+' USDC',cls(r.pnl_usdc));
+  cell('ZISK / STRATA',signed(r.pnl_usdc,' USDC')+' ('+signed(r.pnl_pct,' %')+')',cls(r.pnl_usdc));
+  cell('OBCHODY',r.taken+' z '+r.trades_total+' · úspešnosť '+(r.win_rate_pct??'—')+' %');
+  cell('NAJHORŠÍ POKLES','-'+num(r.max_drawdown_usdc,2)+' USDC (-'+num(r.max_drawdown_pct,1)+' %)','down');
+  if(r.best_day)cell('NAJLEPŠÍ DEŇ',r.best_day.day+' '+signed(r.best_day.pnl_usdc,' USDC'),cls(r.best_day.pnl_usdc));
+  if(r.worst_day)cell('NAJHORŠÍ DEŇ',r.worst_day.day+' '+signed(r.worst_day.pnl_usdc,' USDC'),cls(r.worst_day.pnl_usdc));
+  const note=document.createElement('div');note.className='help';
+  note.textContent='Vynechané obchody: '+(r.skipped_total||0)+' (plno – paralelné: '+(sk.parallel||0)+', denný limit: '+(sk.daily_limit||0)+', málo peňazí / expozícia: '+(sk.money||0)+'). Obchod otvorený na konci obdobia je počítaný za poslednú cenu. Je to odhad z minulosti, nie sľub zisku.';
+  out.innerHTML='';box.appendChild(lead);box.appendChild(g);box.appendChild(note);out.appendChild(box);}
+ catch(e){out.textContent='Simulácia zlyhala: '+e.message;}}
 async function loadBacktest(){try{const st=await getJSON('/api/backtest');renderBacktest(st);
  clearTimeout(btTimer);if(st.status==='running'||st.status==='paused')btTimer=setTimeout(loadBacktest,3000);}catch(e){$('bt-msg').textContent='Stav vyhodnotenia sa nepodarilo načítať ('+e.message+'). Skúšam znova…';clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,15000);}}
 async function runBacktest(){$('bt-run').disabled=true;
@@ -1181,6 +1243,7 @@ function renderOptimizer(st){
  const rows=r.candidates||[];const nv=rows.filter(x=>x.verified).length;
  $('op-msg').textContent=nv?('Hotovo. Overených nastavení (zisk v hľadaní aj v overení): '+nv+' z '+rows.length+'. Najlepšie je hore.'):'Hotovo. Žiadne nastavenie nebolo v zisku v oboch častiach – trh je teraz pre tieto stratégie nepriaznivý. Odporúčam nechať bota na PAUZE.';
  if((st.missing||[]).length)$('op-msg').textContent+=' Bez dát: '+st.missing.join(', ')+'.';
+ simFill('op',rows.slice(0,12).map((x,i)=>({value:x.id,text:(i+1)+'. '+(STRAT_SHORT[x.strategy]||x.strategy)+' – '+x.label+' · '+signed(x.total_pct,' %')})));
  const body=$('op-rows');body.innerHTML='';
  rows.slice(0,12).forEach((x,i)=>{const tr=document.createElement('tr');if(!x.verified)tr.className='dim';
   tr.appendChild(td(String(i+1)+(i===0&&x.verified?' ★':''),'num'));
