@@ -243,6 +243,39 @@ class AutoTraderTests(unittest.TestCase):
         self.rsi = (34.0, 36.0)
         self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
 
+    def test_compound_interest_sets_amount_and_parallel(self):
+        from botko_engine.trading import compound
+        trader, _ = self.make_trader()
+        trader.enable()
+        compound.save(self.store, enabled=True, start_usdc="240", parallel=3, now_ms=int(self.now * 1000) - 1)
+        st = trader.compound_status(fresh=True)
+        self.assertEqual((st["pool_usdc"], st["order_usdc"], st["parallel"]), ("240.00", "80.00", 3))
+        self.assertEqual(trader.effective_parallel(), 3)
+        self.rsi = (34.0, 36.0)
+        self.assertEqual(trader.run_cycle()["action"], "BUY_SUBMITTED")
+        order = self.okx.placed[-1]
+        self.assertAlmostEqual(float(order["size"]) * float(order["price"]), 80.0, delta=2.0)
+        # A profitable sale since the start grows the amount of the next trade.
+        self.rsi = (50.0, 50.0)
+        trader.run_cycle()
+        self.orders._last_submit_monotonic = 0.0
+        self.okx.bid = Decimal("115")
+        trader.manual_sell(PAIR)
+        trader.run_cycle()
+        st = trader.compound_status(fresh=True)
+        self.assertGreater(Decimal(st["pool_usdc"]), Decimal("240"))
+        self.assertGreater(Decimal(st["order_usdc"]), Decimal("80"))
+        self.assertEqual(st["trades"], 1)
+        # Above MAX OBJEDNÁVKA (100) the amount is capped and the owner is warned.
+        compound.save(self.store, enabled=True, start_usdc="900", parallel=3, now_ms=int(self.now * 1000) + 1,
+                      reset=True)
+        st = trader.compound_status(fresh=True)
+        self.assertEqual((st["order_usdc"], st["capped_by"]), ("100", "MAX OBJEDNÁVKA"))
+        self.assertTrue(st["warnings"])
+        compound.save(self.store, enabled=False, start_usdc="900", parallel=3, now_ms=int(self.now * 1000) + 2)
+        trader.compound_status(fresh=True)        # the API refreshes the cache after every save
+        self.assertEqual(trader.effective_order_usdc(), Decimal("50"))
+
     def test_broken_notifier_never_breaks_trading(self):
         trader, _ = self.make_trader()
 

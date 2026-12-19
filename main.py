@@ -920,6 +920,35 @@ def autotrader_enable(payload: AutoTraderSwitchRequest, _: str = Depends(require
     return JSONResponse({"status": "enabled", **_autotrader.status()}, headers={"Cache-Control": "no-store"})
 
 
+class CompoundRequest(BaseModel):
+    enabled: bool
+    start_usdc: str = Field(min_length=1, max_length=40)
+    parallel: int
+    reset: bool = False
+
+
+@app.get("/api/compound")
+def compound_get(_: str = Depends(require_dashboard_auth)):
+    """Compound interest (zložené úročenie): pool, amount per trade, warnings."""
+    if _autotrader is None:
+        raise HTTPException(status_code=503, detail="Auto-trader nie je inicializovaný.")
+    return JSONResponse(_autotrader.compound_status(fresh=True), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/compound")
+def compound_save(payload: CompoundRequest, _: str = Depends(require_dashboard_auth)):
+    """Turn compound interest on/off or change its amount / number of trades. Never changes risk limits."""
+    from botko_engine.trading import compound
+    if _autotrader is None or _store is None:
+        raise HTTPException(status_code=503, detail="Auto-trader nie je inicializovaný.")
+    try:
+        compound.save(_store, enabled=payload.enabled, start_usdc=payload.start_usdc, parallel=payload.parallel,
+                      now_ms=int(time.time() * 1000), reset=payload.reset)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(_autotrader.compound_status(fresh=True), headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/autotrader/pause")
 def autotrader_pause(payload: AutoTraderPauseRequest, _: str = Depends(require_dashboard_auth)):
     """Pause only new automatic BUYs; exits and manual trades keep working."""
@@ -1117,6 +1146,7 @@ class SimulateRequest(BaseModel):
     daily_loss_pct: float = 3
     max_exposure_usdc: float = 0
     pairs: list[str] | None = None
+    compound: bool = False
 
 
 def _simulate(service, request: SimulateRequest):
@@ -1130,7 +1160,8 @@ def _simulate(service, request: SimulateRequest):
     try:
         result = service.simulate(request.key, balance=request.balance, order_usdc=request.order_usdc,
                                   max_parallel=request.max_parallel, daily_loss_pct=request.daily_loss_pct,
-                                  max_exposure_usdc=request.max_exposure_usdc, pairs=request.pairs)
+                                  max_exposure_usdc=request.max_exposure_usdc, pairs=request.pairs,
+                                  compound=request.compound)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

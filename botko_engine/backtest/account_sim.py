@@ -19,7 +19,7 @@ def _day(ms: int, tz: ZoneInfo) -> str:
 
 def simulate(trades: Iterable[dict], *, balance: float, order_usdc: float, max_parallel: int,
              daily_loss_pct: float = 0.0, max_exposure_usdc: float = 0.0,
-             tz_name: str = DEFAULT_TZ) -> dict[str, Any]:
+             tz_name: str = DEFAULT_TZ, compound: bool = False) -> dict[str, Any]:
     """``trades``: dicts with instrument, opened_ms, closed_ms and pct (net after fees).
 
     Rules like the live bot: one position per pair, at most ``max_parallel`` open,
@@ -27,6 +27,9 @@ def simulate(trades: Iterable[dict], *, balance: float, order_usdc: float, max_p
     the realized loss of the day reaches ``daily_loss_pct`` % of the day-start balance
     no new buys until midnight (Europe/Bratislava). A trade still open at the end of
     the period is valued at the last price.
+
+    ``compound``: like the live "Zložené úročenie" – every new trade gets
+    (start balance + closed P&L so far) / ``max_parallel`` instead of ``order_usdc``.
     """
     if balance <= 0 or order_usdc <= 0 or max_parallel < 1:
         raise ValueError("Zostatok, suma na obchod a počet paralelných obchodov musia byť kladné.")
@@ -41,6 +44,7 @@ def simulate(trades: Iterable[dict], *, balance: float, order_usdc: float, max_p
     day_start: dict[str, float] = {}
     day_pnl: dict[str, float] = {}
     taken = wins = 0
+    last_order = float(order_usdc)
     skipped = {"parallel": 0, "daily_limit": 0, "money": 0, "same_pair": 0}
 
     def close_until(ms: int | None):
@@ -71,12 +75,14 @@ def simulate(trades: Iterable[dict], *, balance: float, order_usdc: float, max_p
             skipped["parallel"] += 1
             continue
         invested = sum(o["amount"] for o in open_)
-        if order_usdc > cash + 1e-9 or (max_exposure_usdc > 0 and invested + order_usdc > max_exposure_usdc + 1e-9):
+        amount = max(0.0, realized) / max_parallel if compound else float(order_usdc)
+        if amount < 1 or amount > cash + 1e-9 or (max_exposure_usdc > 0 and invested + amount > max_exposure_usdc + 1e-9):
             skipped["money"] += 1
             continue
-        pnl = order_usdc * float(t["pct"]) / 100
-        cash -= order_usdc
-        open_.append({"instrument": t.get("instrument"), "amount": order_usdc, "pnl": pnl,
+        last_order = amount
+        pnl = amount * float(t["pct"]) / 100
+        cash -= amount
+        open_.append({"instrument": t.get("instrument"), "amount": amount, "pnl": pnl,
                       "closed_ms": int(t.get("closed_ms") or opened)})
         taken += 1
         wins += pnl > 0
@@ -95,5 +101,7 @@ def simulate(trades: Iterable[dict], *, balance: float, order_usdc: float, max_p
         "worst_day": min(days, key=lambda x: x["pnl_usdc"]) if days else None,
         "days": days,
         "settings": {"balance": balance, "order_usdc": order_usdc, "max_parallel": max_parallel,
-                     "daily_loss_pct": daily_loss_pct, "max_exposure_usdc": max_exposure_usdc},
+                     "daily_loss_pct": daily_loss_pct, "max_exposure_usdc": max_exposure_usdc,
+                     "compound": bool(compound)},
+        "last_order_usdc": round(last_order, 2),
     }

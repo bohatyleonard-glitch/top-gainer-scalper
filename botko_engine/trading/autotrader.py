@@ -368,7 +368,7 @@ class AutoTrader:
                 "strategies": [{"key": key, "label": STRATEGY_LABELS.get(key, key)} for key in self.strategies],
                 "zones": zones, "sell_level": float(settings.rsi_sell_level),
                 "sell_enabled": bool(settings.rsi_sell_exit_enabled), "rows": rows,
-                "max_parallel_trades": int(self.config.max_parallel_trades),
+                "max_parallel_trades": self.effective_parallel(),
                 "open_auto_positions": sum(1 for r in rows if r.get("position")),
                 "max_slippage_pct": format(Decimal(self.config.max_slippage_pct), "f"),
             }
@@ -826,9 +826,9 @@ class AutoTrader:
                               if not self.is_dust(p.instrument, p.quantity)]
             if any(p.instrument == instrument for p in open_positions):
                 raise ValueError("Na tomto páre už bot drží pozíciu. Najprv ju predaj.")
-            if len(open_positions) >= int(self.config.max_parallel_trades):
+            if len(open_positions) >= self.effective_parallel():
                 raise ValueError(f"Limit paralelných obchodov je naplnený ({len(open_positions)}/"
-                                 f"{self.config.max_parallel_trades}). Zvýš ho v nastaveniach alebo niečo predaj.")
+                                 f"{self.effective_parallel()}). Zvýš ho v nastaveniach alebo niečo predaj.")
             rules = self.rules(instrument)
             price = self._entry_price(instrument, rules)
             size = _floor(amount / price, _decimal(rules.get("lotSz"), "lotSz"))
@@ -888,6 +888,29 @@ class AutoTrader:
             self._cycle_lock.release()
 
     # ------------------------------------------------------------------ cycle
+    def compound_status(self, *, max_age_s: float = 30.0, fresh: bool = False) -> dict[str, Any]:
+        """Compound interest state (cached; never raises). See trading/compound.py."""
+        from botko_engine.trading import compound
+        now = self.clock()
+        cached = getattr(self, "_compound_cache", None)
+        if cached and not fresh and now - cached[0] < max_age_s:
+            return cached[1]
+        try:
+            result = compound.status(compound.load(self.store), self.store.list_botko_fills(),
+                                     self.store.get_engine_settings())
+        except Exception as exc:   # unknown P&L: fall back to the fixed amount, never crash the cycle
+            result = {"configured": False, "enabled": False, "error": f"{type(exc).__name__}"}
+        self._compound_cache = (now, result)
+        return result
+
+    def effective_parallel(self) -> int:
+        c = self.compound_status()
+        return int(c["parallel"]) if c.get("enabled") else int(self.config.max_parallel_trades)
+
+    def effective_order_usdc(self) -> Decimal:
+        c = self.compound_status()
+        return Decimal(str(c["order_usdc"])) if c.get("enabled") else Decimal(self.config.order_usdc)
+
     def daily_loss_status(self, *, max_age_s: float = 30.0) -> dict[str, Any]:
         """Today's realized P&L against the daily loss limit (cached; never raises).
 
@@ -943,6 +966,7 @@ class AutoTrader:
             "daily_loss": self.daily_loss_status(),
             "paused": self.paused(),
             "market_filter": self.market_filter_status(),
+            "compound": self.compound_status(),
             "mode": "DEMO",
             "env_order_execution_enabled": self.env_reader("BOTKO_ORDER_EXECUTION_ENABLED"),
             "env_auto_trading_enabled": self.env_reader("BOTKO_AUTO_TRADING_ENABLED"),
@@ -1097,11 +1121,16 @@ class AutoTrader:
                     "block_reason": f"Denný limit straty dosiahnutý ({daily['realized_usdc']} USDC) – nové nákupy až zajtra",
                 })
                 continue
-            if instrument not in open_coins and len(open_coins) >= int(self.config.max_parallel_trades):
+            parallel = self.effective_parallel()
+            if instrument not in open_coins and len(open_coins) >= parallel:
                 signals[instrument].update({
                     "signal": "BLOCKED",
-                    "block_reason": f"Limit paralelných obchodov ({len(open_coins)}/{self.config.max_parallel_trades})",
+                    "block_reason": f"Limit paralelných obchodov ({len(open_coins)}/{parallel})",
                 })
+                continue
+            compound_state = self.compound_status()
+            if compound_state.get("enabled") and compound_state.get("blocked_reason"):
+                signals[instrument].update({"signal": "BLOCKED", "block_reason": compound_state["blocked_reason"]})
                 continue
             candle_ts = str(evaluation.get("signal_candle_ts") or "")
             coin_state = states.get(coin) or {}
@@ -1127,7 +1156,7 @@ class AutoTrader:
             coin_state["last_buy_attempt_candle"] = candle_ts
             self._save(coin, coin_state)  # Persist before POST: never two BUYs per candle.
             try:
-                size = _floor(Decimal(self.config.order_usdc) / price, _decimal(rules.get("lotSz"), "lotSz"))
+                size = _floor(self.effective_order_usdc() / price, _decimal(rules.get("lotSz"), "lotSz"))
                 return {"state": "order", "buy_zone": evaluation.get("buy_zone"), **self._submit(
                     instrument=instrument, side="buy", size=size, price=price, purpose="ENTRY",
                     candle_ts=candle_ts, reason=str(evaluation.get("buy_zone") or "BUY"),
