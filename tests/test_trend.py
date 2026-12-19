@@ -199,7 +199,7 @@ class ProfileTests(unittest.TestCase):
     def test_invalid_values_rejected(self):
         for bad in ({"sar_maximum": "0.01", "sar_start": "0.05"},
                     {"sar_exit_on_red": False, "sar_stop_loss_enabled": False},
-                    {"hma_exit_on_red": False, "hma_stop_loss_enabled": False},
+                    {"hma_exit_on_red": False, "hma_exit_live": False, "hma_stop_loss_enabled": False},
                     {"hma_len": "1"}, {"hma_source": "volume"}, {"strategy": "MAGIC"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 StrategyProfile.from_dict(bad)

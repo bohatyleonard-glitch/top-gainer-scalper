@@ -21,7 +21,9 @@ from botko_engine.positions.exit_manager import ExitSettings
 from botko_engine.strategy.apex_612 import Apex612Settings
 from botko_engine.strategy.indicators import SOURCES
 from botko_engine.strategy.market_filter import FILTER_TIMEFRAMES, MarketFilterSettings
-from botko_engine.strategy.trend import CANDLE_TYPES, HTF_CHOICES, HmaSettings, PsarSettings, TrendPullbackSettings
+from botko_engine.strategy.trend import (
+    CANDLE_TYPES, HTF_CHOICES, T3_SIGNALS, HmaSettings, PsarSettings, T3Settings, TrendPullbackSettings,
+)
 from botko_engine.strategy.volume_fib import FIB_LEVELS, MODES as VF_MODES, VolumeFibSettings
 
 PROFILE_KEY = "strategy_profile_v1"
@@ -52,7 +54,12 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
     },
     "HMA": {
         "timeframe": "1H", "hma_len": 50, "hma_source": "close", "hma_candle_type": "normal",
-        "hma_exit_on_red": True, "hma_stop_loss_enabled": True, "hma_stop_loss_pct": "3",
+        "hma_exit_on_red": True, "hma_exit_live": True, "hma_stop_loss_enabled": True, "hma_stop_loss_pct": "3",
+    },
+    "T3": {
+        "timeframe": "30m", "t3_fast_len": 5, "t3_slow_len": 8, "t3_alpha": "0.7", "t3_signal": "FILL",
+        "t3_candle_type": "normal", "t3_exit_on_red": True, "t3_exit_live": True,
+        "t3_stop_loss_enabled": True, "t3_stop_loss_pct": "2.5",
     },
     "VOLUME_FIB": {
         "timeframe": "30m", "vf_mode": "BREAKOUT", "vf_fast_len": 5, "vf_slow_len": 20,
@@ -73,7 +80,7 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
 # Changing these while a strategy position or order is open would mix the
 # state of two different strategies; they are locked until the bot is flat.
 LOCKED_WHILE_OPEN = ("timeframe", "entry_mode", "strategy")
-STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK")
+STRATEGIES = ("APEX_RSI", "VOLUME_FIB", "PSAR", "HMA", "TREND_PULLBACK", "T3")
 
 
 def _dec(value: Any, name: str, low: str, high: str) -> str:
@@ -188,8 +195,19 @@ class StrategyProfile:
     hma_source: str = "close"
     hma_candle_type: str = "normal"
     hma_exit_on_red: bool = True
+    hma_exit_live: bool = True
     hma_stop_loss_enabled: bool = True
     hma_stop_loss_pct: str = "2"
+    # T3 Bjorgum strategy
+    t3_fast_len: int = 5
+    t3_slow_len: int = 8
+    t3_alpha: str = "0.7"
+    t3_signal: str = "FILL"
+    t3_candle_type: str = "normal"
+    t3_exit_on_red: bool = True
+    t3_exit_live: bool = True
+    t3_stop_loss_enabled: bool = True
+    t3_stop_loss_pct: str = "2"
     # Trend + pullback strategy
     tp_htf: str = "4H"
     tp_trend_len: int = 200
@@ -276,16 +294,20 @@ class StrategyProfile:
             raise ValueError("Typ sviečok musí byť normal alebo heikin_ashi.")
         strategy = str(merged["strategy"]).strip().upper()
         if strategy not in STRATEGIES:
-            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR, HMA alebo TREND_PULLBACK.")
+            raise ValueError("Stratégia musí byť APEX_RSI, VOLUME_FIB, PSAR, HMA, TREND_PULLBACK alebo T3.")
         choices = {}
         for key, allowed, label in (("hma_filter_source", SOURCES, "HMA filter zdroj"),
                                     ("hma_source", SOURCES, "HMA zdroj"),
                                     ("sar_candle_type", CANDLE_TYPES, "SAR sviečky"),
-                                    ("hma_candle_type", CANDLE_TYPES, "HMA sviečky")):
+                                    ("hma_candle_type", CANDLE_TYPES, "HMA sviečky"),
+                                    ("t3_candle_type", CANDLE_TYPES, "T3 sviečky")):
             value = str(merged[key]).strip().lower()
             if value not in allowed:
                 raise ValueError(f"{label}: povolené je {', '.join(allowed)}.")
             choices[key] = value
+        t3_signal = str(merged["t3_signal"]).strip().upper()
+        if t3_signal not in T3_SIGNALS:
+            raise ValueError("T3 signál musí byť FILL (výplň) alebo FAST (rýchla čiara).")
         tp_htf = {"1h": "1H", "2h": "2H", "4h": "4H"}.get(str(merged["tp_htf"]).strip(), str(merged["tp_htf"]).strip())
         if tp_htf not in HTF_CHOICES:
             raise ValueError("Timeframe trendu musí byť 1H, 2H alebo 4H.")
@@ -323,6 +345,15 @@ class StrategyProfile:
             sar_stop_loss_pct=_dec(merged["sar_stop_loss_pct"], "SAR stop-loss (%)", "0.3", "25"),
             hma_len=_int(merged["hma_len"], "HMA dĺžka", 2, 200),
             hma_exit_on_red=_bool(merged["hma_exit_on_red"]),
+            hma_exit_live=_bool(merged["hma_exit_live"]),
+            t3_fast_len=_int(merged["t3_fast_len"], "T3 rýchla dĺžka", 1, 50),
+            t3_slow_len=_int(merged["t3_slow_len"], "T3 pomalá dĺžka", 1, 50),
+            t3_alpha=_dec(merged["t3_alpha"], "T3 alpha", "0", "1"),
+            t3_signal=t3_signal,
+            t3_exit_on_red=_bool(merged["t3_exit_on_red"]),
+            t3_exit_live=_bool(merged["t3_exit_live"]),
+            t3_stop_loss_enabled=_bool(merged["t3_stop_loss_enabled"]),
+            t3_stop_loss_pct=_dec(merged["t3_stop_loss_pct"], "T3 stop-loss (%)", "0.3", "25"),
             hma_stop_loss_enabled=_bool(merged["hma_stop_loss_enabled"]),
             hma_stop_loss_pct=_dec(merged["hma_stop_loss_pct"], "HMA stop-loss (%)", "0.3", "25"),
             mf_enabled=_bool(merged["mf_enabled"]), mf_timeframe=mf_tf,
@@ -398,6 +429,7 @@ class StrategyProfile:
             raise ValueError("SAR maximum musí byť aspoň taký ako SAR štart.")
         self.psar_settings()
         self.hma_settings()
+        self.t3_settings()
         if Decimal(self.tp_min_sl_pct) > Decimal(self.tp_max_sl_pct):
             raise ValueError("Trend + pokles: najmenší stop-loss musí byť menší ako najväčší.")
         self.trend_pullback_settings()
@@ -475,8 +507,18 @@ class StrategyProfile:
     def hma_settings(self) -> HmaSettings:
         settings = HmaSettings(
             length=self.hma_len, src=self.hma_source, candle_type=self.hma_candle_type,
-            exit_on_red=self.hma_exit_on_red, stop_loss_enabled=self.hma_stop_loss_enabled,
-            stop_loss_pct=float(self.hma_stop_loss_pct),
+            exit_on_red=self.hma_exit_on_red, exit_live=self.hma_exit_live,
+            stop_loss_enabled=self.hma_stop_loss_enabled, stop_loss_pct=float(self.hma_stop_loss_pct),
+        )
+        settings.validate()
+        return settings
+
+    def t3_settings(self) -> T3Settings:
+        settings = T3Settings(
+            fast_len=self.t3_fast_len, slow_len=self.t3_slow_len, alpha=float(self.t3_alpha),
+            signal=self.t3_signal, candle_type=self.t3_candle_type, exit_on_red=self.t3_exit_on_red,
+            exit_live=self.t3_exit_live, stop_loss_enabled=self.t3_stop_loss_enabled,
+            stop_loss_pct=float(self.t3_stop_loss_pct),
         )
         settings.validate()
         return settings

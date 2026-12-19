@@ -128,8 +128,13 @@ def replay(instrument: str, candles: list[list], strategy, timeframe: str, *,
                     close(nxt["open"], str(d["reason"]), nxt["ts"])
                     continue
                 stop, tp = d.get("live_stop"), d.get("live_take_profit")
-                if stop is not None and nxt["low"] <= float(stop):
-                    close(min(float(stop), nxt["open"]), "LIVE_STOP", nxt["ts"])
+                # Levels hit while the next candle trades: the highest one is reached first on the way down.
+                levels = [(float(v), r) for v, r in ((stop, "LIVE_STOP"),
+                                                     (d.get("live_exit_below"), d.get("live_exit_reason") or "LIVE_EXIT"))
+                          if v is not None and nxt["low"] <= float(v)]
+                if levels:
+                    level, why = max(levels)
+                    close(min(level, nxt["open"]), str(why), nxt["ts"])
                 elif tp is not None and nxt["high"] >= float(tp):
                     close(max(float(tp), nxt["open"]), "TAKE_PROFIT", nxt["ts"])
                 continue
