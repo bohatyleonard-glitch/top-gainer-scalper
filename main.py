@@ -1049,7 +1049,8 @@ def backtest_run(request: BacktestRequest, _: str = Depends(require_dashboard_au
             pairs=_scanner_pairs(), timeframe=timeframe, bar=timeframe,
             days=int(request.days), factories=_backtest_factories(),
             exit_settings=_autotrader.exits.settings, fee_pct=BACKTEST_FEE_PCT,
-            market_filter=_autotrader.market_filter.settings, chop_filter=_autotrader.chop_filter)
+            market_filter=_autotrader.market_filter.settings, chop_filter=_autotrader.chop_filter,
+            profile=load_profile(_store)[0].as_dict())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

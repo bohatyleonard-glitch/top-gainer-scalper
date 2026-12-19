@@ -417,7 +417,7 @@ html.light .b-auto{background:#ecebfc!important;color:#4f3fd0!important}
      <div class="bar" id="bt-bar" style="display:none"><i id="bt-fill"></i></div>
     </div>
     <div id="bt-out" style="display:none">
-     <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th></tr></thead><tbody id="bt-strats"></tbody></table></div>
+     <div class="tbl"><table><thead><tr><th>STRATÉGIA</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th class="r">SPOLU</th><th class="r">PRIEMER / OBCHOD</th><th class="r">ZISKOVÉ PÁRY</th><th></th></tr></thead><tbody id="bt-strats"></tbody></table></div>
      <div class="tbl"><table><thead><tr><th>PÁR</th><th>ODPORÚČANÁ STRATÉGIA</th><th class="r">SPOLU</th><th class="r">OBCHODY</th><th class="r">ÚSPEŠNOSŤ</th><th>SIGNÁL TERAZ</th><th class="r">RSI</th><th class="r">OBJ+FIB</th><th class="r">SAR</th><th class="r">HMA</th><th class="r">TREND</th><th class="r">T3</th></tr></thead><tbody id="bt-advice"></tbody></table></div>
      <div class="pb sim-box"><div class="sim-title">💰 SIMULÁCIA ÚČTU – koľko by si mal na konci obdobia</div>
       <div class="sim-row">
@@ -987,7 +987,9 @@ async function jobControl(job,action){
  try{const st=await getJSON('/api/'+job+'/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
   if(job==='backtest'){renderBacktest(st);clearTimeout(btTimer);btTimer=setTimeout(loadBacktest,1500);}else{renderOptimizer(st);clearTimeout(opTimer);opTimer=setTimeout(loadOptimizer,1500);}}
  catch(e){$(job==='backtest'?'bt-msg':'op-msg').textContent='Nepodarilo sa: '+e.message;}}
+let btData=null;
 function renderBacktest(st){
+ btData=st;
  const run=jobButtons('bt',st);
  if(st.status==='paused')$('bt-msg').textContent='⏸ Pozastavené · '+(st.done||0)+' / '+(st.total||0)+'. Klikni ▶ POKRAČOVAŤ alebo ✖ ZRUŠIŤ.';
  else if(run)$('bt-msg').textContent=(st.phase||'Pracujem')+' · '+(st.done||0)+' / '+(st.total||0)+' · môžeš pokojne robiť niečo iné.';
@@ -1002,6 +1004,7 @@ function renderBacktest(st){
   const c=document.createElement('td');c.appendChild(badge((STRAT_SHORT[x.strategy]||x.strategy)+(i===0&&x.total_pct>0?' ★':''),x.total_pct>0?'b-buy':'b-wait'));tr.appendChild(c);
   tr.appendChild(td(String(x.trades),'r num'));tr.appendChild(td(x.win_rate_pct==null?'—':x.win_rate_pct+' %','r num'));
   tr.appendChild(pctCell(x.total_pct));tr.appendChild(pctCell(x.avg_pct));tr.appendChild(td(x.pairs_positive+' / '+x.pairs,'r num'));
+  if(st.profile&&Object.keys(st.profile).length){const b=document.createElement('button');b.className='btn sm'+(i===0&&x.total_pct>0?' go':'');b.textContent='POUŽIŤ';b.onclick=()=>btApply(x.strategy);tr.appendChild(tdNode(b));}else tr.appendChild(td(''));
   if(x.filtered_buys)tr.title='Filter trhu zablokoval '+x.filtered_buys+' nákupov';sb.appendChild(tr);});
  simFill('bt',(r.strategies||[]).map(x=>({value:x.strategy,text:(SP_STRAT[x.strategy]||STRAT_SHORT[x.strategy]||x.strategy)+' · '+signed(x.total_pct,' %')})));
  const ab=$('bt-advice');ab.innerHTML='';const rowsBy={};((scanData&&scanData.rows)||[]).forEach(x=>rowsBy[x.instrument]=x);
@@ -1384,6 +1387,18 @@ function optApply(i){
   +(plan?' Zo simulácie: '+plan.order+' USDC na obchod, '+plan.parallel+' paralelne'+(plan.compound?', zložené úročenie ZAP od '+plan.compound.start_usdc+' USDC':', zložené úročenie VYP')
    +', rizikové limity podľa sumy '+plan.balance+' USDC.'+(plan.note?' '+plan.note:''):'')
   +' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU – uloží sa všetko naraz.','info');
+ const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function btApply(strategy){
+ // Fill exactly what the advisor tested: the saved settings at test time, this strategy, the test timeframe.
+ const st=btData,p=(st&&st.profile)||{};if(!spData||!Object.keys(p).length)return;
+ if($('sp-strategy').disabled){alert('Stratégiu teraz nejde zmeniť – vybavuje sa objednávka. Skús o 20 sekúnd.');return;}
+ const vals={...p,strategy,timeframe:st.timeframe};['instruments','order_usdc','max_parallel_trades'].forEach(k=>delete vals[k]);
+ const skipped=spFill(vals);opPending=null;spDirty=true;spHints();
+ spAlert('Vyplnené presne podľa vyhodnotenia: '+(SP_STRAT[strategy]||strategy)+' · '+st.timeframe
+  +(st.market_filter?' · filter trhu '+st.market_filter:' · filter trhu VYP')+(st.chop_filter?' · poistka proti píle '+st.chop_filter:'')
+  +'. Páry a sumu nechávam tvoje.'+(skipped.length?' ('+skipped.join(', ')+' sa nedá zmeniť, kým je otvorená pozícia.)':'')
+  +' Skontroluj a klikni ✔ ULOŽIŤ STRATÉGIU.','info');
  const ed=$('strategy-editor');if(ed)ed.scrollIntoView({behavior:'smooth',block:'start'});
 }
 function renderOptimizer(st){

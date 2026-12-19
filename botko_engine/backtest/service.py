@@ -175,7 +175,10 @@ class BacktestService:
 
     # ----------------------------------------------------------- backtest
     def start(self, *, pairs: list[str], timeframe: str, bar: str, days: int, factories: dict, exit_settings,
-              fee_pct: float, market_filter=None, chop_filter=None) -> dict[str, Any]:
+              fee_pct: float, market_filter=None, chop_filter=None,
+              profile: dict | None = None) -> dict[str, Any]:
+        """``profile``: the saved strategy settings this test runs with; the
+        dashboard's POUŽIŤ fills exactly these back in."""
         if days not in DAYS:
             raise ValueError("Obdobie musí byť 3, 5, 7, 10, 14, 21 alebo 30 dní.")
         if not pairs:
@@ -184,7 +187,7 @@ class BacktestService:
         cf = copy.deepcopy(chop_filter) if chop_filter is not None and chop_filter.enabled else None
         self._begin({"days": days, "timeframe": timeframe, "pairs": list(pairs), "fee_pct": fee_pct,
                      "total": len(pairs), "market_filter": mf.label() if mf else "",
-                     "chop_filter": cf.label() if cf else ""})
+                     "chop_filter": cf.label() if cf else "", "profile": dict(profile or {})})
         threading.Thread(target=self._job, args=(pairs, timeframe, bar, days, factories, exit_settings, fee_pct, mf, cf),
                          name="botko-backtest", daemon=True).start()
         return self.snapshot()

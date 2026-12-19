@@ -101,3 +101,14 @@ class OptimizerChopTests(unittest.TestCase):
                 self.assertIn("poistka proti píle", r["label"])
             else:
                 self.assertFalse(r["settings"]["cf_enabled"])
+
+
+class BacktestKeepsTestedProfileTests(unittest.TestCase):
+    def test_state_carries_profile(self):
+        from unittest import mock
+        from botko_engine.backtest.service import BacktestService
+        svc = BacktestService(object())
+        with mock.patch("threading.Thread"):
+            st = svc.start(pairs=["A-USDC"], timeframe="30m", bar="30m", days=3, factories={}, exit_settings=None,
+                           fee_pct=0.1, profile={"strategy": "T3", "mf_enabled": True})
+        self.assertEqual(st["profile"]["strategy"], "T3")

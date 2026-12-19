@@ -37,6 +37,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("'/api/settings/risk',{method:'PUT'", html)
         self.assertIn("uloží sa všetko naraz", html)
 
+    def test_advisor_apply_fills_the_tested_settings(self):
+        html = self.client.get("/", auth=self.auth).text
+        self.assertIn("function btApply(strategy)", html)
+        self.assertIn("b.onclick=()=>btApply(x.strategy)", html)
+        self.assertIn("Vyplnené presne podľa vyhodnotenia", html)
+
     def test_every_strategy_setting_has_a_help_tip(self):
         import re
         html = self.client.get("/", auth=self.auth).text
